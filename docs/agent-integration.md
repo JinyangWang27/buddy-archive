@@ -155,7 +155,7 @@ Of `pet.json`, Buddy uses only `spritesheetPath`, a path inside the folder. The 
 | Neither, and one works | 7, running | 4 frames a second |
 | None of these | 0, idle | Once at 4 frames a second, then 4 seconds of rest on the first frame |
 
-- What needs the user comes first, so a finished session hides that others work. The text beside the pet still counts them.
+- What needs the user comes first, so a finished session hides that others work. The one-line form of the band still counts them. Beside the pet, the bottles take the lines, and the count of working sessions returns once they are opened.
 - A row without frames is replaced by the idle row. The other rows are not used. Buddy records no failures, so nothing selects the failed row.
 - If the pet cannot be read, the species appears, and a line beside it says why. Where the whole line does not fit, only the reason is shown. The one-line form of the band leaves it out. The pet is read when the stream starts. To try again, change an option or start a new session.
 - Where Claude Code can draw images, the pet is a picture, elsewhere a mosaic of block characters of the same size. The types name kitty, Ghostty and, in fullscreen, iTerm2 3.5. In Rex, Claude Code 2.1.357 draws no images. cmux has not been tried. tmux needs `allow-passthrough` and `focus-events`.
