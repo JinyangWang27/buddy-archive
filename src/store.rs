@@ -1,0 +1,376 @@
+//! The data directory: this device's identity and the event logs of every device.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::ffi::OsString;
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use uuid::Uuid;
+
+use crate::events::{Event, Kind, Logs};
+
+/// How much of the log's end to search for a session's last state, so hooks stay fast.
+const TAIL: u64 = 64 * 1024;
+
+pub struct Store {
+    home: PathBuf,
+}
+
+impl Store {
+    pub fn from_env() -> Option<Self> {
+        let set = |name| env::var_os(name).filter(|value: &OsString| !value.is_empty());
+        let home = if let Some(home) = set("BUDDY_HOME") {
+            home.into()
+        } else if cfg!(target_os = "macos") {
+            env::home_dir()?.join("Library/Application Support/buddy")
+        } else if let Some(data) = set("XDG_DATA_HOME") {
+            PathBuf::from(data).join("buddy")
+        } else {
+            env::home_dir()?.join(".local/share/buddy")
+        };
+        Some(Self { home })
+    }
+
+    /// The only directory that may ever leave the device.
+    fn events(&self) -> PathBuf {
+        self.home.join("events")
+    }
+
+    fn log(&self, device: &str) -> PathBuf {
+        self.events().join(format!("{device}.jsonl"))
+    }
+
+    /// This device's ID, created on first use. It stays outside `events/`.
+    pub fn device(&self) -> io::Result<String> {
+        let path = self.home.join("device-id");
+        if !path.exists() {
+            fs::create_dir_all(&self.home)?;
+            // Linking a finished file lets exactly one of several first runs win.
+            let draft = self.home.join(format!("device-id.{}", Uuid::new_v4()));
+            fs::write(&draft, Uuid::new_v4().to_string())?;
+            let linked = fs::hard_link(&draft, &path);
+            let _ = fs::remove_file(&draft);
+            match linked {
+                Err(e) if e.kind() != ErrorKind::AlreadyExists => return Err(e),
+                _ => {}
+            }
+        }
+        let id = fs::read_to_string(&path)?;
+        Uuid::parse_str(id.trim())
+            .map(|id| id.to_string())
+            .map_err(|_| io::Error::new(ErrorKind::InvalidData, "device-id is not a UUID"))
+    }
+
+    /// The last state this device recorded for a session, if it is recent enough to matter.
+    pub fn last_state(&self, device: &str, host: &str, session: &str) -> Option<Event> {
+        let mut file = File::open(self.log(device)).ok()?;
+        let start = file.metadata().ok()?.len().saturating_sub(TAIL);
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut tail = Vec::new();
+        file.read_to_end(&mut tail).ok()?;
+        tail.rsplit(|&b| b == b'\n')
+            // What follows the last line break is unfinished, and readers ignore it too.
+            .skip(1)
+            .filter_map(Event::parse)
+            .find(|e| {
+                e.host == host && e.session == session && !matches!(e.kind, Kind::Opened { .. })
+            })
+    }
+
+    /// Adds one line to the log of the device that wrote the event.
+    pub fn append(&self, event: &Event) -> io::Result<()> {
+        fs::create_dir_all(self.events())?;
+        let mut file = OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(self.log(&event.device))?;
+        let mut line = Vec::new();
+        // Close a line that an earlier write left unfinished, or this one is lost with it.
+        let mut last = *b"\n";
+        if file.metadata()?.len() > 0 {
+            file.seek(SeekFrom::End(-1))?;
+            file.read_exact(&mut last)?;
+        }
+        if last != *b"\n" {
+            line.push(b'\n');
+        }
+        serde_json::to_writer(&mut line, event)?;
+        line.push(b'\n');
+        // One write in append mode keeps lines from concurrent hooks whole.
+        if file.write(&line)? != line.len() {
+            return Err(io::Error::new(ErrorKind::WriteZero, "event was cut short"));
+        }
+        Ok(())
+    }
+
+    pub fn reader(&self) -> Reader {
+        Reader {
+            dir: self.events(),
+            files: BTreeMap::new(),
+            logs: Logs::new(),
+        }
+    }
+}
+
+pub fn new_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+/// The host name without its domain.
+pub fn device_label() -> String {
+    let name = gethostname::gethostname().to_string_lossy().into_owned();
+    match name.split('.').next() {
+        Some(label) if !label.is_empty() => label.into(),
+        _ => "unknown".into(),
+    }
+}
+
+/// Milliseconds since the Unix epoch.
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as u64)
+}
+
+/// Follows every log in `events/`, reading only what was added.
+pub struct Reader {
+    dir: PathBuf,
+    files: BTreeMap<String, Position>,
+    logs: Logs,
+}
+
+#[derive(Default)]
+struct Position {
+    file: Option<(u64, u64)>,
+    offset: u64,
+}
+
+impl Reader {
+    pub fn logs(&self) -> &Logs {
+        &self.logs
+    }
+
+    /// Catches up with the directory. Returns whether anything changed.
+    pub fn poll(&mut self) -> bool {
+        let paths = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
+            Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
+            // Keep what is known until the directory can be read again.
+            Err(_) => return false,
+        };
+        let mut found = BTreeMap::new();
+        for path in paths {
+            if let Some(name) = log_name(&path) {
+                found.insert(name, path);
+            }
+        }
+        let before = self.logs.len();
+        self.logs.retain(|name, _| found.contains_key(name));
+        self.files.retain(|name, _| found.contains_key(name));
+        let mut changed = self.logs.len() != before;
+        for (name, path) in found {
+            // A file that cannot be read now is tried again on the next poll.
+            changed |= self.catch_up(name, &path).unwrap_or(false);
+        }
+        changed
+    }
+
+    fn catch_up(&mut self, name: String, path: &Path) -> io::Result<bool> {
+        let mut file = File::open(path)?;
+        let meta = file.metadata()?;
+        let events = self.logs.entry(name.clone()).or_default();
+        let position = self.files.entry(name).or_default();
+        let mut changed = false;
+        if meta.len() < position.offset || position.file != identity(&meta) {
+            changed = !events.is_empty();
+            events.clear();
+            *position = Position {
+                file: identity(&meta),
+                offset: 0,
+            };
+        }
+        if meta.len() == position.offset {
+            return Ok(changed);
+        }
+        file.seek(SeekFrom::Start(position.offset))?;
+        let mut added = Vec::new();
+        file.read_to_end(&mut added)?;
+        // The last line may still be on its way, so stop at the last line break.
+        let complete = added.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1);
+        position.offset += complete as u64;
+        let known = events.len();
+        events.extend(
+            added[..complete]
+                .split(|&b| b == b'\n')
+                .filter_map(Event::parse),
+        );
+        Ok(changed || events.len() != known)
+    }
+}
+
+/// The name of a log without its extension. Hidden files are unfinished transfers.
+fn log_name(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let name = name.strip_suffix(".jsonl")?;
+    (!name.starts_with('.')).then(|| name.to_string())
+}
+
+/// Tells a replaced file from one that grew.
+#[cfg(unix)]
+fn identity(meta: &Metadata) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn identity(meta: &Metadata) -> Option<(u64, u64)> {
+    let created = meta.created().ok()?.duration_since(UNIX_EPOCH).ok()?;
+    Some((created.as_secs(), created.subsec_nanos().into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{SCHEMA, State};
+    use std::thread;
+    use tempfile::{TempDir, tempdir};
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn store() -> (TempDir, Store) {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        (dir, Store { home })
+    }
+
+    fn event(device: &str, id: &str, kind: Kind) -> Event {
+        Event {
+            schema: SCHEMA,
+            id: id.into(),
+            device: device.into(),
+            device_label: "test".into(),
+            at: NOW,
+            host: "claude".into(),
+            session: device.into(),
+            project: "buddy".into(),
+            kind,
+        }
+    }
+
+    fn line(event: &Event) -> String {
+        serde_json::to_string(event).unwrap() + "\n"
+    }
+
+    fn bottles(reader: &Reader) -> Vec<String> {
+        let state = State::fold(reader.logs());
+        state.bottles(NOW).iter().map(|b| b.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_log_from_another_device_just_works_in_either_order() {
+        let ask = event("a", "1", Kind::NeedsYou);
+        let done = event("b", "2", Kind::Finished);
+        let bottle = "1".to_string();
+        let opened = event("b", "3", Kind::Opened { bottle });
+        for order in [[&ask, &done, &opened], [&done, &opened, &ask]] {
+            let (_dir, store) = store();
+            let mut reader = store.reader();
+            assert!(!reader.poll());
+            for event in order {
+                store.append(event).unwrap();
+                assert!(reader.poll());
+            }
+            assert!(!reader.poll());
+            assert_eq!(bottles(&reader), ["2"]);
+            assert!(State::fold(reader.logs()).needs_you(NOW));
+        }
+    }
+
+    #[test]
+    fn malformed_lines_are_skipped_and_partial_ones_wait() {
+        let (_dir, store) = store();
+        fs::create_dir_all(store.events()).unwrap();
+        let ask = line(&event("a", "1", Kind::NeedsYou));
+        let (start, end) = ask.split_at(40);
+        let garbage = format!("not json\n\n{{\"v\":1}}\n{start}");
+        fs::write(store.log("a"), garbage).unwrap();
+        let mut reader = store.reader();
+        reader.poll();
+        assert!(bottles(&reader).is_empty());
+        let mut file = OpenOptions::new()
+            .append(true)
+            .open(store.log("a"))
+            .unwrap();
+        file.write_all(end.as_bytes()).unwrap();
+        assert!(reader.poll());
+        assert_eq!(bottles(&reader), ["1"]);
+    }
+
+    #[test]
+    fn shrunk_replaced_and_removed_files_are_noticed() {
+        let (_dir, store) = store();
+        let ask = event("a", "1", Kind::NeedsYou);
+        let work = event("a", "2", Kind::Working);
+        store.append(&ask).unwrap();
+        store.append(&work).unwrap();
+        let mut reader = store.reader();
+        reader.poll();
+        assert!(bottles(&reader).is_empty());
+
+        fs::write(store.log("a"), line(&ask)).unwrap();
+        assert!(reader.poll());
+        assert_eq!(bottles(&reader), ["1"]);
+
+        let transfer = store.events().join(".a.tmp");
+        let done = event("a", "3", Kind::Finished);
+        fs::write(&transfer, line(&ask) + &line(&work) + &line(&done)).unwrap();
+        fs::rename(&transfer, store.log("a")).unwrap();
+        assert!(reader.poll());
+        assert_eq!(bottles(&reader), ["3"]);
+
+        fs::remove_file(store.log("a")).unwrap();
+        assert!(reader.poll());
+        assert!(bottles(&reader).is_empty());
+    }
+
+    #[test]
+    fn an_unfinished_line_does_not_swallow_the_next_event() {
+        let (_dir, store) = store();
+        fs::create_dir_all(store.events()).unwrap();
+        fs::write(store.log("a"), "{\"v\":1,").unwrap();
+        store.append(&event("a", "1", Kind::NeedsYou)).unwrap();
+        let mut reader = store.reader();
+        reader.poll();
+        assert_eq!(bottles(&reader), ["1"]);
+    }
+
+    #[test]
+    fn concurrent_first_runs_agree_on_the_device_and_keep_every_line() {
+        let (_dir, store) = store();
+        let ids: Vec<String> = thread::scope(|scope| {
+            let runs: Vec<_> = (0..8)
+                .map(|run| {
+                    let store = &store;
+                    scope.spawn(move || {
+                        let device = store.device().unwrap();
+                        for n in 0..25 {
+                            let event = event(&device, &format!("{run}-{n}"), Kind::Working);
+                            store.append(&event).unwrap();
+                        }
+                        device
+                    })
+                })
+                .collect();
+            runs.into_iter().map(|run| run.join().unwrap()).collect()
+        });
+        assert!(ids.iter().all(|id| *id == ids[0]));
+        let mut reader = store.reader();
+        reader.poll();
+        assert_eq!(reader.logs()[&ids[0]].len(), 200);
+        assert_eq!(fs::read_dir(&store.home).unwrap().count(), 2);
+    }
+}

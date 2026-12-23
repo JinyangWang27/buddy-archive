@@ -1,6 +1,8 @@
 # Progression
 
-A Buddy grows by completing useful work. The first release tracks total XP, derived level and mastery per learned skill. It has no inactivity penalty.
+**Planned for after v0.1.** Nothing here is implemented. See the [roadmap](roadmap.md#after-v01).
+
+A Buddy grows by completing useful work. The first version tracks total XP, derived level and mastery per learned skill. It has no inactivity penalty.
 
 | Observation | Effect |
 | --- | --- |
@@ -18,6 +20,6 @@ Record the applied XP delta and rule version with each award. Preserve historica
 
 ## Acceptance example
 
-Levey learns Git summary. Execution A succeeds and both the CLI and a host hook observe it. After restart, Levey has one award and one mastery increment. Execution B fails outside a repository and adds neither. Two distinct eligible completions arriving together must both survive.
+Levey learns a skill that needs a repository. Execution A succeeds and both the CLI and a host hook observe it. After restart, Levey has one award and one mastery increment. Execution B fails outside a repository and adds neither. Two distinct eligible completions arriving together must both survive.
 
 Future evolution may change appearance or behavior. Access to skills and system permissions remains independent of level.

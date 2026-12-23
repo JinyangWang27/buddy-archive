@@ -1,10 +1,18 @@
 # Skills and execution
 
+**Planned for after v0.1.** Nothing here is implemented. See the [roadmap](roadmap.md#after-v01).
+
 A Buddy skill is a named operation with a stable ID, version, input schema, result schema and required permissions. A host skill written in natural language can explain how to invoke it. Instructions that require reasoning still need a model or a person.
 
-## First skill — git-summary
+## First skill
 
-`buddy learn git-summary` enables the bundled implementation. It performs no download. `buddy run git-summary` inspects the current workspace. MCP requests require a matching [local workspace grant](agent-integration.md#workspace-grants). Both routes use the same handler.
+Prefer structured test-failure extraction. Test output is long and mostly noise, so an agent has more to gain from a compact result than from a Git summary. This is an assumption. [Measure it](agent-integration.md#measuring-delegation) before claiming savings. The skill still needs its own specification.
+
+## Reference skill — git-summary
+
+This specification stays as the example of how precise a skill contract must be.
+
+`buddy learn git-summary` enables the bundled implementation. It performs no download. `buddy run git-summary` inspects the current workspace. MCP requests require a matching [local workspace grant](agent-integration.md#mcp-and-workspace-grants). Both routes use the same handler.
 
 Example output for `buddy run git-summary --json`:
 
@@ -33,6 +41,6 @@ Test with harmless sentinel fixtures for fsmonitor, clean and process filters, a
 
 ## Extension policy
 
-The MVP accepts only bundled operations. Before enabling third-party executables, downstream MCP tools or model-backed workflows, define how each implementation enforces workspace, network, credential and background execution permissions. Reject unsupported restrictions. Declared permissions alone provide no isolation.
+The first version accepts only bundled operations. Before enabling third-party executables, downstream MCP tools or model-backed workflows, define how each implementation enforces workspace, network, credential and background execution permissions. Reject unsupported restrictions. Declared permissions alone provide no isolation.
 
 Keep approval local to the device. Never execute downloaded content just because a Buddy learned a skill or acquired a cosmetic item. Treat tool output as untrusted data.

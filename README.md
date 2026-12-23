@@ -1,30 +1,45 @@
 # Buddy
 
-Buddy is a proposed terminal companion that grows as it helps you work with coding agents. One pet follows you across local projects and sessions. You can teach it a task, run it from the shell, and let an agent request the same result.
+Buddy is a terminal pet for people who run several coding agents at once. It sits in a side pane and shows you when one of them is waiting for you.
 
-**Design stage.** This repository contains specifications and an early prototype of the companion view. Run `cargo run -- watch` in a truecolor terminal to see it, and press `q` to leave. Add `--species ember` to preview another species. Small panes show a quiet strip. Panes of at least 80×24 show the full beach. It is scenery only and records nothing. The commands below describe the intended first release.
+**Early stage.** Buddy works with Claude Code on one device. You add the hooks yourself.
 
-## A first session
+## What works today
+
+- `buddy hook claude` records when a Claude Code session works, needs you, finishes or ends. It stores no prompts, messages, tool input or full paths.
+- `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
+- Press Enter to open the most urgent bottle, and `q` to leave.
+
+## Try it
+
+You need a Rust toolchain and a truecolor terminal.
 
 ```sh
-buddy hatch --name Levey
-buddy learn git-summary
-buddy run git-summary
-buddy status
+cargo install --path .
+buddy watch
 ```
 
-Hatching defaults to `sprout`. There is one species for each of the five elements: `glint` (metal), `sprout` (wood), `ripple` (water), `ember` (fire) and `pebble` (earth). Select one with `--species` on the first hatch. The choice persists across restarts.
+Then add the [hooks to your Claude Code settings](docs/agent-integration.md#set-it-up). To see a bottle without them, send a payload yourself. This uses a separate data directory:
 
-Inside a Git repository, Levey reports the branch and counts of staged, unstaged, untracked and conflicted paths. The first successful run earns experience and advances mastery of that skill. Open another terminal and Levey remembers the result of that work through its progression.
+```sh
+export BUDDY_HOME="$(mktemp -d)"
+echo '{"hook_event_name":"Notification","notification_type":"permission_prompt","session_id":"demo","cwd":"/tmp/demo"}' | buddy hook claude
+buddy watch
+```
 
-The planned `buddy watch` view shows the pet in a separate terminal pane. Scripts and agents can request compact JSON without animation. The first skill runs locally without an LLM. Whether delegation saves tokens depends on the workflow and will be measured.
+There are five species: `glint` (metal), `sprout` (wood), `ripple` (water), `ember` (fire) and `pebble` (earth). Preview one with `buddy watch --species ember`. Small panes show a quiet strip. Panes of at least 80×24 show the full beach. In a pipe, `buddy watch` prints one line per unopened bottle.
+
+## What comes next
+
+Opening a bottle will take you to the pane of its session. After that come `buddy connect` to install the hooks, sync between your devices, and hatching a Buddy with its own name. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
 
 ## Design guide
 
 - [Roadmap and acceptance criteria](docs/roadmap.md)
 - [Architecture](docs/architecture.md) and [domain model](docs/domain-model.md)
-- [Progression](docs/progression.md) and [skill execution](docs/skills.md)
-- [Claude Code, Codex and MCP integration](docs/agent-integration.md)
+- [Claude Code hook and planned integrations](docs/agent-integration.md)
+- [Sync](docs/sync.md), planned
+- [Progression](docs/progression.md) and [skill execution](docs/skills.md), planned
 - [Contributing](CONTRIBUTING.md) and [agent instructions](AGENTS.md)
 
 Released under the [MIT license](LICENSE).

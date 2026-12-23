@@ -1,27 +1,36 @@
 # Roadmap
 
-The first milestone proves that a companion can do useful work and remember it. Each row describes an independently reviewable change. Sequence numbers indicate dependencies, not reserved PR numbers.
+Someone running several coding agents cannot see which one is waiting for them. The first milestone proves that a Buddy in a side pane can tell them. Doing work itself comes later. Each row describes an independently reviewable change. Sequence numbers indicate dependencies, not reserved PR numbers.
 
 ## v0.1
 
+Only step 1 is implemented.
+
 | Step | Deliverable | Acceptance criteria |
 | --- | --- | --- |
-| 1 | Rust CLI and local storage | Hatch a named Buddy with `--species` accepting `glint`, `sprout`, `ripple`, `ember` or `pebble` (default `sprout`). Persist its species with its identity. Reject unknown species before writing. Status in another process reports the same identity. A second hatch preserves existing data. |
-| 2 | Progression and journal | A fixture completion updates XP and mastery once across concurrent retries. Simulate a lost acknowledgement and exhausted retries. Verify one skill invocation and the documented error on exhaustion. An interrupted transaction leaves neither a partial award nor a partial journal entry. |
-| 3 | First useful skill | Learn and run `git-summary` inside a fixture repository. Check mastery and the [counting and hostile-config fixtures](skills.md#inspection-contract). Outside a repository, return a clear error with no award. |
-| 4 | Terminal companion | Render the five species from step 1. Observe a slow run from another process, kill the worker and verify expiry while another live run still shows working. Watch idle, working and completion states in a separate pane. Resizing and quitting restore a usable terminal. Provide a static fallback. |
-| 5 | Agent adapters | Connect Claude Code and Codex separately with explicit consent. Verify session attribution, concurrent sessions and clean removal. Document supported versions and any host-specific limits. |
-| 6 | MCP access | Invoke the same Git summary through stdio MCP and CLI. Test absent and revoked grants, a sibling path and a symlink escape. Verify denial before inspection with zero XP. For an approved root verify result parity, a single award per execution and no terminal output on the protocol stream. |
+| 1 | Event log, Claude Code hook and bottles (implemented) | `buddy hook claude` appends at most one event per payload, writes nothing to stdout and always exits 0. A second device's log in the directory gives the same state in either read order. `buddy watch` waves within about half a second of a needs-you event. Bottles arrive with the water, and opening one clears it for every reader of the logs. |
+| 2 | Jump to the session (planned) | The hook records the terminal pane ID from its environment, `REX_BLOCK` in Rex and `TMUX_PANE` in tmux. Elsewhere it stays empty. Opening a bottle on the device that owns the session focuses that pane. On any other device, or without a pane ID, it shows the text line as in step 1. The pane ID stays in a device-local file outside `events/` and never enters the synced log. Two sessions in the same repository can be told apart. |
+| 3 | Consented install and removal | `buddy connect claude` previews the hook entries, asks before writing, preserves existing settings and can be repeated safely. Disconnecting removes only its own entries. Codex follows with the same criteria. Document supported versions and host-specific limits. |
+| 4 | Sync transport | Two devices share `events/` through a [user-chosen synced folder](sync.md#planned-transports). A bottle opened on one disappears on the other. Measure how long "needs you" takes to arrive. Verify that nothing outside `events/` leaves the device. |
+| 5 | Hatch and identity | Hatch a named Buddy with `--species` accepting `glint`, `sprout`, `ripple`, `ember` or `pebble` (default `sprout`). Reject unknown species before writing. `buddy status` in another process reports the same identity. A second hatch preserves existing data. A second device can adopt the same Buddy. |
+| 6 | The beach as a journal, and the remaining poses | Sandcastles and shells show past work, derived from the logs. A visible working state separates several busy sessions from none, and a napping pose shows that nothing is happening. The beach follows the real time of day. Small panes stay quiet. |
 | 7 | Release | Test a clean install and upgrade on each declared platform. Publish installation, recovery and integration instructions alongside tested binaries. |
-
-Steps 1–3 form the first end-to-end demo. Work on the renderer and host adapters can proceed independently once the event contract stabilizes.
 
 ## After v0.1
 
-- Add structured test-failure extraction. Benchmark direct agent use against delegated execution before claiming savings.
-- Introduce external tools and downstream MCP workflows with enforceable permissions. Add a scheduler only when a skill needs to outlive its caller.
-- Explore branching evolution, optional model-backed skills and selective cross-device sync separately. Each needs a design review before implementation.
+These stages keep their existing specifications. Their order is fixed, their details are not.
+
+| Stage | Deliverable | Acceptance criteria |
+| --- | --- | --- |
+| Progression | [XP and mastery](progression.md) | A fixture completion updates XP and mastery once across concurrent retries and across devices. An interrupted write leaves no partial award. |
+| Skills | First [useful skill](skills.md) | Prefer structured test-failure extraction over `git-summary`. Benchmark direct agent use against delegated execution before claiming savings. A failed run returns a clear error with no award. |
+| MCP | [Typed access](agent-integration.md#mcp-and-workspace-grants) to the same skill | Invoke it through stdio MCP and CLI with equal results. Test absent and revoked grants, a sibling path and a symlink escape. Verify denial before inspection with zero XP, a single award per execution and no terminal output on the protocol stream. |
+
+Later still, each after its own design review:
+
+- External tools and downstream MCP workflows with enforceable permissions. Add a scheduler only when a skill needs to outlive its caller.
+- Branching evolution, species earned from how you work, and optional model-backed skills.
 
 ## Decisions still open
 
-Playtest species artwork and the XP curve. Define supported OS and host versions from integration tests. Decide synchronization conflict rules before allowing multiple devices to change a single Buddy offline.
+Playtest species artwork, the wave and the XP curve. Define supported OS and host versions from integration tests. Settle the [open questions about sync](sync.md#open-questions) before step 4.

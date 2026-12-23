@@ -1,0 +1,31 @@
+# Sync
+
+**No transport is implemented or tested yet.** The storage format is ready for one. Tests cover reading a second device's file that appears in the directory. They do not cover a real sync tool.
+
+## What syncs
+
+Only `events/` in the [data directory](architecture.md#data-directory). Each device writes one file there, named after its device ID. Never sync the whole data directory. It holds the device ID, and two devices with the same ID would write to the same file.
+
+## Why any file transport is safe
+
+- Each file has a single writer, so there are no conflicting edits.
+- State is the union of all files, in any order.
+- Duplicate event IDs count once, so repeated or overlapping copies are harmless.
+- An incomplete final line waits until the rest arrives. Buddy reads a file again when it is replaced or shrinks.
+
+The [merge rules](decisions/004-event-logs.md#merge-rules) are the contract every transport relies on.
+
+## Planned transports
+
+1. A folder the user already syncs, such as Syncthing or iCloud Drive, holding `events/`.
+2. `buddy sync <ssh host>`, which copies the files in both directions.
+3. A hosted relay, only if the first two prove too slow.
+
+## Open questions
+
+- **Latency** How long does "needs you" take to reach another device through a synced folder? A signal that arrives after minutes has lost most of its value.
+- **Clock skew** Freshness compares the writer's time with the local clock. A device that runs ahead keeps its bottles too long, and one that runs behind loses them early. How much skew is common?
+- **Growth and compaction** Logs only grow, and `buddy watch` reads them completely at start. A device may only rewrite its own file, and other devices must accept the shorter one. IDs of opened bottles must survive as long as the bottles.
+- **Identity** How does a second device adopt an existing Buddy instead of hatching its own?
+- **Copied devices** A machine restored from a backup of another starts with the same device ID. How does Buddy notice?
+- **Labels** The host name and the name of each session's working directory become visible on every device that receives the files, and to the provider of the synced folder. Is that acceptable by default?

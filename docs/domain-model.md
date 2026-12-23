@@ -1,20 +1,62 @@
 # Domain model
 
+## Implemented
+
 | Concept | Identity and scope | Invariant |
 | --- | --- | --- |
-| Buddy | Stable Buddy ID, one per local profile in v0.1 | Renaming or changing projects preserves identity. |
+| Device | Random device ID | Writes only its own log. The ID never syncs. |
+| Event | Unique event ID and schema version | Never changes once written. Counts once, however often it is read. |
+| Session | Device, host and host session ID | All its events come from one device, in the order of that device's file. |
+| Bottle | ID of the event that left it | At most one per session, for its latest needs-you or finished state. |
 | Species | Stable catalog key | Appearance and animations never grant permissions. |
+
+### Events
+
+| Field | Meaning |
+| --- | --- |
+| `v` | Schema version, currently 1. Readers skip versions they do not know. |
+| `id` | Unique event ID |
+| `device`, `device_label` | Device ID, and host name without domain |
+| `at` | Milliseconds since the Unix epoch by the writer's clock |
+| `host`, `session` | `claude`, and the host's session ID |
+| `project` | Last part of the session's working directory |
+| `kind` | `working`, `needs_you`, `finished`, `ended` or `opened` |
+| `bottle` | Only for `opened`, the ID of the event whose bottle was opened |
+
+An opened event carries the host, session and project of its bottle. Its device is the one where the bottle was opened.
+
+### State
+
+| Kind | Session | Bottle |
+| --- | --- | --- |
+| `working` | Works | Removed |
+| `needs_you` | Waits for the user, and the Buddy waves | Replaced by a needs-you bottle |
+| `finished` | Rests | Replaced by a finished bottle |
+| `ended` | Over | A needs-you bottle is removed, a finished one stays |
+| `opened` | Unchanged, so the Buddy keeps waving | Removed on every device |
+
+These limits live in `src/events.rs`:
+
+| Limit | Value | Effect |
+| --- | --- | --- |
+| Heartbeat | 1 minute | A tool call in a session that already works is recorded again after this long. |
+| Stale work | 10 minutes | A working session without an event no longer counts as working. |
+| Expiry | 12 hours | Bottles disappear and waving stops, also when a session never reported its end. |
+
+## Planned
+
+| Concept | Identity and scope | Invariant |
+| --- | --- | --- |
+| Buddy | Stable Buddy ID, shared by the devices that adopt it | Renaming or changing projects preserves identity. |
 | Progression | Buddy ID | Level follows awarded XP under a versioned rule set. |
 | Skill definition | Skill ID and version | Declares inputs, result shape and required capabilities. |
 | Learned skill | Buddy ID and skill ID | Learning twice is harmless. Availability depends on local installation and policy. |
 | Mastery | Buddy ID and skill ID | A successful execution contributes at most once. |
 | Execution | Unique execution ID | Only internal accounting retries reuse the ID. A new invocation gets a new ID. |
-| Session | Host, device and host session ID | Several sessions can share one Buddy. Closing a session preserves progression. |
-| Project | Device-local workspace reference | Resolve the workspace per request, never from the last active session. |
-| Event | Unique event ID and schema version | Preserve origin and occurrence time. A completion also carries the execution ID. |
+| Workspace | Device-local reference | Resolve the workspace per request, never from the last active session. |
 
 ## Boundaries
 
 The pet owns learned abilities and mastery. The device owns installed implementations, credentials, paths and grants. A learned skill may be unavailable on another machine.
 
-Use stable IDs independent of display names, timestamps and paths. Keep execution results separate from journal metadata. Project memory, autonomous tasks and synchronized profiles are future concepts.
+Use stable IDs independent of display names, timestamps and paths. Keep execution results separate from journal metadata. Project memory and autonomous tasks are future concepts.

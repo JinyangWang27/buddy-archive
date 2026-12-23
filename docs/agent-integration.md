@@ -1,32 +1,111 @@
 # Coding agent integration
 
-The standalone CLI is the reference interface. Agent integrations are optional. A user can work in multiple repositories through Claude Code and Codex while sharing local Buddy progression.
+`buddy hook claude` is implemented. Everything under [Planned](#planned) is not.
+
+## Claude Code hook
+
+Claude Code runs `buddy hook claude` and passes one JSON payload on stdin. Buddy appends at most one event to this device's log. The names below were checked against the [hooks reference](https://code.claude.com/docs/en/hooks) in December 2026.
+
+| Hook event | Recorded as | Notes |
+| --- | --- | --- |
+| `UserPromptSubmit` | `working` | |
+| `PostToolUse` | `working` | Only when the session's state changes or its last `working` event is a minute old |
+| `PostToolUseFailure` | `working` | Same rule. A failed tool does not fire `PostToolUse`, so an approved command that fails would otherwise keep the Buddy waving. |
+| `Notification` | `needs_you` | Only for `permission_prompt`, `elicitation_dialog` and `elicitation_url_dialog` |
+| `Stop` | `finished` | |
+| `SessionEnd` | `ended` | |
+
+Everything else is ignored.
+
+The hook never writes to stdout, because Claude Code adds the stdout of some hooks to the conversation. It always exits 0, also for malformed input, an unknown host or an unwritable data directory, because exit code 2 blocks some actions. Diagnostics go to stderr.
+
+### Set it up
+
+There is no `buddy connect` yet. Install the binary with `cargo install --path .` and merge this into `~/.claude/settings.json`. Every Claude Code config directory needs its own entries.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "buddy hook claude", "timeout": 5 }] }
+    ],
+    "PostToolUse": [
+      { "hooks": [{ "type": "command", "command": "buddy hook claude", "timeout": 5 }] }
+    ],
+    "PostToolUseFailure": [
+      { "hooks": [{ "type": "command", "command": "buddy hook claude", "timeout": 5 }] }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt|elicitation_dialog|elicitation_url_dialog",
+        "hooks": [{ "type": "command", "command": "buddy hook claude", "timeout": 5 }]
+      }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "buddy hook claude", "timeout": 5 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "buddy hook claude" }] }
+    ]
+  }
+}
+```
+
+Use the full path to the binary if `buddy` is not on the `PATH` that Claude Code sees. Do not set `async`. Background hooks can finish out of order, and Buddy relies on the order of a session's events. `SessionEnd` keeps its default limit of 1.5 seconds. To remove Buddy, delete these entries.
+
+### What is stored
+
+Each event holds the [fields in the domain model](domain-model.md#events) and nothing else. Of the payload, Buddy uses `hook_event_name`, `session_id`, `notification_type` and the last part of `cwd`.
+
+Never stored: the full path, prompts, notification text, assistant messages, tool names, tool input and output, and the transcript path. A bottle's text is composed from its kind, host, project and device label.
+
+### Several sessions
+
+- Sessions are keyed by device, host and host session ID, and tracked independently. Two sessions in the same directory are two sessions, but their text looks the same today.
+- Hooks from several sessions may run at once. Their lines do not interleave.
+- Each session has at most one bottle, for its latest news.
+- The Buddy waves while any session needs the user. Opening a bottle does not stop the waving, the session has to move on.
+- Enter opens needs-you bottles before finished ones, then the oldest.
+
+### Subagents
+
+The hooks reference says that a subagent's tool calls fire the same `PostToolUse` hooks as the main conversation, with an added `agent_id`. Its examples show the parent's `session_id`, but it does not state this in words, and it has not been tested with a live session. Buddy ignores `agent_id`, so this activity counts as work of the parent session.
+
+- `SubagentStop` is not mapped. A subagent that finishes leaves no bottle.
+- While one subagent waits for permission, a tool call finished by another clears the waving too early. Parallel tool calls in the main conversation can do the same.
+- A background subagent that calls a tool after `Stop` removes the finished bottle and marks the session as working. The reference says that its report starts a new turn in the parent session, which should then end with another `Stop`.
+
+### Known limits
+
+- In terminal sessions, `permission_prompt` and the elicitation types arrive only after about six seconds without typing. The half second in the [roadmap](roadmap.md) counts from the event, not from the prompt.
+- `idle_prompt` is ignored. It arrives about 60 seconds after Claude finished if nobody typed in that session, so mapping it would turn every finished bottle into a needs-you bottle. Waving means a session is blocked in the middle of its work.
+- Interrupting a turn fires neither `Stop` nor a tool event. A needs-you state then lasts until the next prompt, the end of the session or its expiry.
+- A turn that ends with an API error fires `StopFailure`, which is not mapped. The session looks busy until it goes stale.
+- `cwd` follows the session. After Claude changes directory, the project label does too.
+
+## Planned
 
 | Surface | Planned contract |
 | --- | --- |
+| Pane focus | Opening a bottle focuses the pane of its session. See [step 2](roadmap.md#v01). |
+| Host adapter | Install and remove hooks with consent. Codex after Claude Code. |
 | CLI | Human output by default. JSON for scripts. Diagnostics go to stderr. |
-| Terminal pane | `buddy watch` renders activity independently of the host UI. |
-| Host adapter | Normalize lifecycle events and expose a host-specific shortcut where supported. |
-| MCP server | Provide typed access to status and the learned Git summary operation over stdio. Reserve stdout for protocol messages. |
+| MCP server | Typed access to status and learned skills over stdio. Reserve stdout for protocol messages. |
 
-## Connect and disconnect
+### Connect and disconnect
 
 `buddy connect claude` and `buddy connect codex` should preview configuration changes, ask before writing and preserve existing settings. Reconnecting must be idempotent. Disconnect removes only Buddy-managed entries. Detect conflicting shortcuts and leave them intact.
 
-Treat `/buddy` as a desired shortcut where available. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback.
+Treat `/buddy` as a desired shortcut where available. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback. Test a missing host and connection loss. A broken adapter must leave standalone use available.
 
-## Workspace grants
+### MCP and workspace grants
 
-Start with no MCP access. During connection, the local user may approve individual worktree roots after seeing their canonical paths. Store each exact root and its permitted operations per connection in device-local settings outside repositories. Only the local user can change grants. Neither agent requests nor repository files can grant access. Disconnect revokes the connection's grants.
+Start with no MCP access. During connection, the local user may approve individual worktree roots after seeing their canonical paths. Store each exact root and its permitted operations per connection in device-local settings outside repositories and outside `events/`. Only the local user can change grants. Neither agent requests nor repository files can grant access. Disconnect revokes the connection's grants.
 
-Require an absolute workspace root on each MCP call. Resolve it again and compare it with the current grant before inspecting Git metadata. Reject missing, revoked, unresolvable or mismatched roots, including symlink escapes, neighboring directories and nested repositories. Bind inspection to the validated directory and fail closed if it changes or metadata points outside the grant. v0.1 may reject linked worktrees. Return `workspace_denied` without invoking the skill or awarding XP.
+Require an absolute workspace root on each MCP call. Resolve it again and compare it with the current grant before inspecting the workspace. Reject missing, revoked, unresolvable or mismatched roots, including symlink escapes, neighboring directories and nested repositories. Bind inspection to the validated directory and fail closed if it changes or metadata points outside the grant. The first version may reject linked worktrees. Return `workspace_denied` without invoking the skill or awarding XP.
 
-## Data flow
+Hooks cannot grant permissions or certify a successful skill execution.
 
-Accept minimal lifecycle metadata, including host, session ID and activity type. Validate workspace scope on each execution. Do not ingest prompts, source files or complete transcripts for progression. Hooks cannot grant permissions or certify a successful skill execution.
-
-Test overlapping sessions in different repositories, duplicate notifications, malformed events, a missing host and connection loss. A broken adapter must leave standalone use available.
-
-## Measuring delegation
+### Measuring delegation
 
 Compare direct agent execution with a Buddy call on identical fixture repositories using the same host, model, task and initial context. Include discovery, tool results and retries. Record answer correctness, input and output tokens, latency and any secondary inference separately. Report unavailable metrics as unknown. A shorter tool response alone does not establish total savings.
