@@ -185,11 +185,17 @@ fn run(mut command: Command, deadline: Instant, cancelled: &AtomicBool) -> Optio
         .ok()?;
     let stdout = child.stdout.take();
     // Read along, a full pipe would stop the command.
-    let reader = thread::spawn(move || {
+    let reader = thread::Builder::new().spawn(move || {
         let mut output = Vec::new();
         let _ = stdout?.take(1024 * 1024).read_to_end(&mut output);
         Some(output)
     });
+    // Without a thread to spare there is no answer, which must not end the caller.
+    let Ok(reader) = reader else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     loop {
         match child.try_wait() {
             Ok(Some(status)) if !status.success() => return None,
