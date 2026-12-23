@@ -24,6 +24,9 @@ const VERSION: u32 = 1;
 const TICK: Duration = Duration::from_millis(125);
 /// Ticks between two looks at the event logs.
 const POLL: u32 = 2;
+/// A state carries at most this many bottles, the most urgent ones, so that its line stays far below
+/// what a reader accepts.
+const MOST_BOTTLES: usize = 200;
 /// The animation starts over after this many seconds, before `f32` gets too coarse for it.
 const LOOP: f64 = 86_400.0;
 
@@ -48,7 +51,7 @@ enum Message {
         /// Sessions that wait for the user, also after their bottles were opened.
         waiting: usize,
         working: usize,
-        /// Unopened, most urgent first.
+        /// Unopened, most urgent first, and no more than `MOST_BOTTLES`.
         bottles: Vec<Bottle>,
     },
 }
@@ -140,7 +143,7 @@ fn frame(pixels: &[Option<[u8; 3]>]) -> Message {
 
 fn news(state: &State, now: u64) -> Message {
     let bottles = state.bottles(now);
-    let bottles = bottles.iter().map(|bottle| Bottle {
+    let bottles = bottles.iter().take(MOST_BOTTLES).map(|bottle| Bottle {
         urgent: bottle.needs_you(),
         at: bottle.at,
         lines: bottle.lines(now),

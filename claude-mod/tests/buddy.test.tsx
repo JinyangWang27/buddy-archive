@@ -539,6 +539,14 @@ describe('the program', () => {
     await ui.unmount()
     await clock.advance(1000)
     expect(children).toHaveLength(3)
+    // The pause keeps doubling, although each try took longer than a healthy run needs to count.
+    await clock.advance(20_000)
+    await clock.settle()
+    expect(children).toHaveLength(4)
+    await clock.advance(1_999)
+    expect(children).toHaveLength(4)
+    await clock.advance(1)
+    expect(children).toHaveLength(5)
   })
 
   test('may stay quiet for as long as it likes once it has started', SLOW, async ($, on) => {

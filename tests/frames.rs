@@ -245,6 +245,29 @@ fn a_stream_that_starts_while_a_session_waits_waves_at_once() {
 }
 
 #[test]
+fn a_state_carries_the_two_hundred_most_urgent_bottles() {
+    let home = tempdir().unwrap();
+    let at = now();
+    for session in 0..210 {
+        record(home.path(), "own", &format!("f{session}"), "finished", at);
+    }
+    for session in 0..3 {
+        record(home.path(), "own", &format!("n{session}"), "needs_you", at);
+    }
+    let state = Stream::start(home.path(), &[]).state();
+    let bottles = state["bottles"].as_array().unwrap();
+    assert_eq!(bottles.len(), 200);
+    assert_eq!(
+        bottles
+            .iter()
+            .filter(|bottle| bottle["urgent"] == true)
+            .count(),
+        3
+    );
+    assert_eq!(state["waiting"], 3);
+}
+
+#[test]
 fn only_changes_are_sent() {
     let home = tempdir().unwrap();
     record(home.path(), "own", "s", "needs_you", now());

@@ -51,16 +51,18 @@ export async function follow($: EngineInterface, stage: Stage): Promise<void> {
     if (binary === 'buddy' && home) binaries.push(`${home}/.cargo/bin/buddy`)
     let pause = FIRST_PAUSE
     for (;;) {
-      const start = await $.clock.now()
       let link: 'missing' | 'failing' = 'missing'
       for (const binary of binaries) {
+        const start = await $.clock.now()
         const end = await listen($, stage, binary)
         if (end !== 'missing') link = 'failing'
-        if (end === 'ended') break
+        if (end !== 'ended') continue
+        // Only a stream that drew counts. Waiting for one that never came says nothing good.
+        if ((await $.clock.now()) - start >= STEADY) pause = FIRST_PAUSE
+        break
       }
       stage.pet = { link }
       $.ui.invalidate('ui.render')
-      if ((await $.clock.now()) - start >= STEADY) pause = FIRST_PAUSE
       // Rejects once the module is unloaded, which ends this loop.
       await $.clock.sleep(pause)
       pause = Math.min(pause * 2, LONGEST_PAUSE)

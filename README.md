@@ -30,10 +30,10 @@ buddy watch
 
 ### Inside Claude Code
 
-With the binary installed and the hooks in place, type this at the prompt of a Claude Code session in the terminal:
+With the binary installed and the hooks in place, type this at the prompt of a Claude Code session in the terminal. `OWNER` is the GitHub account this repository belongs to:
 
 ```text
-/plugin install buddy --marketplace JinyangWang27/buddy
+/plugin install buddy --marketplace OWNER/buddy
 ```
 
 The repository is private, so this needs read access to it and a git credential for github.com on your machine. From a checkout, `claude --plugin-dir claude-mod` works without installing.

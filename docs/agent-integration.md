@@ -123,10 +123,10 @@ The commands follow the help text of Rex 1.0.1 and the tmux manual. Tests run th
 
 A mod is a plugin whose code draws in Claude Code's own interface. Buddy's lives in `claude-mod/` and was tested with Claude Code 2.1.357. [Decision 005](decisions/005-pet-inside-claude-code.md) explains the design. It shows what the [hook](#claude-code-hook) recorded, so without the hook entries the pet never waves.
 
-Install the binary first, then the mod, at the prompt of a terminal session:
+Install the binary first, then the mod, at the prompt of a terminal session. `OWNER` is the GitHub account this repository belongs to:
 
 ```text
-/plugin install buddy --marketplace JinyangWang27/buddy
+/plugin install buddy --marketplace OWNER/buddy
 ```
 
 The repository is private. This only works for people who can read it on GitHub, on a machine that already has a git credential for github.com, either an SSH key or `gh auth login` followed by `gh auth setup-git`. The install does not ask for one. Every Claude Code config directory needs its own install. To try a checkout without installing, run `claude --plugin-dir /path/to/buddy/claude-mod`.
@@ -152,7 +152,7 @@ The mod runs `buddy frames --species SPECIES` and reads its stdout. Each line is
 | | `pixels` | Base64 of four bytes per pixel, red, green, blue and alpha, row by row from the top. Alpha is 255, or 0 where nothing is drawn. |
 | `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. |
 | | `working` | Sessions that work |
-| | `bottles` | Unopened bottles, most urgent first |
+| | `bottles` | Unopened bottles, most urgent first, at most 200 |
 
 Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`, its text from complete to shortest. A reader skips types it does not know and refuses another `v`.
 
