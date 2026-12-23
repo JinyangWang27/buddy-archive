@@ -143,6 +143,25 @@ fn a_long_running_session_leaves_a_heartbeat() {
 }
 
 #[test]
+fn an_unfinished_line_does_not_count_as_the_last_state() {
+    let home = tempdir().unwrap();
+    let ask = json!({"notification_type": "permission_prompt"});
+    send(&home, "s1", "Notification", ask);
+    let device = fs::read_to_string(home.path().join("device-id")).unwrap();
+    let mut line: Value = serde_json::from_str(&log(&home)).unwrap();
+    line["id"] = json!("unfinished");
+    line["kind"] = json!("working");
+    let path = home.path().join(format!("events/{device}.jsonl"));
+    // Everything but the line break arrived, so readers still see a session that waits.
+    fs::write(path, format!("{}{line}", log(&home))).unwrap();
+    send(&home, "s1", "PostToolUse", json!({}));
+    assert_eq!(kinds(&home), ["needs_you", "working", "working"]);
+    // The new event closed the unfinished line, so the next tool call is no news.
+    send(&home, "s1", "PostToolUse", json!({}));
+    assert_eq!(kinds(&home).len(), 3);
+}
+
+#[test]
 fn unmapped_events_record_nothing() {
     let home = tempdir().unwrap();
     send(&home, "s1", "PreToolUse", json!({}));

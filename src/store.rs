@@ -72,6 +72,8 @@ impl Store {
         let mut tail = Vec::new();
         file.read_to_end(&mut tail).ok()?;
         tail.rsplit(|&b| b == b'\n')
+            // What follows the last line break is unfinished, and readers ignore it too.
+            .skip(1)
             .filter_map(Event::parse)
             .find(|e| {
                 e.host == host && e.session == session && !matches!(e.kind, Kind::Opened { .. })
