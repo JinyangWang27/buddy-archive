@@ -1,7 +1,7 @@
 import type { Elements, Register } from 'claude-code'
 
 import { bandSizes, cells, paneSize } from './cells'
-import { KEY, PROBE, type Stage, follow, imageOf } from './follow'
+import { KEY, PROBE, type Stage, follow, imageOf, repaintSoon } from './follow'
 import type { Size } from './mosaic'
 import type { Picture } from './stream'
 import { type Line, lines, summary } from './text'
@@ -84,6 +84,7 @@ export const register: Register = (on, options) => {
         const ui = $.ui.resolve(e)
         const { Box, Text } = ui
         const { isImage } = place(e.requestId, size, wasImage)
+        if (picture.isPainted && !isImage) repaintSoon($, stage)
         const room = bodyColumns - size.columns - GAP
         return (
           <Box flexDirection="row">
@@ -119,6 +120,7 @@ export const register: Register = (on, options) => {
     // The pet needs a blank row and at least one line of text below it.
     const size = paneSize(picture, { columns: bodyColumns, rows: scroll.bodyRows - 2 })
     const isImage = size !== undefined && place(e.requestId, size, wasImage).isImage
+    if (size !== undefined && picture.isPainted && !isImage) repaintSoon($, stage)
     const room = Math.max(1, scroll.bodyRows - (size ? size.rows + 1 : 0))
     return (
       <Box flexDirection="column">

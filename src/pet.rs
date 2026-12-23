@@ -119,6 +119,7 @@ impl Pet {
 }
 
 const NOT_A_SHEET: &str = "its sprite sheet is damaged, or neither PNG nor WebP";
+const OPAQUE: &str = "its sprite sheet has no transparent background";
 
 /// The pixels of a sheet, whose size is checked before anything is unpacked.
 fn decode(file: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -147,7 +148,7 @@ fn decode(file: &[u8]) -> Result<Vec<u8>, &'static str> {
         return Err("its sprite sheet is a lossy or animated WebP");
     }
     if !decoder.has_alpha() {
-        return Err("its sprite sheet has no transparent background");
+        return Err(OPAQUE);
     }
     let mut pixels = vec![0; decoder.output_buffer_size().ok_or(NOT_A_SHEET)?];
     decoder.read_image(&mut pixels).map_err(|_| NOT_A_SHEET)?;
@@ -166,6 +167,11 @@ fn check_size(width: u32, height: u32) -> Result<(), &'static str> {
 
 /// Cuts out the frames that are used. All lose the same empty margin, so the pet does not jump.
 fn cut(sheet: &[u8]) -> Result<Pet, &'static str> {
+    // A sheet without alpha is unpacked as opaque. Every frame would count as filled and show its
+    // background.
+    if sheet.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255) {
+        return Err(OPAQUE);
+    }
     let rows = Mood::ALL.map(|mood| filled(sheet, mood.row()));
     if rows[0] == 0 {
         return Err("its idle row is empty");
@@ -332,6 +338,15 @@ mod tests {
     #[test]
     fn a_sheet_without_an_idle_row_is_refused() {
         assert!(cut(&sheet(&[0, 8, 8, 8, 8, 8, 8, 8, 8])).is_err());
+    }
+
+    #[test]
+    fn a_sheet_without_a_transparent_background_is_refused() {
+        let mut sheet = sheet(&[8; 9]);
+        for pixel in sheet.as_chunks_mut::<4>().0 {
+            pixel[3] = 255;
+        }
+        assert_eq!(cut(&sheet).unwrap_err(), OPAQUE);
     }
 
     #[test]

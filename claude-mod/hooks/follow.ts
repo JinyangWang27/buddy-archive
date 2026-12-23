@@ -149,6 +149,20 @@ async function listen($: EngineInterface, stage: Stage, binary: string): Promise
   return isRunning ? 'silent' : 'missing'
 }
 
+/** A drawing is on screen this long after it was asked for, at the latest. */
+const MOUNTED = 250
+
+/**
+ * Repaints once more a moment after a drawing was made. Only a repaint tells whether the terminal shows
+ * images, and a pet that does not move would never get one.
+ */
+export function repaintSoon($: EngineInterface, stage: Stage): void {
+  $.clock.sleep(MOUNTED).then(
+    () => stage.picture?.isPainted && paint($, stage, stage.picture),
+    () => {},
+  )
+}
+
 /** Repaints the pet wherever it is drawn. */
 function paint($: EngineInterface, stage: Stage, picture: Picture): void {
   const { sites } = stage

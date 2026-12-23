@@ -459,6 +459,27 @@ describe('a pet of the user\'s own', () => {
     await ui.unmount()
   })
 
+  test('that never moves becomes an image too', OPTIONS, async ($, on) => {
+    const { clock, latest, blits, screen } = engine(on)
+    screen.showsImages = true
+    await $.session.start(START)
+    // One picture, shown once, and the state. Nothing after them.
+    latest().write(...OWN_PET.slice(0, 3))
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    expect(blits).toHaveLength(0)
+    await clock.advance(250)
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+    expect((await ui.findAll({ type: 'Image' }))[0]?.props).toMatchObject({ key: 'pet', alt: 'Buddy' })
+    // Once it is an image, nothing more is asked.
+    blits.length = 0
+    await clock.advance(10_000)
+    expect(blits).toHaveLength(0)
+    await ui.unmount()
+  })
+
   test('that cannot be read leaves the species and says why', OPTIONS, async ($, on) => {
     const { clock, latest } = engine(on)
     await $.session.start(START)
