@@ -5,13 +5,16 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::process::{Pid, Signal, ioctl_tiocsctty, kill_process, setsid, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tempfile::{TempDir, tempdir};
@@ -20,24 +23,68 @@ const LIMIT: Duration = Duration::from_secs(5);
 
 #[test]
 fn signals_restore_the_terminal() {
-    for signal in [Signal::TERM, Signal::HUP] {
+    // The start of a key without its end keeps the input library from returning to the loop.
+    for (signal, keys) in [
+        (Signal::TERM, ""),
+        (Signal::HUP, ""),
+        (Signal::INT, ""),
+        (Signal::TERM, "\x1b["),
+        (Signal::HUP, "\x1b["),
+        (Signal::INT, "\x1b["),
+    ] {
         let home = tempdir().unwrap();
-        let (mut child, tty, master) = watch_in_terminal(home.path());
-        let output = read_in_background(master);
+        let (mut child, tty, mut master) = watch_in_terminal(home.path());
+        let output = read_in_background(master.try_clone().unwrap());
         let entered = wait_for(&output, b"\x1b[?1049h");
+        if !keys.is_empty() {
+            master.write_all(keys.as_bytes()).unwrap();
+            // Time enough to read it.
+            thread::sleep(Duration::from_millis(300));
+        }
         kill_process(Pid::from_child(&child), signal).unwrap();
         let status = wait(&mut child);
 
-        assert!(entered, "{signal:?}: never drew the full-screen view");
-        assert!(status.success(), "{signal:?}: {status}");
+        assert!(
+            entered,
+            "{signal:?} {keys:?}: never drew the full-screen view"
+        );
+        assert!(status.success(), "{signal:?} {keys:?}: {status}");
         assert!(
             wait_for(&output, b"\x1b[?1049l"),
-            "{signal:?}: stayed in the full-screen view"
+            "{signal:?} {keys:?}: stayed in the full-screen view"
         );
         let modes = tcgetattr(&tty).unwrap().local_modes;
         assert!(
             modes.contains(LocalModes::ICANON | LocalModes::ECHO),
-            "{signal:?}: stayed in raw mode"
+            "{signal:?} {keys:?}: stayed in raw mode"
+        );
+    }
+}
+
+#[test]
+fn a_closed_terminal_ends_the_view() {
+    // With a controlling terminal the system also sends SIGHUP.
+    for (controlling, drawing) in [(false, false), (false, true), (true, false), (true, true)] {
+        let home = tempdir().unwrap();
+        let path = home.path().join("no-commands");
+        let (mut child, _tty, master) = spawn_watch(home.path(), &path, controlling);
+        let output = read_in_background(master.try_clone().unwrap());
+        let entered = wait_for(&output, b"\x1b[?1049h");
+        if !drawing {
+            // Time enough to finish the first frame. Then the view waits for keys.
+            thread::sleep(Duration::from_millis(100));
+        }
+        let closed = Instant::now();
+        // The background reader lets go of its copy with the next frame.
+        drop((master, output));
+        let status = wait(&mut child);
+
+        assert!(entered, "never drew the full-screen view");
+        assert!(status.success(), "{controlling} {drawing}: {status}");
+        let took = closed.elapsed();
+        assert!(
+            took < Duration::from_secs(2),
+            "{controlling} {drawing}: {took:?}"
         );
     }
 }
@@ -131,7 +178,17 @@ fn watch_in_terminal(home: &Path) -> (Child, File, File) {
 
 /// The same, with the only directory in which it can find other programs.
 fn watch_with_path(home: &Path, path: &Path) -> (Child, File, File) {
+    spawn_watch(home, path, false)
+}
+
+/// The same, optionally with the terminal as its controlling terminal, as in a real pane.
+fn spawn_watch(home: &Path, path: &Path, controlling: bool) -> (Child, File, File) {
+    // A terminal only closes once no process holds a copy of its master, so none may inherit it,
+    // not even one that another test starts right now.
+    static SPAWNING: Mutex<()> = Mutex::new(());
+    let _alone = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
+    fcntl_setfd(&master, FdFlags::CLOEXEC).unwrap();
     grantpt(&master).unwrap();
     unlockpt(&master).unwrap();
     let name = ptsname(&master, Vec::new()).unwrap();
@@ -147,7 +204,18 @@ fn watch_with_path(home: &Path, path: &Path) -> (Child, File, File) {
         ws_ypixel: 0,
     };
     tcsetwinsize(&tty, size).unwrap();
-    let child = Command::new(env!("CARGO_BIN_EXE_buddy"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_buddy"));
+    if controlling {
+        // SAFETY: both are plain system calls, which are allowed between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                setsid()?;
+                ioctl_tiocsctty(io::stdin())?;
+                Ok(())
+            });
+        }
+    }
+    let child = command
         .arg("watch")
         .env("BUDDY_HOME", home)
         .env("PATH", path)
@@ -166,6 +234,8 @@ fn read_in_background(mut master: File) -> Receiver<u8> {
         while let Ok(n @ 1..) = master.read(&mut chunk) {
             for &byte in &chunk[..n] {
                 if sender.send(byte).is_err() {
+                    // Closing between two frames finds the view waiting for keys.
+                    thread::sleep(Duration::from_millis(50));
                     return;
                 }
             }
@@ -508,7 +578,15 @@ fn a_new_selection_without_a_pane_stops_the_jump_before_it() {
 
 #[test]
 fn leaving_the_view_stops_a_command_that_hangs() {
-    for signal in [None, Some(Signal::TERM), Some(Signal::HUP)] {
+    for (keys, signal) in [
+        ("q", None),
+        ("", Some(Signal::TERM)),
+        ("", Some(Signal::HUP)),
+        // The loop is stuck in the input library, as in `signals_restore_the_terminal`.
+        ("\x1b[", Some(Signal::TERM)),
+        // Neither: the terminal closes.
+        ("", None),
+    ] {
         let desk = Desk::new(OWN, &tmux_pane("%12"));
         let pid = desk.path("pid");
         // The number only counts once it is complete, so the file appears with it.
@@ -521,16 +599,25 @@ fn leaving_the_view_stops_a_command_that_hangs() {
             thread::sleep(Duration::from_millis(20));
         }
         let command: i32 = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+        view.press(keys.as_bytes());
+        if !keys.is_empty() && signal.is_some() {
+            // Time enough to read it.
+            thread::sleep(Duration::from_millis(300));
+        }
         let left = Instant::now();
+        let mut open = Some((view.keys, view.output));
         match signal {
-            None => view.press(b"q"),
             Some(signal) => kill_process(Pid::from_child(&view.child), signal).unwrap(),
+            None if keys.is_empty() => open = None,
+            None => {}
         }
         let status = wait(&mut view.child);
-        assert!(status.success(), "{signal:?}: {status}");
-        assert!(left.elapsed() < Duration::from_secs(3), "{signal:?}");
+        drop(open);
+        assert!(status.success(), "{keys:?} {signal:?}: {status}");
+        let took = left.elapsed();
+        assert!(took < Duration::from_secs(3), "{keys:?} {signal:?}");
         // The view has waited for the command, so nothing is left of it, not even a zombie.
         let gone = test_kill_process(Pid::from_raw(command).unwrap()).is_err();
-        assert!(gone, "{signal:?}: still running");
+        assert!(gone, "{keys:?} {signal:?}: still running");
     }
 }

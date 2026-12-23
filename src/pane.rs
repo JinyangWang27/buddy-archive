@@ -179,13 +179,18 @@ impl Jumper {
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
     }
+
+    /// Gives up the jump and returns once its command is gone.
+    pub fn stop(&mut self) {
+        self.cancel();
+        // The command is killed within moments, but only if this process waits for it.
+        let _ = self.worker.take().map(JoinHandle::join);
+    }
 }
 
 impl Drop for Jumper {
     fn drop(&mut self) {
-        self.cancel();
-        // The command is killed within moments, but only if this process waits for it.
-        let _ = self.worker.take().map(JoinHandle::join);
+        self.stop();
     }
 }
 

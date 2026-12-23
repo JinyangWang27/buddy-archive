@@ -49,6 +49,8 @@ A new bottle arrives with the next high water, or with a wave of its own if that
 
 Enter opens the most urgent bottle, appends an opened event and [goes to the session's pane](agent-integration.md#jump-to-the-pane) if this device knows it. The jump runs on its own thread and never holds up the view. The text stays until the next key or for 8 seconds, shortened to fit the pane. With no bottles left, Enter shows a session that still waits again and goes to its pane, without another event. If none waits, it says so and how many sessions are working. Without a terminal, `buddy watch` prints one line per unopened bottle and opens nothing.
 
+SIGINT, SIGTERM and SIGHUP end the view and restore the terminal. When its terminal closes, `buddy watch` exits with success. A second thread checks for both every 50 ms and ends the process if the loop is blocked.
+
 ## Planned — skill execution
 
 Nothing in this section is implemented. It applies once [skills](skills.md) exist. The storage step needs revision, because [decision 004](decisions/004-event-logs.md) replaced the database as the source of truth.

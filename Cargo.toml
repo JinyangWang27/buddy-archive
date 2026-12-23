@@ -12,6 +12,9 @@ serde_json = "1.0.157"
 signal-hook = "0.3.18"
 uuid = { version = "1.30.0", features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.7", features = ["event"] }
+
 [dev-dependencies]
 rustix = { version = "1.1.7", features = ["pty", "termios", "process"] }
 tempfile = "3.27.0"
