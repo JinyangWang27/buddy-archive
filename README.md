@@ -7,7 +7,7 @@ Buddy is a proposed terminal companion that grows as it helps you work with codi
 ## A first session
 
 ```sh
-buddy hatch --name Pip
+buddy hatch --name Levey
 buddy learn git-summary
 buddy run git-summary
 buddy status
@@ -15,7 +15,7 @@ buddy status
 
 Hatching defaults to `sprout`. Select `ember` or `ripple` with `--species` on the first hatch. The choice persists across restarts.
 
-Inside a Git repository, Pip reports the branch and counts of staged, unstaged, untracked and conflicted paths. The first successful run earns experience and advances mastery of that skill. Open another terminal and Pip remembers the result of that work through its progression.
+Inside a Git repository, Levey reports the branch and counts of staged, unstaged, untracked and conflicted paths. The first successful run earns experience and advances mastery of that skill. Open another terminal and Levey remembers the result of that work through its progression.
 
 The planned `buddy watch` view shows the pet in a separate terminal pane. Scripts and agents can request compact JSON without animation. The first skill runs locally without an LLM. Whether delegation saves tokens depends on the workflow and will be measured.
 

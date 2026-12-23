@@ -18,6 +18,6 @@ Record the applied XP delta and rule version with each award. Preserve historica
 
 ## Acceptance example
 
-Pip learns Git summary. Execution A succeeds and both the CLI and a host hook observe it. After restart, Pip has one award and one mastery increment. Execution B fails outside a repository and adds neither. Two distinct eligible completions arriving together must both survive.
+Levey learns Git summary. Execution A succeeds and both the CLI and a host hook observe it. After restart, Levey has one award and one mastery increment. Execution B fails outside a repository and adds neither. Two distinct eligible completions arriving together must both survive.
 
 Future evolution may change appearance or behavior. Access to skills and system permissions remains independent of level.
