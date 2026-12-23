@@ -48,9 +48,9 @@ enum Command {
         #[arg(long, value_name = "ID")]
         pet: Option<String>,
     },
-    /// Record one agent hook payload from stdin. The host is `claude`.
+    /// Record one agent hook payload from stdin. The host is `claude` or `codex`.
     Hook {
-        // Accept anything. A usage error exits with 2, which tells Claude Code to block.
+        // Accept anything. A usage error exits with 2, which tells the host to block.
         #[arg(
             value_name = "HOST",
             trailing_var_arg = true,

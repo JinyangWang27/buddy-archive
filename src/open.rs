@@ -162,6 +162,7 @@ fn answer(from: Option<&str>, after: Option<&str>) -> io::Result<Answer> {
     let state = State::fold(reader.logs());
     let now = store::now();
     let is_here = |event: &Event| {
+        // Only Claude Code sessions call this. Another host's session may have the same ID.
         event.host == "claude"
             && from.is_some_and(|session| session == event.session)
             && is_local(&store, event)

@@ -1,4 +1,4 @@
-//! Runs the real binary the way Claude Code runs hooks.
+//! Runs the real binary the way Claude Code and Codex run hooks.
 
 use std::fs;
 use std::io::Write;
@@ -51,6 +51,50 @@ fn send(home: &TempDir, session: &str, event: &str, extra: Value) {
     assert_eq!(errors, "", "{event}");
 }
 
+const CODEX_SESSION: &str = "00000000-0000-7000-8000-0000000000c1";
+
+/// Shaped like the input schemas of Codex 0.179.0, with a value to look for in each private field.
+fn codex_payload(event: &str) -> Value {
+    let mut payload = json!({
+        "session_id": CODEX_SESSION,
+        "transcript_path": format!("/Users/someone/.codex/sessions/{SECRET}.jsonl"),
+        "cwd": "/Users/someone/secret-client/buddy",
+        "hook_event_name": event,
+    });
+    let turn = json!({"turn_id": SECRET, "model": SECRET, "permission_mode": "default"});
+    let tool = json!({
+        "tool_name": "Bash",
+        "tool_use_id": SECRET,
+        "tool_input": {"command": SECRET, "description": SECRET},
+    });
+    let parts = match event {
+        "SessionEnd" => vec![json!({"reason": "other"})],
+        "UserPromptSubmit" => vec![turn, json!({"prompt": SECRET})],
+        "PreToolUse" => vec![turn, tool],
+        // A permission request has no `tool_use_id`, but one more field to leave out does no harm.
+        "PermissionRequest" => vec![turn, tool],
+        "PostToolUse" => vec![turn, tool, json!({"tool_response": {"output": SECRET}})],
+        "Stop" => vec![
+            turn,
+            json!({"stop_hook_active": false, "last_assistant_message": SECRET}),
+        ],
+        _ => vec![turn],
+    };
+    for part in parts {
+        let part = part.as_object().unwrap().clone();
+        payload.as_object_mut().unwrap().extend(part);
+    }
+    payload
+}
+
+fn send_codex(home: &TempDir, event: &str, extra: Value) {
+    let mut payload = codex_payload(event);
+    let fields = extra.as_object().unwrap().clone();
+    payload.as_object_mut().unwrap().extend(fields);
+    let errors = hook(home.path(), &["codex"], payload.to_string().as_bytes());
+    assert_eq!(errors, "", "{event}");
+}
+
 fn log(home: &TempDir) -> String {
     let Ok(device) = fs::read_to_string(home.path().join("device-id")) else {
         return String::new();
@@ -99,6 +143,10 @@ fn each_mapped_event_appends_one_line_without_private_data() {
 }
 
 fn assert_line(home: &TempDir, kind: &str) {
+    assert_line_of(home, "claude", "s1", kind);
+}
+
+fn assert_line_of(home: &TempDir, host: &str, session: &str, kind: &str) {
     let text = log(home);
     assert_eq!(text.lines().count(), 1, "{text}");
     assert!(text.ends_with('\n'));
@@ -109,8 +157,8 @@ fn assert_line(home: &TempDir, kind: &str) {
     let device = fs::read_to_string(home.path().join("device-id")).unwrap();
     assert_eq!(line["v"], 1);
     assert_eq!(line["device"], device);
-    assert_eq!(line["host"], "claude");
-    assert_eq!(line["session"], "s1");
+    assert_eq!(line["host"], host);
+    assert_eq!(line["session"], session);
     assert_eq!(line["project"], "buddy");
     assert_eq!(line["kind"], kind);
     assert!(line["at"].as_u64().unwrap() > 0);
@@ -118,6 +166,79 @@ fn assert_line(home: &TempDir, kind: &str) {
     assert!(!line["device_label"].as_str().unwrap().contains('.'));
     // A new field would leave the device with every sync, so adding one must be deliberate.
     assert_eq!(line.as_object().unwrap().len(), 9);
+}
+
+#[test]
+fn each_mapped_codex_event_appends_one_line_without_private_data() {
+    for (event, extra, kind) in [
+        ("UserPromptSubmit", json!({}), "working"),
+        ("PostToolUse", json!({}), "working"),
+        // Subagents report under the session of their parent.
+        (
+            "PostToolUse",
+            json!({"agent_id": SECRET, "agent_type": SECRET}),
+            "working",
+        ),
+        ("PermissionRequest", json!({}), "needs_you"),
+        (
+            "PreToolUse",
+            json!({"tool_name": "request_user_input", "tool_input": {"questions": [SECRET]}}),
+            "needs_you",
+        ),
+        ("Stop", json!({}), "finished"),
+        ("Interrupt", json!({}), "ended"),
+        ("SessionEnd", json!({"transcript_path": null}), "ended"),
+    ] {
+        let home = tempdir().unwrap();
+        send_codex(&home, event, extra);
+        assert_line_of(&home, "codex", CODEX_SESSION, kind);
+        assert!(!log(&home).contains("request_user_input"));
+    }
+}
+
+#[test]
+fn unmapped_codex_events_record_nothing() {
+    let home = tempdir().unwrap();
+    for event in [
+        "SessionStart",
+        "PreToolUse",
+        "SubagentStart",
+        "SubagentStop",
+        "PreCompact",
+        "PostCompact",
+        "PreModelRequest",
+        "PostModelRequest",
+        "SomethingNew",
+    ] {
+        send_codex(&home, event, json!({}));
+    }
+    // This one asks without waiting for an answer.
+    let ask = json!({"tool_name": "request_user_input_async"});
+    send_codex(&home, "PreToolUse", ask);
+    assert!(!home.path().join("events").exists());
+}
+
+#[test]
+fn hosts_do_not_share_events_or_sessions() {
+    let home = tempdir().unwrap();
+    // Names that only the other host uses.
+    let ask = json!({"notification_type": "permission_prompt"});
+    send_codex(&home, "Notification", ask);
+    send(&home, "s1", "PermissionRequest", json!({}));
+    send(&home, "s1", "Interrupt", json!({}));
+    let ask = json!({"tool_name": "request_user_input"});
+    send(&home, "s1", "PreToolUse", ask);
+    assert!(!home.path().join("events").exists());
+    // The same ID with another host is another session, so its first tool call is news.
+    send(&home, CODEX_SESSION, "PostToolUse", json!({}));
+    send_codex(&home, "PostToolUse", json!({}));
+    send_codex(&home, "PostToolUse", json!({}));
+    assert_eq!(kinds(&home), ["working"; 2]);
+    send_codex(&home, "PermissionRequest", json!({}));
+    send(&home, CODEX_SESSION, "PostToolUse", json!({}));
+    send_codex(&home, "PostToolUse", json!({}));
+    let expected = ["working", "working", "needs_you", "working"];
+    assert_eq!(kinds(&home), expected);
 }
 
 #[test]
@@ -188,10 +309,17 @@ fn unmapped_events_record_nothing() {
 fn bad_input_never_disturbs_the_host() {
     let home = tempdir().unwrap();
     for input in [&b""[..], b"garbage", b"[]", b"{}", b"\xff\xfe", b"{\"hook"] {
-        assert_ne!(hook(home.path(), &["claude"], input), "");
+        for host in ["claude", "codex"] {
+            assert_ne!(hook(home.path(), &[host], input), "");
+        }
     }
-    for args in [&[][..], &["codex"], &["--nonsense"], &["claude", "--extra"]] {
-        hook(home.path(), args, b"{}");
+    let stop = codex_payload("Stop").to_string();
+    for args in [&[][..], &["other"], &["Codex"], &["--nonsense"]] {
+        let errors = hook(home.path(), args, stop.as_bytes());
+        assert!(errors.contains("unknown host"), "{errors}");
+    }
+    for args in [["claude", "--extra"], ["codex", "--extra"]] {
+        hook(home.path(), &args, b"{}");
     }
     assert!(!home.path().join("events").exists());
 }
@@ -260,4 +388,61 @@ fn a_pane_that_cannot_be_recorded_does_not_cost_the_event() {
     let errors = stop_in(&REX, home.path());
     assert!(errors.starts_with("buddy hook: "), "{errors}");
     assert_eq!(kinds(&home), ["finished"]);
+}
+
+/// Runs a Codex hook as the leader of its own process group, like Codex does, with a `ps` that
+/// reports `terminal` for the process that started it.
+#[cfg(unix)]
+fn codex_stop_below(terminal: &str, home: &TempDir) {
+    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::process::CommandExt;
+
+    let bin = tempdir().unwrap();
+    let ps = bin.path().join("ps");
+    // The hook started `ps`, so it is the parent. Its own parent is made up.
+    let script =
+        format!("#!/bin/sh\necho \"1 0 ??\"\necho \"$PPID 4242 ??\"\necho \"4242 1 {terminal}\"\n");
+    fs::write(&ps, script).unwrap();
+    fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_buddy"))
+        .args(["hook", "codex"])
+        .env_remove("TMUX_PANE")
+        .env_remove("TMUX")
+        .envs(REX)
+        .env("BUDDY_HOME", home.path())
+        .env("PATH", bin.path())
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = codex_payload("Stop").to_string();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(input.as_bytes()).unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty() && output.stderr.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_codex_pane_counts_only_if_codex_itself_has_a_terminal() {
+    let panes = |home: &TempDir| -> Value {
+        let panes = fs::read_to_string(home.path().join("panes.json")).unwrap();
+        serde_json::from_str(&panes).unwrap()
+    };
+    let home = tempdir().unwrap();
+    codex_stop_below("ttys001", &home);
+    assert_line_of(&home, "codex", CODEX_SESSION, "finished");
+    let expected = json!([{
+        "host": "codex", "session": CODEX_SESSION,
+        "terminal": "rex", "block": BLOCK, "server": "unix:///tmp/rex/server.sock",
+    }]);
+    assert_eq!(panes(&home), expected);
+    // Resumed through the shared server, whose variables belong to some other terminal.
+    codex_stop_below("??", &home);
+    assert_eq!(panes(&home), json!([]));
+    assert_eq!(kinds(&home), ["finished"; 2]);
 }

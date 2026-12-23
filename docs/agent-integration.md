@@ -1,6 +1,6 @@
 # Coding agent integration
 
-`buddy hook claude`, `buddy open`, the [jump to a session's pane](#jump-to-the-pane) and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
+`buddy hook claude`, `buddy hook codex`, `buddy open`, the [jump to a session's pane](#jump-to-the-pane) and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
 
 ## Claude Code hook
 
@@ -85,7 +85,7 @@ With each event it records, the hook also notes the terminal pane it runs in. It
 | tmux | `TMUX_PANE`, `TMUX` | Pane ID and socket path |
 | Rex | `REX_BLOCK`, `REX_SERVER` | Block ID and server address |
 
-tmux wins when both are set, because it usually runs inside the other terminal. Elsewhere, or when a value does not have the expected shape, nothing is recorded and an older entry of the session is removed. A pane that cannot be recorded never costs the event.
+tmux wins when both are set, because it usually runs inside the other terminal. Elsewhere, or when a value does not have the expected shape, nothing is recorded and an older entry of the session is removed. A pane that cannot be recorded never costs the event. Codex sessions have [a condition of their own](#the-pane-of-a-codex-session).
 
 The record is `panes.json` in the [data directory](architecture.md#data-directory), outside `events/`, and **never syncs**. It keeps the 200 sessions with the latest events.
 
@@ -145,9 +145,89 @@ Both take a UUID and nothing else. They are only compared with what the logs hol
 - A turn that ends with an API error fires `StopFailure`, which is not mapped. The session looks busy until it goes stale.
 - `cwd` follows the session. After Claude changes directory, the project label does too.
 
+## Codex hook
+
+Codex runs `buddy hook codex` in the same way, and the same rules hold: at most one event per payload, nothing on stdout, always exit 0. Its sessions appear among the bottles as `codex · project · device`. Codex has no way to draw in its own interface, so nothing is shown there.
+
+The events and fields follow the [Codex hooks page](https://learn.chatgpt.com/docs/hooks), read in December 2026, and the source of Codex 0.179.0. **No payload of a real session has been captured yet.** Codex skips hooks until the user trusts them, and a test run with an untrusted hook confirmed only that.
+
+| Hook event | Recorded as | Notes |
+| --- | --- | --- |
+| `UserPromptSubmit` | `working` | |
+| `PostToolUse` | `working` | Under the same rule as for Claude Code. Shell commands that fail fire it too. |
+| `PermissionRequest` | `needs_you` | Fires right before Codex asks for approval |
+| `PreToolUse` | `needs_you` | Only for the tool `request_user_input`, with which Codex asks a question and waits. The name comes from the source, the page does not list it. |
+| `Stop` | `finished` | |
+| `Interrupt` | `ended` | The user stopped the turn. The session neither works nor waits, and there is nothing to read. The next prompt sets it to work again. |
+| `SessionEnd` | `ended` | |
+
+Everything else is ignored, also `SubagentStop`. The `notify` setting of Codex is not used, because it only reports the end of a turn.
+
+**Buddy never decides anything.** A hook on `PermissionRequest` or `PreToolUse` could approve or deny through its stdout, or deny with exit code 2. By the page, a hook that exits 0 without output succeeds and Codex continues, and a request that no hook decides goes to the normal approval prompt. The source of 0.179.0 treats empty output with exit 0 as no decision for all seven events.
+
+### Add the Codex hooks
+
+Merge this into `~/.codex/hooks.json`, or into `hooks.json` in `CODEX_HOME` if that is set.
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "buddy hook codex", "timeout": 5 }] }
+    ],
+    "PostToolUse": [
+      { "hooks": [{ "type": "command", "command": "buddy hook codex", "timeout": 5 }] }
+    ],
+    "PermissionRequest": [
+      { "hooks": [{ "type": "command", "command": "buddy hook codex", "timeout": 5 }] }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "^request_user_input$",
+        "hooks": [{ "type": "command", "command": "buddy hook codex", "timeout": 5 }]
+      }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "buddy hook codex", "timeout": 5 }] }
+    ],
+    "Interrupt": [
+      { "hooks": [{ "type": "command", "command": "buddy hook codex", "timeout": 3 }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "buddy hook codex", "timeout": 3 }] }
+    ]
+  }
+}
+```
+
+Then start Codex, open `/hooks`, and review and trust the entries. Codex skips them until then, and again after every change to an entry. `Interrupt` and `SessionEnd` allow three seconds at most. As with Claude Code, do not set `async`, and use the full path if Codex does not find `buddy`. To remove Buddy, delete these entries.
+
+Of the payload, Buddy uses `hook_event_name`, `session_id`, `tool_name` and the last part of `cwd`. It only compares `tool_name` and does not store it.
+
+### The pane of a Codex session
+
+By default, interactive Codex sessions share a background server, which also runs their hooks. The server keeps the environment of the terminal that started it, so `TMUX_PANE` and `REX_BLOCK` may name the pane of another session. Codex users have reported this in [48500](https://github.com/openai/codex/issues/48500) and [67297](https://github.com/openai/codex/issues/67297). A jump to the wrong session is worse than none.
+
+So the hook asks `ps` whether the process that started it has a terminal. The server has none. Then no pane is recorded, an older entry of the session is removed, and opening the bottle only shows the text. The jump works for sessions with a process of their own:
+
+- `codex --no-daemon`, or every session with `daemon_auto_start = false` under `[features]` in `config.toml`,
+- `codex exec` in a terminal.
+
+### Known limits of Codex
+
+- `PermissionRequest` fires before Codex decides who reviews the request. With automatic review, or in `codex exec`, which rejects requests by itself, the Buddy waves although nobody is asked. The next tool call or the end of the turn clears it. The payload does not tell these cases apart.
+- After an approval, the Buddy waves until the tool has finished. After a refusal, it waves until the next tool call or the end of the turn.
+- Questions of MCP servers (elicitations) fire no hook.
+- A turn that ends with an error fires no `Stop`, so the session looks busy until it goes stale.
+- A `Stop` hook of someone else can make Codex continue. The finished bottle then appears early and goes away with the next tool call.
+- Tool calls and permission requests of subagents carry the session ID of their parent and count as its own, with the [same consequences](#subagents) as in Claude Code.
+- `SessionEnd` fires when Codex closes, or when nobody had the idle session open for 30 minutes.
+- By the source, a resumed session keeps its ID. A fork gets a new one and is another session.
+- The ChatGPT desktop app reviews and runs the same hooks, so its Codex sessions should appear too, without a pane.
+
 ## Inside Claude Code
 
-A mod is a plugin whose code draws in Claude Code's own interface. Buddy's lives in `claude-mod/` and was tested with Claude Code 2.1.357. [Decision 005](decisions/005-pet-inside-claude-code.md) explains the design. It shows what the [hook](#claude-code-hook) recorded, so without the hook entries the pet never waves.
+A mod is a plugin whose code draws in Claude Code's own interface. Buddy's lives in `claude-mod/` and was tested with Claude Code 2.1.357. [Decision 005](decisions/005-pet-inside-claude-code.md) explains the design. It shows what the hooks of [Claude Code](#claude-code-hook) and [Codex](#codex-hook) recorded, so without the hook entries the pet never waves.
 
 Install the binary first, then the mod, at the prompt of a terminal session:
 
@@ -235,7 +315,7 @@ The model never sees the pet or the text of a bottle. After a command, its next 
 
 | Surface | Planned contract |
 | --- | --- |
-| Host adapter | Install and remove hooks with consent. `buddy hook codex` comes first, see the [roadmap](roadmap.md). |
+| Host adapter | Install and remove hooks with consent, see the [roadmap](roadmap.md). |
 | CLI | Human output by default. JSON for scripts. Diagnostics go to stderr. |
 | MCP server | Typed access to status and learned skills over stdio. Reserve stdout for protocol messages. |
 

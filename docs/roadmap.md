@@ -4,7 +4,7 @@ Someone running several coding agents cannot see which one is waiting for them. 
 
 ## v0.1
 
-Steps 1 to 5 are implemented. Everything after them is planned.
+Steps 1 to 5 and step 7 are implemented. Everything else is planned.
 
 | Step | Deliverable | Acceptance criteria |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Steps 1 to 5 are implemented. Everything after them is planned.
 | 4 | Your own pet, shown as an image (implemented) | Buddy reads a pet in the [sprite sheet layout](agent-integration.md#your-own-pet) that Codex and ChatGPT pets use from its own data directory, detects the filled frames of each row, and maps the idle, waiting, working and review rows to session states. Where Claude Code can draw images, the mod shows it as a picture, elsewhere as a mosaic of the same size. A pet that cannot be read leaves the species and a line that says why. The pet's files stay on the device. Buddy ships no artwork it does not own. Rex shows no images, cmux still has to be tried. |
 | 5 | Open and jump from inside Claude Code (implemented) | `/pet-open` and a button in the band and the pane open the most urgent bottle and go to its session, with the same result as Enter in `buddy watch`. A bottle opened there disappears everywhere. Without a known pane, only the text appears. A terminal that hangs is given up after five seconds. |
 | 6 | Sync transport | Two devices share `events/` through a [user-chosen synced folder](sync.md#planned-transports). A bottle opened on one disappears on the other. Measure how long "needs you" takes to arrive. Verify that nothing outside `events/` leaves the device. |
-| 7 | Codex events | `buddy hook codex` records when a Codex session works, needs the user, finishes or ends, under the same rules as the Claude Code hook. Codex documents no way to draw in its interface, so its sessions show up in the pet elsewhere. |
+| 7 | Codex events (implemented) | [`buddy hook codex`](agent-integration.md#codex-hook) records when a Codex session works, needs the user, finishes or ends, under the same rules as the Claude Code hook. The pane is recorded only if Codex itself runs in the terminal, not in its shared background server. Built from the documentation and source of Codex 0.179.0, a live session still has to be tried. Codex documents no way to draw in its interface, so its sessions show up in the pet elsewhere. |
 | 8 | A strip beside sessions in Rex and cmux | `buddy watch` opens by itself in a small pane beside agent sessions, at most once per window, and closes with them. It never takes the focus. |
 | 9 | Consented install and removal | `buddy connect claude` previews the hook entries, asks before writing, preserves existing settings and can be repeated safely. Disconnecting removes only its own entries. Codex follows with the same criteria. Document supported versions and host-specific limits. |
 | 10 | Hatch and identity | Hatch a named Buddy with `--species` accepting `glint`, `sprout`, `ripple`, `ember` or `pebble` (default `sprout`). Reject unknown species before writing. `buddy status` in another process reports the same identity. A second hatch preserves existing data. A second device can adopt the same Buddy. |
