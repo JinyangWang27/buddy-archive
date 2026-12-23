@@ -149,7 +149,8 @@ fn sky(x: f32, y: f32, view: View, horizon: f32, sun_x: f32) -> Rgb {
 
 fn buddy(x: f32, y: f32, view: View) -> Option<Rgb> {
     let View { w, h, t, look, .. } = view;
-    let scale = (h / 44.0).floor().max(1.0);
+    // Standing left of center, a 16-pixel Buddy needs 27 columns per step in size.
+    let scale = (h / 44.0).min(w / 27.0).floor().max(1.0);
     let left = (w * 0.3 - 8.0 * scale).floor().max(0.0);
     let feet = (h * 0.92).floor();
     let px = ((x - left) / scale).floor();
@@ -235,6 +236,18 @@ mod tests {
             let buf = frame_of(species, 80, 24, 0.0);
             assert!(buf.content.iter().any(|c| c.fg == cheek || c.bg == cheek));
             assert_ne!(buf, frame_of(species, 80, 24, 1.0));
+        }
+    }
+
+    #[test]
+    fn the_whole_buddy_fits_in_panes_of_any_shape() {
+        let cheek = color([246.0, 168.0, 160.0]);
+        for (w, h) in [(80, 24), (80, 200), (100, 300), (300, 100)] {
+            let buf = frame(w, h, 0.0);
+            let has_cheek = |x| (0..h).any(|y| buf[(x, y)].fg == cheek || buf[(x, y)].bg == cheek);
+            let columns: Vec<u16> = (0..w).filter(|&x| has_cheek(x)).collect();
+            let gaps = columns.windows(2).filter(|c| c[1] - c[0] > 1).count();
+            assert_eq!(gaps, 1, "{w}x{h} should show both cheeks");
         }
     }
 
