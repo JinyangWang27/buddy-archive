@@ -107,9 +107,11 @@ impl Pane {
                 let found = rex(&["session", "inspect", block, "--json"])?;
                 let found: Value = serde_json::from_slice(&found).ok()?;
                 let session = found["session_id"].as_str()?;
-                if has_id(session, "session:") {
-                    rex(&["do", "session.select", &format!("session_id={session}")])?;
+                // Anything else than an ID is not passed on, and the session may then not be in front.
+                if !has_id(session, "session:") {
+                    return None;
                 }
+                rex(&["do", "session.select", &format!("session_id={session}")])?;
             }
             Self::Tmux { pane, socket } => {
                 let mut command = Command::new("tmux");

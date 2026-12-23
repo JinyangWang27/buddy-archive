@@ -435,16 +435,31 @@ describe('opening', () => {
 
   test('with the button of the band and the pane does the same on every surface', SLOW, async ($, on) => {
     const surfaces = ['terminal', 'desktop', 'vscode', 'mobile'] as const
-    const { runs, toasts } = await desk($, on, surfaces.flatMap(() => [says(OPENED), says(OPENED)]))
+    const { clock, runs, toasts } = await desk($, on, surfaces.flatMap(() => [says(OPENED), says(OPENED)]))
     for (const surface of surfaces) {
       for (const site of [BAND, PANE]) {
         const ui = await $.ui.mount({ ...site, surface })
         await ui.press({ key: 'open' })
         await ui.unmount()
+        await clock.advance(500)
       }
     }
     expect(runs).toHaveLength(8)
     expect(toasts).toEqual(runs.map(() => `Opened: ${TOLD} It runs on another device.`))
+  })
+
+  test('takes a double click on the button as one press, also after a quick answer', SLOW, async ($, on) => {
+    const { clock, runs, toasts } = await desk($, on, [says(OPENED), says(OPENED)])
+    const ui = await $.ui.mount(BAND)
+    await ui.press({ key: 'open' })
+    await clock.advance(499)
+    await ui.press({ key: 'open' })
+    expect(runs).toHaveLength(1)
+    expect(toasts).toHaveLength(1)
+    await clock.advance(500)
+    await ui.press({ key: 'open' })
+    expect(runs).toHaveLength(2)
+    await ui.unmount()
   })
 
   test('has a button only while there is something to open', SLOW, async ($, on) => {

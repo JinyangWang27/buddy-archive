@@ -59,6 +59,8 @@ export type Stage = {
   program: string | null
   /** A bottle is being opened. */
   opening: Promise<string> | null
+  /** When the button was last pressed or answered, to tell the second click of a double click. */
+  pressed: number | null
   /** The event that was shown last when opening, and when. */
   shown: { id: string; at: number } | null
   /** The drawings on screen by requestId. Only the terminal draws pixels. */

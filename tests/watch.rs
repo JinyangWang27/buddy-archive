@@ -697,6 +697,20 @@ fn open_does_what_enter_does_and_says_so() {
 }
 
 #[test]
+fn open_says_the_jump_failed_when_rex_names_no_session_to_select() {
+    let desk = Desk::new(OWN, &rex_pane(BLOCK));
+    desk.stub(
+        "rex",
+        "case \"$*\" in *inspect*) echo '{\"session_id\":\"--help\"}';; esac",
+    );
+    let answer = desk.answer(&[]);
+    assert_eq!(answer["type"], "opened");
+    assert_eq!(answer["jump"], "failed");
+    // The focus within the session and the question, but nothing made from the answer.
+    assert_eq!(desk.calls().len(), 2);
+}
+
+#[test]
 fn open_only_tells_the_text_without_a_pane_of_this_device() {
     for (device, panes, jump) in [
         (ELSEWHERE, rex_pane(BLOCK), "elsewhere"),

@@ -13,6 +13,8 @@ const BAND_OFF = 'isBandOff'
 /** Narrower than this, the text beside the pet is not worth reading. */
 const MIN_TEXT = 12
 const GAP = 2
+/** Presses of the button closer together than this are one. */
+const DOUBLE_CLICK = 500
 /** Milliseconds an opened bottle's text stays, as in `buddy watch`. */
 const READING = 8000
 
@@ -27,6 +29,7 @@ export const register: Register = (on, options) => {
     picture: null,
     program: null,
     opening: null,
+    pressed: null,
     shown: null,
     sites: new Map(),
   }
@@ -168,7 +171,15 @@ export const register: Register = (on, options) => {
 
 /** Opens the most urgent bottle, like Enter in `buddy watch`. */
 function button($: EngineInterface, stage: Stage, { Button }: Elements[RenderSurface]) {
-  const open = async () => $.ui.toast(await openNext($, stage), { timeoutMs: READING })
+  const open = async () => {
+    // The second click of a double click may come after a quick answer, and means the same bottle.
+    const now = await $.clock.now()
+    if (stage.pressed !== null && now - stage.pressed < DOUBLE_CLICK) return
+    stage.pressed = now
+    const text = await openNext($, stage)
+    stage.pressed = await $.clock.now()
+    await $.ui.toast(text, { timeoutMs: READING })
+  }
   return <Button key="open" label="Open" hotkey="o" autoFocus onPress={open} />
 }
 
