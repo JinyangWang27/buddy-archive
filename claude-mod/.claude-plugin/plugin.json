@@ -1,0 +1,20 @@
+{
+  "name": "buddy",
+  "version": "0.1.0",
+  "description": "A pet inside Claude Code that shows which of your agent sessions is waiting for you",
+  "userConfig": {
+    "binary": {
+      "type": "string",
+      "title": "Buddy program",
+      "description": "Name or full path of the buddy program. The default also looks in ~/.cargo/bin.",
+      "default": "buddy"
+    },
+    "species": {
+      "type": "string",
+      "title": "Species",
+      "description": "Which Buddy to show",
+      "default": "sprout",
+      "options": ["glint", "sprout", "ripple", "ember", "pebble"]
+    }
+  }
+}

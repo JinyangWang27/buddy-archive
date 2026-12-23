@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+base64 = "0.22.1"
 clap = { version = "4.6.10", features = ["derive"] }
 gethostname = "1.1.0"
 ratatui = "0.30.2"
@@ -13,7 +14,7 @@ signal-hook = "0.3.18"
 uuid = { version = "1.30.0", features = ["v4"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1.7", features = ["event"] }
+rustix = { version = "1.1.7", features = ["event", "process"] }
 
 [dev-dependencies]
 rustix = { version = "1.1.7", features = ["pty", "termios", "process"] }

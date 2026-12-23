@@ -1,0 +1,569 @@
+import type { On, ProcessSpawnResult } from 'claude-code'
+import type { FoundElement } from 'claude-code/testing'
+import { describe, expect, mock, test } from 'claude-code/testing'
+
+import { cells } from '../hooks/cells'
+import { Lines } from '../hooks/stream'
+import { CALM, WAITING } from './recorded'
+
+const START = { cwd: '/', surface: 'terminal', isInteractive: true } as const
+const SCROLL = { offset: 0, bodyRows: 30 }
+const BAND = {
+  plugin: 'buddy',
+  component: 'AbovePrompt',
+  requestId: 'band',
+  surface: 'terminal',
+  props: { hasSurvey: false, isCollapsed: false, isWorking: false, maxRows: 14, bodyColumns: 100, scroll: SCROLL, view: {} },
+} as const
+const PANE = {
+  plugin: 'buddy',
+  component: 'Pane',
+  requestId: 'buddy',
+  surface: 'terminal',
+  props: { title: 'Buddy', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: SCROLL, view: {} },
+} as const
+const ASK = 'claude · buddy · laptop — waiting for you · 2m ago'
+/** Stands for what the engine draws. The band always holds it once, as the test's own row. */
+const ENGINE = 'engine'
+const DONE = 'claude · site · laptop — finished · 7m ago'
+
+/** While a program runs, the kit takes about half a second for each step. */
+const SLOW = { timeoutMs: 60_000 }
+
+/** One started program. The test writes its output and ends it. */
+class Child {
+  private pieces: (string | ProcessSpawnResult)[] = []
+  private wake = () => {}
+  isKilled = false
+
+  constructor(readonly argv: readonly string[]) {}
+
+  write(...pieces: string[]) {
+    this.pieces.push(...pieces)
+    this.wake()
+  }
+
+  exit(code: number) {
+    this.pieces.push({ code, signal: null })
+    this.wake()
+  }
+
+  async *output(killed?: AbortSignal) {
+    // A real child is killed while it is silent too, which a generator alone would not notice.
+    killed?.addEventListener('abort', () => this.exit(-1))
+    try {
+      for (;;) {
+        const piece = this.pieces.shift()
+        if (piece === undefined) await new Promise<void>(resolve => (this.wake = resolve))
+        else if (typeof piece === 'string') yield { stream: 'stdout' as const, text: piece }
+        else return { value: piece }
+      }
+    } finally {
+      this.isKilled = true
+    }
+  }
+}
+
+type World = { installed?: (binary: string) => boolean; stored?: Record<string, unknown> }
+
+/** Stands for the engine beneath the mod and for the programs it can start. */
+function engine(on: On, { installed = () => true, stored = {} }: World = {}) {
+  const clock = mock.clock(on)
+  const saved = { ...stored }
+  on('store.get', (_, e) => ({ value: saved[e.key] }))
+  on('store.set', (_, e) => {
+    saved[e.key] = e.value
+    return { value: undefined }
+  })
+  mock.env(on, { HOME: '/home/me' })
+  const [children, blits, tried]: [Child[], { requestId: string; cells: string }[], string[]] = [[], [], []]
+  const screen = { deny: undefined as string | undefined }
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.attach', (_, e) => ({ clientId: e.clientId }))
+  on('process.spawn', async function* (_, e, next) {
+    const [binary = ''] = e.argv
+    tried.push(binary)
+    if (!installed(binary)) throw new Error('ENOENT')
+    const child = new Child(e.argv)
+    children.push(child)
+    return yield* child.output(next.signal)
+  })
+  on('ui.blit', (_, e) => {
+    if ('cells' in e) blits.push({ requestId: e.requestId, cells: e.cells })
+    return { value: screen.deny === undefined ? {} : { deny: screen.deny } }
+  })
+  on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>{ENGINE}</Text>
+  })
+  const latest = () => {
+    const child = children.at(-1)
+    if (child === undefined) throw new Error('nothing was started')
+    return child
+  }
+  return { clock, children, blits, tried, screen, saved, latest }
+}
+
+type Pixel = number | null
+
+/** Unpacks cells to pixels, `null` where the terminal's own background shows. */
+function decode(base64: unknown, columns: number, rows: number): Pixel[][] {
+  const words = new Uint32Array(Uint8Array.from(atob(String(base64)), c => c.charCodeAt(0)).buffer)
+  expect(words.length).toBe(columns * rows * 3)
+  const color = (word: number) => (word === 0x01000000 ? null : word)
+  return Array.from({ length: rows * 2 }, (_, y) =>
+    Array.from({ length: columns }, (_, x) => {
+      const [code = 0, front = 0, back = 0] = words.slice((Math.floor(y / 2) * columns + x) * 3)
+      if (code === 0x20) return color(back)
+      // An empty upper half over a filled lower one would show the theme's text color.
+      expect(color(front)).not.toBeNull()
+      return color((code === 0x2580) === (y % 2 === 0) ? front : back)
+    }),
+  )
+}
+
+/** The picture in a recorded line, as `decode` gives it. */
+function recorded(line: string | undefined): Pixel[][] {
+  const { width, height, pixels } = JSON.parse(String(line))
+  const bytes = Uint8Array.from(atob(pixels), c => c.charCodeAt(0))
+  return Array.from({ length: height }, (_, y) =>
+    Array.from({ length: width }, (_, x) => {
+      const [red = 0, green = 0, blue = 0, alpha = 0] = bytes.slice((y * width + x) * 4)
+      return alpha === 0 ? null : red * 65536 + green * 256 + blue
+    }),
+  )
+}
+
+type Drawing = { findAll: (query: { type: string }) => Promise<FoundElement[]> }
+
+/** The lines of text the mod drew. */
+const textsOf = async (ui: Drawing) =>
+  (await ui.findAll({ type: 'Text' })).filter(({ text }) => text !== ENGINE)
+const wordsOf = async (ui: Drawing) => (await textsOf(ui)).map(({ text }) => text)
+
+const framesOf = (lines: string[]) => lines.filter(line => line.includes('"frame"'))
+const stateLine = (news: object) => `${JSON.stringify({ v: 1, type: 'state', ...news })}\n`
+const bottle = (n: number, urgent: boolean) => ({ urgent, at: 0, lines: [`long line of bottle ${n}`, `b${n}`] })
+
+describe('the band', () => {
+  test('draws the recorded picture and one line per bottle, waiting ones bold', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...WAITING)
+    await clock.settle()
+    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout'])
+
+    const ui = await $.ui.mount(BAND)
+    const raster = await ui.find({ type: 'Raster' })
+    expect(raster?.props).toMatchObject({ columns: 20, rows: 8 })
+    const picture = recorded(framesOf(WAITING).at(-1))
+    expect(decode(raster?.props.cells, 20, 8)).toEqual(picture)
+    // The raised arm is right of the body.
+    expect(picture.some(row => row.slice(16).some(pixel => pixel !== null))).toBe(true)
+
+    const texts = await textsOf(ui)
+    expect(texts.map(({ text, props }) => [text, props.bold, props.dimColor])).toEqual([
+      [ASK, true, false],
+      [DONE, false, true],
+    ])
+    await ui.unmount()
+  })
+
+  test('is animated by repaints alone, and rests when it is not drawn', SLOW, async ($, on) => {
+    const { clock, latest, blits, screen } = engine(on)
+    await $.session.start(START)
+    const [first = '', state = '', ...rest] = WAITING
+    latest().write(first, state)
+    await clock.settle()
+    expect(blits).toEqual([])
+
+    const ui = await $.ui.mount(BAND)
+    const before = (await ui.find({ type: 'Raster' }))?.props.cells
+    latest().write(...rest)
+    await clock.settle()
+    expect(blits.map(blit => blit.requestId)).toEqual(rest.map(() => 'band'))
+    expect(decode(blits.at(-1)?.cells, 20, 8)).toEqual(recorded(rest.at(-1)))
+    expect((await ui.find({ type: 'Raster' }))?.props.cells).toBe(before)
+
+    // Refused repaints change nothing, but soon become rare.
+    screen.deny = 'not mounted'
+    blits.length = 0
+    for (let i = 0; i < 100; i++) latest().write(first)
+    await clock.settle()
+    expect(blits.length).toBeGreaterThan(8)
+    expect(blits.length).toBeLessThan(30)
+
+    // Back on screen, every frame is painted again.
+    screen.deny = undefined
+    for (let i = 0; i < 8; i++) latest().write(first)
+    await clock.settle()
+    blits.length = 0
+    for (let i = 0; i < 8; i++) latest().write(first)
+    await clock.settle()
+    expect(blits).toHaveLength(8)
+    await ui.unmount()
+  })
+
+  test('falls back to one line without room and yields to a survey', SLOW, async ($, on) => {
+    const { clock, latest, blits } = engine(on)
+    await $.session.start(START)
+    latest().write(...WAITING)
+    await clock.settle()
+    const viewport = { columns: 100, rows: 14, isFullscreen: false }
+    for (const site of [
+      { ...BAND, props: { ...BAND.props, maxRows: 7 } },
+      { ...BAND, props: { ...BAND.props, bodyColumns: 33 } },
+      { ...BAND, props: { ...BAND.props, isCollapsed: true } },
+      // Outside fullscreen the band may take the whole terminal, but should not.
+      { ...BAND, viewport },
+    ]) {
+      const ui = await $.ui.mount(site)
+      expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+      expect((await ui.find({ type: 'Text' }))?.text).toBe('Buddy: 1 waiting for you · 1 finished · 1 working')
+      await ui.unmount()
+    }
+    const smallest = await $.ui.mount({ ...BAND, props: { ...BAND.props, maxRows: 8, bodyColumns: 34 } })
+    expect(await smallest.find({ type: 'Raster' })).toBeDefined()
+    // The shortest version, cut by the terminal.
+    expect(await wordsOf(smallest)).toEqual(['buddy — waiting for you', 'site — finished'])
+    await smallest.unmount()
+
+    const survey = await $.ui.mount({ ...BAND, props: { ...BAND.props, hasSurvey: true } })
+    expect(await wordsOf(survey)).toEqual([])
+    latest().write(...framesOf(WAITING))
+    blits.length = 0
+    await clock.settle()
+    expect(blits).toEqual([])
+    await survey.unmount()
+  })
+
+  test('follows the state: calm, waiting, too many bottles, calm again', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await wordsOf(ui)).toEqual(['nothing waiting · 2 working'])
+
+    latest().write(...WAITING)
+    await clock.settle()
+    expect(await wordsOf(ui)).toEqual([ASK, DONE])
+
+    const bottles = Array.from({ length: 11 }, (_, n) => bottle(n, n < 9))
+    latest().write(stateLine({ waiting: 9, working: 0, bottles }))
+    await clock.settle()
+    const all = await textsOf(ui)
+    expect(all).toHaveLength(8)
+    expect(all[0]?.text).toBe('long line of bottle 0')
+    expect(all.at(-1)).toMatchObject({ text: '+4 more', props: { bold: true } })
+
+    // The bottles were opened, but a session still waits.
+    latest().write(stateLine({ waiting: 1, working: 0, bottles: [] }))
+    await clock.settle()
+    expect(await wordsOf(ui)).toEqual(['1 waiting for you'])
+    latest().write(stateLine({ waiting: 0, working: 0, bottles: [] }))
+    await clock.settle()
+    expect(await wordsOf(ui)).toEqual(['nothing waiting'])
+    await ui.unmount()
+  })
+
+  test('is toggled by /pet-band', SLOW, async ($, on) => {
+    const { clock, latest, saved } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    const toggle = () =>
+      $.command.run({
+        command: 'pet-band',
+        args: '',
+        origin: { kind: 'composer' },
+        presentation: { isFullscreen: true, columns: 100 },
+      })
+    expect((await toggle()).text).toBe('Buddy is hidden above the prompt.')
+    expect(await wordsOf(ui)).toEqual([])
+    expect(saved).toEqual({ isBandOff: true })
+    expect((await toggle()).text).toBe('Buddy is shown above the prompt.')
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('stays hidden in the next session', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on, { stored: { isBandOff: true } })
+    await $.session.start(START)
+    latest().write(...WAITING)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await wordsOf(ui)).toEqual([])
+    await ui.unmount()
+  })
+})
+
+describe('the pane', () => {
+  test('opens with /pet', SLOW, async ($, on) => {
+    const { clock } = engine(on)
+    const opened: string[] = []
+    on('ui.open', (_, e) => {
+      opened.push(e.id)
+      return { value: { isPlaced: true } }
+    })
+    await $.session.start(START)
+    await clock.settle()
+    await $.command.run({
+      command: 'pet',
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: true, columns: 160 },
+    })
+    expect(opened).toEqual(['buddy'])
+  })
+
+  test('draws at double size, then at single size, then only text, as room allows', SLOW, async ($, on) => {
+    const { clock, latest, blits } = engine(on)
+    await $.session.start(START)
+    latest().write(...WAITING)
+    await clock.settle()
+    const picture = recorded(framesOf(WAITING).at(-1))
+    for (const [bodyColumns, bodyRows, scale] of [
+      [60, 30, 2],
+      [40, 18, 2],
+      [39, 30, 1],
+      [60, 17, 1],
+      [20, 10, 1],
+      [19, 30, 0],
+      [60, 9, 0],
+    ] as const) {
+      const props = { ...PANE.props, bodyColumns, scroll: { offset: 0, bodyRows } }
+      const ui = await $.ui.mount({ ...PANE, props })
+      const raster = await ui.find({ type: 'Raster' })
+      const [columns, rows] = [20 * scale, 8 * scale]
+      if (scale === 0) expect(raster).toBeUndefined()
+      else {
+        expect(raster?.props).toMatchObject({ columns, rows })
+        const pixels = decode(raster?.props.cells, columns, rows)
+        pixels.forEach((row, y) => {
+          expect(row).toEqual(row.map((_, x) => picture[Math.floor(y / scale)]?.[Math.floor(x / scale)]))
+        })
+        blits.length = 0
+        latest().write(...framesOf(CALM))
+        latest().write(...framesOf(WAITING))
+        await clock.settle()
+        expect(blits.at(-1)?.cells).toBe(raster?.props.cells)
+      }
+      expect((await ui.findAll({ type: 'Text' })).length).toBe(rows + 3 <= bodyRows ? 2 : 1)
+      await ui.unmount()
+    }
+  })
+
+  test('is a line of text on surfaces without pixels, as is the band', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    // A session that a remote app attaches to starts without a surface.
+    await $.session.start({ cwd: '/', surface: null, isInteractive: false })
+    await clock.settle()
+    expect(() => latest()).toThrow('nothing was started')
+    await $.session.attach({ surface: 'desktop', clientId: 'desktop:default' })
+    await clock.settle()
+    latest().write(...WAITING)
+    await clock.settle()
+    for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
+      for (const [site, text] of [
+        [BAND, 'Buddy: 1 waiting for you · 1 finished · 1 working'],
+        [PANE, '1 waiting for you · 1 finished · 1 working'],
+      ] as const) {
+        const ui = await $.ui.mount({ ...site, surface })
+        expect((await ui.find({ type: 'Text' }))?.text).toBe(text)
+        await ui.unmount()
+      }
+    }
+  })
+})
+
+describe('the stream', () => {
+  test('may be cut anywhere', () => {
+    const output = [...CALM, ...WAITING].join('')
+    const whole = new Lines().push(output)
+    expect(whole).toHaveLength(8)
+    for (const size of [1, 2, 7, 1000, 1709]) {
+      const lines = new Lines()
+      const messages = []
+      for (let i = 0; i < output.length; i += size) messages.push(...lines.push(output.slice(i, i + size)))
+      expect(messages).toEqual(whole)
+    }
+  })
+
+  test('reaches the screen when it arrives in odd pieces', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    const output = WAITING.join('')
+    for (let i = 0; i < output.length; i += 97) latest().write(output.slice(i, i + 97))
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    const raster = await ui.find({ type: 'Raster' })
+    expect(decode(raster?.props.cells, 20, 8)).toEqual(recorded(framesOf(WAITING).at(-1)))
+    expect((await ui.find({ type: 'Text' }))?.text).toBe(ASK)
+    await ui.unmount()
+  })
+
+  test('of another version or program is refused, a new type of message is skipped', () => {
+    expect(new Lines().push('{"v":1,"type":"song"}\n')).toEqual([])
+    for (const line of ['{"v":2,"type":"state"}\n', 'usage: buddy\n', WAITING[0]?.replace('"height":16', '"height":17')]) {
+      expect(() => new Lines().push(String(line))).toThrow()
+    }
+    expect(() => new Lines().push('x'.repeat(2_000_000))).toThrow('endless line')
+  })
+
+  test('with a state or a bottle of the wrong shape is refused', () => {
+    const news = { waiting: 0, working: 0, bottles: [bottle(1, true)] }
+    expect(new Lines().push(stateLine(news))).toHaveLength(1)
+    for (const wrong of [
+      { waiting: undefined },
+      { working: '2' },
+      { waiting: -1 },
+      { bottles: undefined },
+      { bottles: [null] },
+      { bottles: [{ ...bottle(1, true), lines: undefined }] },
+      { bottles: [{ ...bottle(1, true), lines: [1] }] },
+      { bottles: [{ ...bottle(1, true), urgent: 'yes' }] },
+    ]) {
+      expect(() => new Lines().push(stateLine({ ...news, ...wrong }))).toThrow('wrong shape')
+    }
+  })
+
+  test('has empty halves on the terminal background', () => {
+    const red = [255, 0, 0, 255]
+    const none = [0, 0, 0, 0]
+    // Columns: upper half, lower half, both, neither.
+    const pixels = Uint8Array.from([red, none, red, none, none, red, red, none].flat())
+    const bytes = Uint8Array.from(atob(cells({ width: 4, height: 2, pixels }, 1)), c => c.charCodeAt(0))
+    const [color, own] = [0xff0000, 0x01000000]
+    expect([...new Uint32Array(bytes.buffer)]).toEqual([
+      ...[0x2580, color, own],
+      ...[0x2584, color, own],
+      ...[0x2580, color, color],
+      ...[0x20, own, own],
+    ])
+  })
+})
+
+describe('the program', () => {
+  test('is looked for in ~/.cargo/bin too, and told missing when it is nowhere', SLOW, async ($, on) => {
+    const world = { isInstalled: false }
+    const { clock, tried, latest } = engine(on, {
+      installed: binary => world.isInstalled && binary === '/home/me/.cargo/bin/buddy',
+    })
+    await $.session.start(START)
+    await clock.settle()
+    const both = ['buddy', '/home/me/.cargo/bin/buddy']
+    expect(tried).toEqual(both)
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+    expect((await ui.find({ type: 'Text' }))?.text).toMatch(/^Buddy: buddy not found/)
+
+    // The pauses grow: 1, 2, 4 and so on up to 60 seconds.
+    await clock.advance(7_000)
+    expect(tried).toHaveLength(8)
+    await clock.advance(600_000)
+    expect(tried.length).toBeLessThan(50)
+
+    world.isInstalled = true
+    await clock.advance(60_000)
+    latest().write(...CALM)
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('is taken from the options', { ...SLOW, options: { binary: '~/bin/pet', species: 'ember' } }, async ($, on) => {
+    const { clock, tried, latest } = engine(on)
+    await $.session.start(START)
+    await clock.settle()
+    expect(tried).toEqual(['/home/me/bin/pet'])
+    expect(latest().argv).toEqual(['/home/me/bin/pet', 'frames', '--species', 'ember'])
+  })
+
+  test('is started again when it dies, soon if it had run well', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    await $.session.start(START)
+    const ui = await $.ui.mount(BAND)
+    for (const count of [1, 2, 3]) {
+      expect(children).toHaveLength(count)
+      latest().write(...WAITING)
+      await clock.advance(20_000)
+      expect(await ui.find({ type: 'Raster' })).toBeDefined()
+      latest().exit(1)
+      await clock.settle()
+      expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+      expect((await ui.find({ type: 'Text' }))?.text).toMatch(/stopped, trying again/)
+      await clock.advance(999)
+      expect(children).toHaveLength(count)
+      await clock.advance(1)
+    }
+    await ui.unmount()
+  })
+
+  test('is killed and tried again later when it does not speak this version', SLOW, async ($, on) => {
+    const { clock, children } = engine(on)
+    await $.session.start(START)
+    children[0]?.write('{"v":2,"type":"state"}\n')
+    await clock.settle()
+    expect(children[0]?.isKilled).toBe(true)
+    // An older buddy without this command only prints its usage and exits.
+    children[1]?.exit(2)
+    await clock.settle()
+    expect(children).toHaveLength(2)
+    const ui = await $.ui.mount(BAND)
+    expect((await ui.find({ type: 'Text' }))?.text).toMatch(/up to date/)
+    await clock.advance(1000)
+    expect(children).toHaveLength(3)
+    await ui.unmount()
+  })
+
+  test('is killed and tried again when it starts but sends no picture and state in time', SLOW, async ($, on) => {
+    const { clock, children } = engine(on)
+    await $.session.start(START)
+    // Only a state, as a program might that hangs before its first picture.
+    children[0]?.write(stateLine({ waiting: 0, working: 0, bottles: [] }))
+    await clock.advance(9_999)
+    expect(children[0]?.isKilled).toBe(false)
+    await clock.advance(1)
+    await clock.settle()
+    expect(children[0]?.isKilled).toBe(true)
+    // The one in ~/.cargo/bin gets the same time and says nothing at all.
+    expect(children).toHaveLength(2)
+    await clock.advance(10_000)
+    await clock.settle()
+    expect(children[1]?.isKilled).toBe(true)
+    const ui = await $.ui.mount(BAND)
+    expect((await ui.find({ type: 'Text' }))?.text).toMatch(/up to date/)
+    await ui.unmount()
+    await clock.advance(1000)
+    expect(children).toHaveLength(3)
+    // The pause keeps doubling, although each try took longer than a healthy run needs to count.
+    await clock.advance(20_000)
+    await clock.settle()
+    expect(children).toHaveLength(4)
+    await clock.advance(1_999)
+    expect(children).toHaveLength(4)
+    await clock.advance(1)
+    expect(children).toHaveLength(5)
+  })
+
+  test('may stay quiet for as long as it likes once it has started', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.advance(3_600_000)
+    expect(children).toHaveLength(1)
+    expect(latest().isKilled).toBe(false)
+  })
+
+  test('runs once per session', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await $.session.attach({ surface: 'mobile', clientId: 'phone' })
+    await clock.advance(100_000)
+    expect(children).toHaveLength(1)
+  })
+})

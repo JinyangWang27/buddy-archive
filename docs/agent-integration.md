@@ -1,6 +1,6 @@
 # Coding agent integration
 
-`buddy hook claude` and the [jump to a session's pane](#jump-to-the-pane) are implemented. Everything under [Planned](#planned) is not.
+`buddy hook claude`, the [jump to a session's pane](#jump-to-the-pane) and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
 
 ## Claude Code hook
 
@@ -119,11 +119,60 @@ The commands follow the help text of Rex 1.0.1 and the tmux manual. Tests run th
 - A turn that ends with an API error fires `StopFailure`, which is not mapped. The session looks busy until it goes stale.
 - `cwd` follows the session. After Claude changes directory, the project label does too.
 
+## Inside Claude Code
+
+A mod is a plugin whose code draws in Claude Code's own interface. Buddy's lives in `claude-mod/` and was tested with Claude Code 2.1.357. [Decision 005](decisions/005-pet-inside-claude-code.md) explains the design. It shows what the [hook](#claude-code-hook) recorded, so without the hook entries the pet never waves.
+
+Install the binary first, then the mod, at the prompt of a terminal session:
+
+```text
+/plugin install buddy --marketplace JinyangWang27/buddy
+```
+
+The repository is private. This only works for people who can read it on GitHub, on a machine that already has a git credential for github.com, either an SSH key or `gh auth login` followed by `gh auth setup-git`. The install does not ask for one. Every Claude Code config directory needs its own install. To try a checkout without installing, run `claude --plugin-dir /path/to/buddy/claude-mod`.
+
+| Where | What it shows |
+| --- | --- |
+| Band above the prompt | The pet and one line per unopened bottle, waiting ones first and in bold. What does not fit is counted as `+2 more`. Without bottles, it says how many sessions wait and work. |
+| Side pane, with `/pet` | The same at double size if there is room. Fullscreen terminals from 110 columns dock it beside the chat, others place it above the prompt. |
+
+- `/pet-band` hides the band or shows it again. Later sessions keep the choice, sessions that already run do not notice it.
+- The band becomes one line of text when it has fewer than 8 rows or 34 columns. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
+- The desktop app, VS Code and mobile apps get one line of text.
+- Two options in `/config` set the program (`buddy`) and the species (`sprout`).
+- Nothing can be opened from here yet. Use `buddy watch` for that.
+
+### The stream
+
+The mod runs `buddy frames --species SPECIES` and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A line is sent only if it differs from the last one of its type. The first line is always a frame.
+
+| Type | Field | Meaning |
+| --- | --- | --- |
+| `frame` | `width`, `height` | Size in pixels, currently 20 by 16 |
+| | `pixels` | Base64 of four bytes per pixel, red, green, blue and alpha, row by row from the top. Alpha is 255, or 0 where nothing is drawn. |
+| `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. |
+| | `working` | Sessions that work |
+| | `bottles` | Unopened bottles, most urgent first, at most 200 |
+
+Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`, its text from complete to shortest. A reader skips types it does not know and refuses another `v`.
+
+### What the mod reads
+
+The mod reads the stream, its two options, its own stored choice about the band and `HOME`. It does not read prompts, messages, tool calls, files or the event logs, and it uses no network. The model never sees the pet or its commands.
+
+### Lifecycle
+
+- Each Claude Code session that has a surface to draw on runs one child. `claude -p` runs none.
+- Without the binary on the `PATH`, the mod tries `~/.cargo/bin/buddy`.
+- If the child ends, cannot start, does not send a stream of version 1, or has not sent a picture and the state ten seconds after it started, a line of text says so. The mod tries again after one second, then after twice as long each time, up to a minute.
+- The child [ends with its session](architecture.md#the-stream), also when Claude Code is killed.
+- When repaints are refused because the drawing is off screen, the mod soon tries only one in eight.
+
 ## Planned
 
 | Surface | Planned contract |
 | --- | --- |
-| Host adapter | Install and remove hooks with consent. Codex after Claude Code. |
+| Host adapter | Install and remove hooks with consent. `buddy hook codex` comes first, see the [roadmap](roadmap.md). |
 | CLI | Human output by default. JSON for scripts. Diagnostics go to stderr. |
 | MCP server | Typed access to status and learned skills over stdio. Reserve stdout for protocol messages. |
 
@@ -131,7 +180,7 @@ The commands follow the help text of Rex 1.0.1 and the tmux manual. Tests run th
 
 `buddy connect claude` and `buddy connect codex` should preview configuration changes, ask before writing and preserve existing settings. Reconnecting must be idempotent. Disconnect removes only Buddy-managed entries. Detect conflicting shortcuts and leave them intact.
 
-Treat `/buddy` as a desired shortcut where available. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback. Test a missing host and connection loss. A broken adapter must leave standalone use available.
+The mod's commands are `/pet` and `/pet-band`. It does not register `/buddy`. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback. Test a missing host and connection loss. A broken adapter must leave standalone use available.
 
 ### MCP and workspace grants
 

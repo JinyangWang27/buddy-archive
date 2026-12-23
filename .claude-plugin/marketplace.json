@@ -1,0 +1,12 @@
+{
+  "name": "buddy",
+  "description": "Buddy, a pet that shows which of your agent sessions is waiting for you",
+  "owner": { "name": "Buddy" },
+  "plugins": [
+    {
+      "name": "buddy",
+      "source": "./claude-mod",
+      "description": "A pet inside Claude Code that shows which of your agent sessions is waiting for you"
+    }
+  ]
+}

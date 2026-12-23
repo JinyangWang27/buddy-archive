@@ -1,0 +1,42 @@
+import type { Pet } from './follow'
+
+export type Line = { text: string; isWaiting: boolean }
+
+const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60]|\p{Emoji_Presentation}/u
+
+/** Columns a text takes, close enough to choose between versions of a line. */
+const widthOf = (text: string) => [...text].reduce((sum, char) => sum + (WIDE.test(char) ? 2 : 1), 0)
+
+const TROUBLE = {
+  starting: 'waking up',
+  missing: 'buddy not found, install it or set its path in /config',
+  failing: '`buddy frames` stopped, trying again (is buddy up to date?)',
+}
+
+/** Everything in one line, for places without room for more. */
+export function summary(pet: Pet): Line {
+  if (pet.link !== 'live') return { text: TROUBLE[pet.link], isWaiting: false }
+  const { waiting, working, bottles } = pet.news
+  const finished = bottles.filter(bottle => !bottle.urgent).length
+  const parts = [
+    waiting > 0 ? `${waiting} waiting for you` : finished === 0 && 'nothing waiting',
+    finished > 0 && `${finished} finished`,
+    working > 0 && `${working} working`,
+  ]
+  return { text: parts.filter(Boolean).join(' · '), isWaiting: waiting > 0 }
+}
+
+/** One line per bottle, or the summary without any. What does not fit in `rows` is counted in the last. */
+export function lines(pet: Pet & { link: 'live' }, columns: number, rows: number): Line[] {
+  const { bottles } = pet.news
+  if (bottles.length === 0) return [summary(pet)]
+  const isTooMany = bottles.length > rows
+  const shown = isTooMany ? bottles.slice(0, Math.max(0, rows - 1)) : bottles
+  const texts = shown.map(({ urgent, lines }) => ({
+    text: lines.find(line => widthOf(line) <= columns) ?? lines.at(-1) ?? '',
+    isWaiting: urgent,
+  }))
+  if (!isTooMany) return texts
+  const rest = bottles.slice(shown.length)
+  return [...texts, { text: `+${rest.length} more`, isWaiting: rest.some(bottle => bottle.urgent) }]
+}

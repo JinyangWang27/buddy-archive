@@ -12,4 +12,15 @@ cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
 ```
 
+For changes to `claude-mod/`, run these with a current Claude Code. The tests take about a minute and a half.
+
+```sh
+claude plugin validate claude-mod
+claude plugin test claude-mod
+```
+
+Type-check it as well. Claude Code writes the types into `claude-mod/.claude-plugin/types/` when an interactive session loads the mod with `claude --plugin-dir claude-mod`. Git ignores them. Then run `npx -p typescript tsc -p claude-mod`.
+
+The tests replay output of the real binary. When the stream changes, build it and run `python3 claude-mod/tests/record.py > claude-mod/tests/recorded.ts`.
+
 Use isolated fixtures for integration tests. Include a reproducible example for terminal changes and sanitized input/output for agent adapters. Call out migrations, permission changes and any checks you could not run in the PR.
