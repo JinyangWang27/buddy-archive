@@ -1,7 +1,7 @@
 {
   "name": "buddy",
   "description": "Buddy, a pet that shows which of your agent sessions is waiting for you",
-  "owner": { "name": "Jinyang" },
+  "owner": { "name": "Jinyang", "email": "Jinyang.wang27@outlook.com" },
   "plugins": [
     {
       "name": "buddy",
