@@ -1,6 +1,13 @@
 //! The beach where a Buddy lives. Every terminal cell holds two square pixels, drawn with `▀`.
 
-use ratatui::{buffer::Buffer, layout::Rect, style::Color};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+use ratatui::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Style},
+    text::Span,
+};
 
 use crate::species::Look;
 
@@ -12,13 +19,68 @@ const SAND: Rgb = [242.0, 216.0, 164.0];
 /// Rows the quiet strip takes at the bottom of the pane.
 const STRIP: u16 = 10;
 
+/// Seconds a wave needs to carry a bottle in, unless one is about to arrive anyway.
+const DRIFT: f32 = 3.0;
+/// Bottles drawn at most, in panes wide enough.
+const BERTHS: usize = 5;
+
+/// A raised arm, starting at column `ARM_LEFT` with its last row at the shoulder.
+/// It lies behind the body, so it fits every species.
+const ARM: [[&str; 7]; 2] = [
+    [
+        "....GG.", //
+        "....GG.", "...GGG.", "..GGG..", ".GGG...", "GGG....", "GG.....",
+    ],
+    [
+        ".......", //
+        ".....GG", "....GGG", "..GGGG.", ".GGG...", "GGG....", "GG.....",
+    ],
+];
+const ARM_LEFT: f32 = 13.0;
+
+/// N is the note inside, see `glass` for the other keys.
+const BOTTLE: [&str; 4] = [
+    ".GGGG..", //
+    "GLNNGGK", "GNNNGGK", ".GGGG..",
+];
+
+/// What the agents' news looks like on the beach.
+#[derive(Default)]
+pub struct Scene {
+    pub waving: bool,
+    /// Most urgent first. The first ones are drawn when there is not enough room.
+    pub bottles: Vec<Bottle>,
+    /// One line of text from complete to shortest. The first that fits is shown.
+    pub message: Vec<String>,
+}
+
+pub struct Bottle {
+    pub urgent: bool,
+    /// Its place in the row, unique among the bottles.
+    pub slot: usize,
+    /// When it drifted into view, or `None` when it already lay there.
+    pub arrival: Option<f32>,
+}
+
+/// A bottle placed in the picture. `rows` counts what sticks out of the water.
+struct Placed {
+    left: f32,
+    bottom: f32,
+    rows: f32,
+    urgent: bool,
+}
+
 #[derive(Clone, Copy)]
-struct View {
+struct View<'a> {
     w: f32,
     h: f32,
     t: f32,
     quiet: bool,
     look: &'static Look,
+    waving: bool,
+    bottles: &'a [Placed],
+    /// How far a bottle's wave lifts the water above its usual tide, from 0 to 1.
+    surge: f32,
 }
 
 /// Small panes sit beside work, so they get a calm strip instead of the full beach.
@@ -27,19 +89,25 @@ pub fn is_quiet(area: Rect) -> bool {
 }
 
 // shortcut: needs a truecolor terminal, add a 256-color palette when someone lacks one
-pub fn render(mut area: Rect, buf: &mut Buffer, t: f32, look: &'static Look) {
+pub fn render(mut area: Rect, buf: &mut Buffer, t: f32, look: &'static Look, scene: &Scene) {
     let quiet = is_quiet(area);
     if quiet {
         let height = area.height.min(STRIP);
         area.y += area.height - height;
         area.height = height;
     }
+    let (w, h) = (f32::from(area.width), f32::from(area.height) * 2.0);
+    let bottles = place(&scene.bottles, w, h, t, quiet);
+    let surges = scene.bottles.iter().filter_map(|b| b.arrival);
     let view = View {
-        w: f32::from(area.width),
-        h: f32::from(area.height) * 2.0,
+        w,
+        h,
         t,
         quiet,
         look,
+        waving: scene.waving,
+        bottles: &bottles,
+        surge: surges.map(|a| surge(t, a, quiet)).fold(0.0, f32::max),
     };
     for row in 0..area.height {
         for col in 0..area.width {
@@ -50,10 +118,29 @@ pub fn render(mut area: Rect, buf: &mut Buffer, t: f32, look: &'static Look) {
                 .set_bg(color(pixel(x, y + 1.0, view)));
         }
     }
+    write_message(area, buf, &scene.message);
+}
+
+/// Writes the longest version that fits into the sky.
+fn write_message(area: Rect, buf: &mut Buffer, lines: &[String]) {
+    let room = usize::from(area.width);
+    let mut padded = lines.iter().map(|line| format!(" {line} "));
+    let fits = |line: &String| Span::raw(line).width() <= room;
+    let Some(line) = padded.clone().find(fits).or(padded.next_back()) else {
+        return;
+    };
+    if area.is_empty() {
+        return;
+    }
+    let style = Style::new()
+        .fg(color([44.0, 62.0, 58.0]))
+        .bg(color([250.0, 244.0, 226.0]));
+    let margin = room.saturating_sub(Span::raw(&line).width()) / 2;
+    buf.set_stringn(area.x + margin as u16, area.y, line, room, style);
 }
 
 fn pixel(x: f32, y: f32, view: View) -> Rgb {
-    match buddy(x, y, view) {
+    match bottle(x, y, view).or_else(|| buddy(x, y, view)) {
         Some(c) if view.quiet => soften(c, 0.08, 0.92),
         Some(c) => c,
         None if view.quiet => soften(scenery(x, y, view), 0.18, 0.82),
@@ -74,7 +161,114 @@ fn wind(t: f32) -> f32 {
 /// How far a lone wave has come in, from 0 to 1. One arrives every 24 seconds.
 fn lone_wave(t: f32) -> f32 {
     let phase = (t % 24.0 - 18.0) / 6.0;
-    (phase.max(0.0) * std::f32::consts::PI).sin()
+    (phase.max(0.0) * PI).sin()
+}
+
+/// The tide on the full beach, from -1 to 1.
+fn tide(t: f32) -> f32 {
+    (t * 0.45).sin()
+}
+
+/// When a bottle seen at `arrival` comes to rest: with the next high water if that is near,
+/// otherwise with a wave of its own.
+fn landing(arrival: f32, quiet: bool) -> f32 {
+    let (high, period) = if quiet {
+        (21.0, 24.0)
+    } else {
+        (FRAC_PI_2 / 0.45, TAU / 0.45)
+    };
+    let wait = (high - arrival).rem_euclid(period);
+    arrival
+        + if (1.5..4.5).contains(&wait) {
+            wait
+        } else {
+            DRIFT
+        }
+}
+
+/// How far a bottle has drifted in, from 0 to 1.
+fn drifted(t: f32, arrival: f32, quiet: bool) -> f32 {
+    let progress = (t - arrival) / (landing(arrival, quiet) - arrival);
+    (progress.clamp(0.0, 1.0) * FRAC_PI_2).sin()
+}
+
+/// The wave that carries a bottle: up until it lands, then back out.
+fn surge(t: f32, arrival: f32, quiet: bool) -> f32 {
+    let since = ((t - landing(arrival, quiet)) / DRIFT).clamp(0.0, 1.0);
+    drifted(t, arrival, quiet) * (since * FRAC_PI_2).cos()
+}
+
+/// How far above the middle of the beach a bottle's wave reaches.
+fn reach(h: f32, scale: f32, quiet: bool) -> f32 {
+    if quiet { 2.5 } else { h * 0.025 + 3.0 * scale }
+}
+
+fn waterline(x: f32, h: f32, t: f32, tide: f32) -> f32 {
+    h * 0.66 + tide + (x * 0.11 + t * 0.35).sin() + (x * 0.05 - t * 0.2).sin()
+}
+
+/// Size and left edge of a 16-pixel Buddy. Left of center, it needs 27 columns per step in size.
+fn stance(w: f32, h: f32) -> (f32, f32) {
+    let scale = (h / 44.0).min(w / 27.0).floor().max(1.0);
+    (scale, (w * 0.3 - 8.0 * scale).floor().max(0.0))
+}
+
+/// Lines the bottles up on the sand to the right of the Buddy.
+fn place(bottles: &[Bottle], w: f32, h: f32, t: f32, quiet: bool) -> Vec<Placed> {
+    let (scale, buddy) = stance(w, h);
+    let (width, step) = (7.0 * scale, 8.0 * scale);
+    // Narrow panes have no free sand, so the bottle lies in front of the Buddy.
+    let start = (buddy + 20.0 * scale).min(w - width).max(0.0);
+    let room = (((w - start + scale) / step) as usize).clamp(1, BERTHS);
+    let shown = &bottles[..bottles.len().min(room)];
+    let mut free = (0..room).filter(|slot| shown.iter().all(|b| b.slot != *slot));
+    let mut placed = Vec::new();
+    for bottle in shown {
+        let slot = if bottle.slot < room {
+            bottle.slot
+        } else {
+            free.next().unwrap_or_default()
+        };
+        let left = start + slot as f32 * step;
+        let (progress, landed) = match bottle.arrival {
+            Some(arrival) => (drifted(t, arrival, quiet), landing(arrival, quiet)),
+            None => (1.0, 0.0),
+        };
+        let landed = if quiet { 0.0 } else { landed };
+        // It stays where its wave reached, until then it floats further out.
+        let high = waterline(left + width / 2.0, h, landed, reach(h, scale, quiet));
+        let rest = (high + 1.0).min(h);
+        placed.push(Placed {
+            left,
+            bottom: (rest - (1.0 - progress) * h * 0.22).floor(),
+            rows: (progress * 8.0).ceil().min(4.0),
+            urgent: bottle.urgent,
+        });
+    }
+    placed
+}
+
+fn bottle(x: f32, y: f32, view: View) -> Option<Rgb> {
+    let (scale, _) = stance(view.w, view.h);
+    view.bottles.iter().find_map(|bottle| {
+        let row = ((y - bottle.bottom) / scale).floor() + bottle.rows;
+        if row < 0.0 || row >= bottle.rows {
+            return None;
+        }
+        let px = ((x - bottle.left) / scale).floor();
+        glass(key_at(BOTTLE[row as usize], px)?, bottle.urgent)
+    })
+}
+
+fn glass(key: u8, urgent: bool) -> Option<Rgb> {
+    match key {
+        b'G' => Some([92.0, 168.0, 146.0]),
+        b'L' => Some([224.0, 248.0, 238.0]),
+        b'K' => Some([150.0, 92.0, 56.0]),
+        b'N' if urgent => Some([240.0, 104.0, 88.0]),
+        b'N' => Some([255.0, 250.0, 230.0]),
+        _ => None,
+    }
 }
 
 fn scenery(x: f32, y: f32, view: View) -> Rgb {
@@ -87,12 +281,13 @@ fn scenery(x: f32, y: f32, view: View) -> Rgb {
         return sky(x, y, View { t, ..view }, horizon, sun_x);
     }
 
-    let tide = if quiet {
+    let usual = if quiet {
         lone_wave(view.t) * 2.5
     } else {
-        (t * 0.45).sin() * h * 0.025
+        tide(t) * h * 0.025
     };
-    let shore = h * 0.66 + tide + (x * 0.11 + t * 0.35).sin() + (x * 0.05 - t * 0.2).sin();
+    let high = reach(h, stance(w, h).0, quiet);
+    let shore = waterline(x, h, t, usual + (high - usual) * view.surge);
     if y < shore {
         let depth = (y - horizon) / (shore - horizon);
         let sea = mix([38.0, 128.0, 176.0], [122.0, 218.0, 208.0], depth);
@@ -149,9 +344,7 @@ fn sky(x: f32, y: f32, view: View, horizon: f32, sun_x: f32) -> Rgb {
 
 fn buddy(x: f32, y: f32, view: View) -> Option<Rgb> {
     let View { w, h, t, look, .. } = view;
-    // Standing left of center, a 16-pixel Buddy needs 27 columns per step in size.
-    let scale = (h / 44.0).min(w / 27.0).floor().max(1.0);
-    let left = (w * 0.3 - 8.0 * scale).floor().max(0.0);
+    let (scale, left) = stance(w, h);
     let feet = (h * 0.92).floor();
     let px = ((x - left) / scale).floor();
     // Counted up from the feet, so breathing only moves what is above them.
@@ -161,6 +354,13 @@ fn buddy(x: f32, y: f32, view: View) -> Option<Rgb> {
     let height = if breath_in { 11.0 } else { 10.0 };
 
     let peeking = t % 9.0 > 7.6;
+    let arm = || {
+        let frame = ARM[usize::from((t * 5.0).sin() > 0.0)];
+        // The shoulder is three rows above the feet.
+        let row = frame.get(9_usize.checked_sub(up as usize)?)?;
+        look.color(key_at(row, px - ARM_LEFT)?, false)
+    };
+    let arm = || if view.waving { arm() } else { None };
     if up >= height {
         let above = up - height + 1.0;
         let row = look.top.get(5_usize.checked_sub(above as usize)?)?;
@@ -177,7 +377,23 @@ fn buddy(x: f32, y: f32, view: View) -> Option<Rgb> {
     if !breath_in && row <= 3 {
         row -= 1;
     }
-    look.color(key_at(look.body[row], px)?, peeking)
+    let key = key_at(look.body[row], px).unwrap_or(b'.');
+    let key = if view.waving {
+        turned(look.body[row], px, key)
+    } else {
+        key
+    };
+    look.color(key, peeking).or_else(arm)
+}
+
+/// Moves the face two pixels toward the raised arm, which turns the head.
+fn turned(row: &str, px: f32, key: u8) -> u8 {
+    let is_face = |key: &u8| matches!(key, b'o' | b'K' | b'P');
+    match key_at(row, px - 2.0).filter(is_face) {
+        Some(face) if key != b'.' => face,
+        _ if is_face(&key) => b'G',
+        _ => key,
+    }
 }
 
 fn key_at(row: &str, px: f32) -> Option<u8> {
@@ -212,10 +428,49 @@ mod tests {
     }
 
     fn frame_of(species: Species, w: u16, h: u16, t: f32) -> Buffer {
+        frame_with(species, w, h, t, &Scene::default())
+    }
+
+    fn frame_with(species: Species, w: u16, h: u16, t: f32, scene: &Scene) -> Buffer {
         let area = Rect::new(0, 0, w, h);
         let mut buf = Buffer::empty(area);
-        render(area, &mut buf, t, species.look());
+        render(area, &mut buf, t, species.look(), scene);
         buf
+    }
+
+    fn bottles(count: usize, arrival: Option<f32>) -> Scene {
+        let bottle = |slot| Bottle {
+            urgent: slot == 0,
+            slot,
+            arrival,
+        };
+        Scene {
+            bottles: (0..count).map(bottle).collect(),
+            ..Scene::default()
+        }
+    }
+
+    /// Every pixel of a color, as column and row.
+    fn find(buf: &Buffer, wanted: Rgb) -> Vec<(u16, u16)> {
+        let quiet = is_quiet(buf.area);
+        let wanted = color(if quiet {
+            soften(wanted, 0.08, 0.92)
+        } else {
+            wanted
+        });
+        let mut found = Vec::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                let cell = &buf[(x, y)];
+                found.extend((cell.fg == wanted).then_some((x, y * 2)));
+                found.extend((cell.bg == wanted).then_some((x, y * 2 + 1)));
+            }
+        }
+        found
+    }
+
+    fn corks(buf: &Buffer) -> Vec<(u16, u16)> {
+        find(buf, glass(b'K', false).unwrap())
     }
 
     #[test]
@@ -223,7 +478,11 @@ mod tests {
         for w in [0, 1, 7, 80, 300] {
             for h in [0, 1, 2, 5, 24, 100] {
                 for second in 0..20 {
+                    let mut scene = bottles(9, Some(3.0));
+                    scene.waving = true;
+                    scene.message = vec!["claude · 海 — finished".into(), "海".into()];
                     frame(w, h, second as f32);
+                    frame_with(Species::Sprout, w, h, second as f32, &scene);
                 }
             }
         }
@@ -264,5 +523,90 @@ mod tests {
         let tall = frame(40, 50, 0.0);
         assert_eq!(tall[(0, 39)].symbol(), " ");
         assert_eq!(tall[(0, 40)].symbol(), "▀");
+    }
+
+    #[test]
+    fn bottles_lie_side_by_side_in_both_layouts() {
+        for (w, h, room) in [(80, 24, 5), (40, 10, 2), (27, 10, 1), (12, 6, 1)] {
+            for count in [1, 9] {
+                let buf = frame_with(Species::Sprout, w, h, 0.0, &bottles(count, None));
+                let shown = corks(&buf).len() / 2;
+                assert_eq!(shown, count.min(room), "{count} bottles in {w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_bottle_without_room_for_its_slot_still_shows_when_urgent() {
+        let mut scene = bottles(2, None);
+        scene.bottles[0].slot = 4;
+        let buf = frame_with(Species::Sprout, 40, 10, 0.0, &scene);
+        assert_eq!(corks(&buf).len(), 4);
+        assert!(!find(&buf, glass(b'N', true).unwrap()).is_empty());
+    }
+
+    #[test]
+    fn a_new_bottle_drifts_in_with_the_water_and_stays() {
+        for (w, h) in [(80, 24), (40, 10)] {
+            for arrival in 0..48 {
+                let arrival = arrival as f32 / 2.0;
+                let scene = bottles(1, Some(arrival));
+                let at = |t| corks(&frame_with(Species::Sprout, w, h, t, &scene));
+                assert!(at(arrival).is_empty(), "popped in at {arrival}");
+                let landed = landing(arrival, is_quiet(Rect::new(0, 0, w, h)));
+                assert!(landed - arrival <= 4.5);
+                let (halfway, rest) = (at(arrival + 0.7), at(landed));
+                assert!(halfway[0].1 < rest[0].1, "did not drift at {arrival}");
+                for later in 1..30 {
+                    assert_eq!(at(landed + later as f32), rest);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_resting_bottle_keeps_small_panes_quiet() {
+        let scene = bottles(2, None);
+        for second in 0..17 {
+            let at = |t| frame_with(Species::Sprout, 40, 10, t, &scene);
+            let t = second as f32;
+            assert!(at(t).diff(&at(t + 0.25)).len() < 80);
+        }
+    }
+
+    #[test]
+    fn every_species_turns_and_waves() {
+        let scene = Scene {
+            waving: true,
+            ..Scene::default()
+        };
+        for &species in Species::value_variants() {
+            for (w, h) in [(80, 24), (40, 10)] {
+                let wave = |t| frame_with(species, w, h, t, &scene);
+                let idle = frame_of(species, w, h, 0.2);
+                let skin = species.look().color(b'G', false).unwrap();
+                let right_edge = |buf| find(buf, skin).iter().map(|p| p.0).max();
+                assert!(right_edge(&wave(0.2)) > right_edge(&idle), "{species:?}");
+                // The hand moves between two frames while the rest of the pose is the same.
+                assert_ne!(find(&wave(0.2), skin), find(&wave(0.8), skin));
+                let eyes = species.look().color(b'K', false).unwrap();
+                let moved = |p: (u16, u16)| (p.0 + 2, p.1);
+                let expected: Vec<_> = find(&idle, eyes).into_iter().map(moved).collect();
+                assert_eq!(find(&wave(0.2), eyes), expected, "{species:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_message_uses_the_longest_version_that_fits() {
+        let scene = Scene {
+            message: vec!["claude · buddy — finished".into(), "finished".into()],
+            ..Scene::default()
+        };
+        for (w, wanted) in [(80, " claude · buddy — finished "), (20, " finished ")] {
+            let buf = frame_with(Species::Sprout, w, 10, 0.0, &scene);
+            let row: String = (0..w).map(|x| buf[(x, 0)].symbol()).collect();
+            assert_eq!(row.trim_matches('▀'), wanted);
+        }
     }
 }

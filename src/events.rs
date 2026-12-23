@@ -1,0 +1,354 @@
+//! What happened in agent sessions, and the shared state that follows from it.
+//!
+//! Everything here is deterministic. Time and identifiers come from the caller.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use serde::{Deserialize, Serialize};
+
+pub const SCHEMA: u32 = 1;
+
+const MINUTE: u64 = 60_000;
+/// A session that keeps working records it again after this long.
+pub const HEARTBEAT: u64 = MINUTE;
+/// Without an event for this long, a working session no longer counts as working.
+pub const WORKING_STALE: u64 = 10 * MINUTE;
+/// Bottles and waving stop after this long, in case a session never reported its end.
+pub const EXPIRY: u64 = 12 * 60 * MINUTE;
+
+/// One line in a device's log. Add nothing private here, these files leave the device.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    #[serde(rename = "v")]
+    pub schema: u32,
+    pub id: String,
+    pub device: String,
+    pub device_label: String,
+    /// Milliseconds since the Unix epoch, by the clock of the device that wrote it.
+    pub at: u64,
+    pub host: String,
+    pub session: String,
+    pub project: String,
+    #[serde(flatten)]
+    pub kind: Kind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Kind {
+    Working,
+    NeedsYou,
+    Finished,
+    Ended,
+    /// Someone read the bottle left by the event with this ID.
+    Opened {
+        bottle: String,
+    },
+}
+
+impl Event {
+    /// Reads one complete line. Anything this version does not understand is `None`.
+    pub fn parse(line: &[u8]) -> Option<Self> {
+        serde_json::from_slice(line)
+            .ok()
+            .filter(|event: &Self| event.schema == SCHEMA)
+    }
+
+    /// A clock that runs ahead makes an event look new, never negative.
+    fn age(&self, now: u64) -> u64 {
+        now.saturating_sub(self.at)
+    }
+
+    pub fn needs_you(&self) -> bool {
+        self.kind == Kind::NeedsYou
+    }
+
+    /// The bottle's text from complete to shortest, so narrow panes can pick one that fits.
+    pub fn lines(&self, now: u64) -> Vec<String> {
+        let clean = |label: &str| label.replace(char::is_control, "?");
+        let (host, project, device) = (
+            clean(&self.host),
+            clean(&self.project),
+            clean(&self.device_label),
+        );
+        let news = if self.needs_you() {
+            "waiting for you"
+        } else {
+            "finished"
+        };
+        let ago = match self.age(now) / MINUTE {
+            0 => "just now".to_string(),
+            minutes @ 1..60 => format!("{minutes}m ago"),
+            minutes => format!("{}h ago", minutes / 60),
+        };
+        vec![
+            format!("{host} · {project} · {device} — {news} · {ago}"),
+            format!("{project} · {device} — {news} · {ago}"),
+            format!("{project} — {news} · {ago}"),
+            format!("{project} — {news}"),
+        ]
+    }
+}
+
+/// Whether a tool call says something new, given the session's last recorded state.
+pub fn work_is_news(last: Option<&Event>, now: u64) -> bool {
+    last.is_none_or(|last| last.kind != Kind::Working || now.abs_diff(last.at) >= HEARTBEAT)
+}
+
+/// Events by log file name without its extension, each in file order.
+pub type Logs = BTreeMap<String, Vec<Event>>;
+
+struct Session {
+    last: Event,
+    bottle: Option<Event>,
+}
+
+/// What every device agrees on once it holds the same logs.
+#[derive(Default)]
+pub struct State {
+    sessions: BTreeMap<(String, String, String), Session>,
+    opened: BTreeSet<String>,
+}
+
+impl State {
+    /// Folds the union of all logs. Only the position within a device's log orders events.
+    pub fn fold(logs: &Logs) -> Self {
+        let mut state = Self::default();
+        let mut seen = HashSet::new();
+        // A device's own file comes first. Copies left by sync tools can then only add
+        // what that file is still missing, which is always newer.
+        for own in [true, false] {
+            for (name, events) in logs {
+                for event in events.iter().filter(|e| (e.device == *name) == own) {
+                    if seen.insert(&event.id) {
+                        state.apply(event);
+                    }
+                }
+            }
+        }
+        state
+    }
+
+    fn apply(&mut self, event: &Event) {
+        if let Kind::Opened { bottle } = &event.kind {
+            self.opened.insert(bottle.clone());
+            return;
+        }
+        let key = (
+            event.device.clone(),
+            event.host.clone(),
+            event.session.clone(),
+        );
+        let previous = self.sessions.remove(&key).and_then(|s| s.bottle);
+        let bottle = match event.kind {
+            Kind::NeedsYou | Kind::Finished => Some(event.clone()),
+            Kind::Ended => previous.filter(|bottle| !bottle.needs_you()),
+            Kind::Working | Kind::Opened { .. } => None,
+        };
+        let last = event.clone();
+        self.sessions.insert(key, Session { last, bottle });
+    }
+
+    /// Unopened bottles, most urgent first.
+    pub fn bottles(&self, now: u64) -> Vec<&Event> {
+        let mut bottles: Vec<&Event> = self
+            .sessions
+            .values()
+            .filter_map(|s| s.bottle.as_ref())
+            .filter(|b| b.age(now) < EXPIRY && !self.opened.contains(&b.id))
+            .collect();
+        bottles.sort_by_key(|b| (!b.needs_you(), Reverse(b.age(now)), &b.id));
+        bottles
+    }
+
+    /// Whether any session waits for the user, also after its bottle was opened.
+    pub fn needs_you(&self, now: u64) -> bool {
+        self.sessions
+            .values()
+            .any(|s| s.last.needs_you() && s.last.age(now) < EXPIRY)
+    }
+
+    pub fn working(&self, now: u64) -> usize {
+        self.sessions
+            .values()
+            .filter(|s| s.last.kind == Kind::Working && s.last.age(now) < WORKING_STALE)
+            .count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_800_000_000_000;
+
+    fn event(device: &str, session: &str, id: &str, at: u64, kind: Kind) -> Event {
+        Event {
+            schema: SCHEMA,
+            id: id.into(),
+            device: device.into(),
+            device_label: format!("{device}-label"),
+            at,
+            host: "claude".into(),
+            session: session.into(),
+            project: "buddy".into(),
+            kind,
+        }
+    }
+
+    fn opened(device: &str, id: &str, bottle: &str) -> Event {
+        let bottle = bottle.into();
+        event(device, "s", id, NOW, Kind::Opened { bottle })
+    }
+
+    fn fold(events: Vec<Event>) -> State {
+        let mut logs = Logs::new();
+        for event in events {
+            logs.entry(event.device.clone()).or_default().push(event);
+        }
+        State::fold(&logs)
+    }
+
+    fn ids(state: &State, now: u64) -> Vec<&str> {
+        state.bottles(now).iter().map(|b| b.id.as_str()).collect()
+    }
+
+    #[test]
+    fn needing_you_waves_and_leaves_a_bottle_until_work_resumes_or_ends() {
+        let ask = event("a", "s", "1", NOW, Kind::NeedsYou);
+        let state = fold(vec![ask.clone()]);
+        assert!(state.needs_you(NOW));
+        assert_eq!(ids(&state, NOW), ["1"]);
+        for kind in [Kind::Working, Kind::Ended] {
+            let state = fold(vec![ask.clone(), event("a", "s", "2", NOW, kind)]);
+            assert!(!state.needs_you(NOW));
+            assert!(ids(&state, NOW).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_finished_bottle_outlives_its_session_until_opened_or_work_resumes() {
+        let done = event("a", "s", "1", NOW, Kind::Finished);
+        let ended = event("a", "s", "2", NOW, Kind::Ended);
+        let state = fold(vec![done.clone(), ended.clone()]);
+        assert!(!state.needs_you(NOW));
+        assert_eq!(ids(&state, NOW), ["1"]);
+        let state = fold(vec![done.clone(), ended, opened("b", "3", "1")]);
+        assert!(ids(&state, NOW).is_empty());
+        let state = fold(vec![done, event("a", "s", "4", NOW, Kind::Working)]);
+        assert!(ids(&state, NOW).is_empty());
+    }
+
+    #[test]
+    fn opening_removes_the_bottle_but_the_session_still_waits() {
+        let ask = event("b", "s", "1", NOW, Kind::NeedsYou);
+        // The opening device sorts first, so it is read before the bottle exists.
+        let state = fold(vec![opened("a", "2", "1"), ask]);
+        assert!(ids(&state, NOW).is_empty());
+        assert!(state.needs_you(NOW));
+    }
+
+    #[test]
+    fn a_session_leaves_one_bottle_for_its_latest_news() {
+        let state = fold(vec![
+            event("a", "s", "1", NOW, Kind::Finished),
+            event("a", "s", "2", NOW, Kind::NeedsYou),
+        ]);
+        assert_eq!(ids(&state, NOW), ["2"]);
+    }
+
+    #[test]
+    fn file_position_orders_a_session_even_when_its_clock_jumps_back() {
+        let state = fold(vec![
+            event("a", "s", "1", NOW, Kind::NeedsYou),
+            event("a", "s", "2", NOW - 5000, Kind::Working),
+        ]);
+        assert!(!state.needs_you(NOW));
+    }
+
+    #[test]
+    fn duplicate_ids_count_once() {
+        let ask = event("a", "s", "1", NOW, Kind::NeedsYou);
+        let work = event("a", "s", "2", NOW, Kind::Working);
+        let state = fold(vec![ask.clone(), work, ask]);
+        assert!(!state.needs_you(NOW));
+        assert!(ids(&state, NOW).is_empty());
+    }
+
+    #[test]
+    fn copies_left_by_sync_tools_change_nothing_but_can_fill_a_gap() {
+        let ask = event("b", "s", "1", NOW, Kind::NeedsYou);
+        let work = event("b", "s", "2", NOW, Kind::Working);
+        let full = vec![ask.clone(), work];
+        let stale = vec![ask];
+        for (own, copy) in [(&full, &stale), (&stale, &full)] {
+            for name in ["a conflicted copy", "b conflicted copy"] {
+                let logs = Logs::from([("b".into(), own.clone()), (name.into(), copy.clone())]);
+                assert!(!State::fold(&logs).needs_you(NOW));
+            }
+        }
+    }
+
+    #[test]
+    fn silence_goes_stale_and_old_news_expires() {
+        let state = fold(vec![event("a", "s", "1", NOW, Kind::Working)]);
+        assert_eq!(state.working(NOW + WORKING_STALE - 1), 1);
+        assert_eq!(state.working(NOW + WORKING_STALE), 0);
+        for kind in [Kind::NeedsYou, Kind::Finished] {
+            let waits = kind == Kind::NeedsYou;
+            let state = fold(vec![event("a", "s", "1", NOW, kind)]);
+            assert_eq!(ids(&state, NOW + EXPIRY - 1), ["1"]);
+            assert_eq!(state.needs_you(NOW + EXPIRY - 1), waits);
+            assert!(ids(&state, NOW + EXPIRY).is_empty());
+            assert!(!state.needs_you(NOW + EXPIRY));
+            // Written by a device whose clock runs ahead.
+            assert_eq!(ids(&state, NOW - 60_000), ["1"]);
+        }
+    }
+
+    #[test]
+    fn the_most_urgent_bottle_comes_first() {
+        let state = fold(vec![
+            event("a", "s1", "1", NOW - 9, Kind::Finished),
+            event("a", "s2", "2", NOW - 1, Kind::NeedsYou),
+            event("b", "s3", "3", NOW - 5, Kind::NeedsYou),
+        ]);
+        assert_eq!(ids(&state, NOW), ["3", "2", "1"]);
+    }
+
+    #[test]
+    fn tool_calls_are_news_only_after_a_change_or_a_minute() {
+        let work = event("a", "s", "1", NOW, Kind::Working);
+        let ask = event("a", "s", "2", NOW, Kind::NeedsYou);
+        assert!(work_is_news(None, NOW));
+        assert!(work_is_news(Some(&ask), NOW));
+        assert!(!work_is_news(Some(&work), NOW + HEARTBEAT - 1));
+        assert!(work_is_news(Some(&work), NOW + HEARTBEAT));
+    }
+
+    #[test]
+    fn bottle_text_names_the_session_and_drops_control_characters() {
+        let mut ask = event("a", "s", "1", NOW - 2 * MINUTE, Kind::NeedsYou);
+        ask.device_label = "mac-mini".into();
+        let text = "claude · buddy · mac-mini — waiting for you · 2m ago";
+        assert_eq!(ask.lines(NOW)[0], text);
+        ask.project = "a\x1b[2J\nb".into();
+        assert!(!ask.lines(NOW).concat().contains(char::is_control));
+    }
+
+    #[test]
+    fn lines_survive_a_round_trip_and_unknown_ones_are_skipped() {
+        for event in [
+            event("a", "s", "1", NOW, Kind::NeedsYou),
+            opened("a", "2", "1"),
+        ] {
+            let line = serde_json::to_string(&event).unwrap();
+            assert_eq!(Event::parse(line.as_bytes()), Some(event));
+            let newer = line.replace("\"v\":1", "\"v\":2");
+            assert_eq!(Event::parse(newer.as_bytes()), None);
+        }
+        assert_eq!(Event::parse(b"{\"v\":1}"), None);
+        assert_eq!(Event::parse(b"\xff"), None);
+    }
+}

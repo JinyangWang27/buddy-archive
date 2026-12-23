@@ -1,43 +1,62 @@
 # Architecture
 
-Start with one Rust package. The binary wires dependencies together. Library modules hold behavior shared across processes.
+Buddy is one Rust package with one binary. Hooks write events, `buddy watch` reads them, and no process runs in between.
 
 ```mermaid
-flowchart TD
-    CLI[CLI and terminal view] --> App[Application handlers]
-    Host[Agent hooks and MCP server] --> App
-    App --> Domain[Domain rules]
-    App --> Ports[Storage and execution interfaces]
-    SQLite[SQLite adapter] -. implements .-> Ports
-    Git[Git adapter] -. implements .-> Ports
+flowchart LR
+    Host[Claude Code] -->|payload on stdin| Hook[buddy hook claude]
+    Hook -->|append| Own[events/this-device.jsonl]
+    Own --> Fold[Fold]
+    Other[events/other-device.jsonl] --> Fold
+    Fold --> Watch[buddy watch]
+    Watch -->|opened| Own
 ```
 
-Arrows represent source dependencies. The application calls concrete adapters through the interfaces it owns. Introduce a trait where substitution or testing needs one.
+| Layer | Module | Responsibility |
+| --- | --- | --- |
+| domain | `events` | Event types, the fold and every time limit. Time and IDs come from outside. |
+| infrastructure | `store` | Data directory, device ID, log files, clock and host name. |
+| presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. |
+| presentation | `watch` | Terminal loop, keys and the plain text fallback. |
+| presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look and scene state. |
 
-| Module | Responsibility |
-| --- | --- |
-| presentation | Parse commands with clap, draw the optional Ratatui view, translate host and MCP requests. |
-| application | Resolve the local Buddy, validate requests, authorize execution and coordinate transactions. |
-| domain | Define identity, progression and mastery rules using supplied inputs. |
-| infrastructure | Implement persistence, Git inspection and host configuration. Keep external protocols out of the domain. |
+Introduce a trait where substitution or testing needs one. There is none so far.
 
-## Execution path
+## Data directory
+
+`BUDDY_HOME` if set. Otherwise `~/Library/Application Support/buddy` on macOS, and `$XDG_DATA_HOME/buddy` or `~/.local/share/buddy` elsewhere.
+
+| Path | Content | Leaves the device |
+| --- | --- | --- |
+| `device-id` | Random ID, created with the first event | Never |
+| `events/<device-id>.jsonl` | One [event](domain-model.md#events) per line, appended only by that device | With a future [transport](sync.md) |
+
+An append is a single write to a file opened in append mode, so lines from concurrent hooks stay whole. If an earlier write was cut off, the next one starts on a new line. [Decision 004](decisions/004-event-logs.md) records the merge rules.
+
+## The live view
+
+`buddy watch` looks for new events every 250 ms. It reads each file from where it stopped, and from the start if the file shrank or was replaced. It folds all events again only when something changed.
+
+A new bottle arrives with the next high water, or with a wave of its own if that is more than 4.5 seconds away. Bottles from before the view opened already lie on the sand. At most five are drawn, fewer in narrow panes, and the most urgent ones go first. In the quiet strip only the Buddy, the lone wave and arriving bottles move.
+
+Enter opens the most urgent bottle and appends an opened event. The text stays until the next key or for 8 seconds, shortened to fit the pane. With no bottles left, Enter says that nothing is waiting and how many sessions are working. Without a terminal, `buddy watch` prints one line per unopened bottle and opens nothing.
+
+## Planned — skill execution
+
+Nothing in this section is implemented. It applies once [skills](skills.md) exist. The storage step needs revision, because [decision 004](decisions/004-event-logs.md) replaced the database as the source of truth.
 
 1. The handler resolves the workspace and learned skill, checks policy and assigns a fresh execution ID per CLI or MCP invocation.
-2. Commit an activity row keyed by execution ID before starting work. If this fails, stop before execution. The executor inspects the repository outside the database write transaction. It returns a bounded result or typed failure.
-3. On success, open a short SQLite transaction. Insert a uniquely keyed completion and apply its progression only if newly inserted. Read current state inside the transaction to avoid overwriting concurrent awards.
-4. Commit before reporting earned XP. Retry only transient accounting failures within this process, using the same execution ID and a bounded retry budget. A matching committed completion confirms success after a lost acknowledgement. Never repeat the skill during retries. On a permanent error or exhausted budget, return `progression_unconfirmed` (nonzero CLI exit or MCP tool error) explaining that the skill produced a result but the award could not be confirmed. After exit there is no accounting retry. A new invocation starts new work.
+2. Record the activity under its execution ID before starting work. If this fails, stop before execution. The executor returns a bounded result or typed failure.
+3. On success, record a uniquely keyed completion and apply its progression once.
+4. Report earned XP only after the record is durable. Retry only transient accounting failures within this process, using the same execution ID and a bounded retry budget. Never repeat the skill during retries. On a permanent error or exhausted budget, return `progression_unconfirmed` (nonzero CLI exit or MCP tool error) explaining that the skill produced a result but the award could not be confirmed. After exit there is no accounting retry. A new invocation starts new work.
 
-The journal prevents duplicate awards. It cannot guarantee exactly-once execution of an external side effect. The initial skill is read-only. Future mutating tools need their own retry and reconciliation policies.
+The journal prevents duplicate awards. It cannot guarantee exactly-once execution of an external side effect. The first skill is read-only. Future mutating tools need their own retry and reconciliation policies.
 
-## Processes and storage
-
-Each CLI invocation opens the device-local database. `buddy watch` polls SQLite every 250 ms for progression and live activity rows. Each worker sets a 30-second expiry using the device clock and renews it every 10 seconds while running. Show working while any lease for this Buddy is live. Fast runs may go straight to completion, driven by the journal. Delete the row in the success transaction or attempt cleanup on failure and cancellation. Ignore expired rows after crashes or failed cleanup and prune them on later writes. Activity never grants XP. Closing it leaves the Buddy intact. An MCP process lives for its client connection. No always-on service is required for v0.1.
-
-Use versioned migrations, a bounded wait for writer contention and actionable errors. Keep data outside individual repositories. Test upgrades against prior database fixtures.
+An MCP process lives for its client connection. No always-on service is required.
 
 ## Proposed decisions
 
 - [001 — Rust and terminal interfaces](decisions/001-rust.md)
 - [002 — Local-first storage](decisions/002-local-first-storage.md)
 - [003 — Deterministic execution](decisions/003-deterministic-runtime.md)
+- [004 — Per-device event logs](decisions/004-event-logs.md)
