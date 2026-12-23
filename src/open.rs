@@ -167,7 +167,10 @@ fn answer(from: Option<&str>, after: Option<&str>) -> io::Result<Answer> {
             && is_local(&store, event)
     };
     // The user is looking at the session they call from, so others that wait come first.
-    let here = state.waiting(now).into_iter().find(|event| is_here(event));
+    let waiting = state.waiting(now);
+    let here = waiting.iter().find(|event| is_here(event));
+    // What was shown last may wait no longer, as a finished session's bottle. Then it says nothing.
+    let after = after.filter(|id| waiting.iter().any(|event| event.id == *id));
     let previous = after.or(here.map(|event| event.id.as_str()));
     let Some(opened) = open_next(&store, &state, now, previous)? else {
         let working = state.working(now);

@@ -764,6 +764,8 @@ fn open_moves_on_through_the_sessions_that_still_wait() {
         // The user sits in front of the first one.
         (&["--from", HERE], NEXT),
         (&["--from", HERE, "--after", NEXT], LAST),
+        // What was shown last waits no longer, so only where the user sits counts.
+        (&["--from", HERE, "--after", OWN], NEXT),
     ] {
         assert_eq!(shown(args), ("waiting".into(), id.into()), "{args:?}");
     }
