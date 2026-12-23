@@ -1,10 +1,11 @@
-import type { Elements, Register } from 'claude-code'
+import type { Elements, EngineInterface, Register, RenderSurface } from 'claude-code'
 
 import { bandSizes, cells, paneSize } from './cells'
 import { KEY, PROBE, type Stage, follow, imageOf, repaintSoon } from './follow'
 import type { Size } from './mosaic'
+import { openNext } from './open'
 import type { Picture } from './stream'
-import { type Line, lines, summary } from './text'
+import { type Line, canOpen, lines, summary } from './text'
 
 const PANE = 'buddy'
 const BAND_OFF = 'isBandOff'
@@ -12,6 +13,10 @@ const BAND_OFF = 'isBandOff'
 /** Narrower than this, the text beside the pet is not worth reading. */
 const MIN_TEXT = 12
 const GAP = 2
+/** Presses of the button closer together than this are one. */
+const DOUBLE_CLICK = 500
+/** Milliseconds an opened bottle's text stays, as in `buddy watch`. */
+const READING = 8000
 
 export const register: Register = (on, options) => {
   const stage: Stage = {
@@ -22,6 +27,10 @@ export const register: Register = (on, options) => {
     isBandOff: false,
     pet: { link: 'starting' },
     picture: null,
+    program: null,
+    opening: null,
+    pressed: null,
+    shown: null,
     sites: new Map(),
   }
   const { sites } = stage
@@ -41,6 +50,7 @@ export const register: Register = (on, options) => {
     // Last, so that a name another mod has taken does not cost the pet.
     await $.command.register({ name: 'pet', description: 'Open your Buddy in a side pane' })
     await $.command.register({ name: 'pet-band', description: 'Show or hide your Buddy above the prompt' })
+    await $.command.register({ name: 'pet-open', description: 'Open the most urgent bottle and go to its session' })
     return next(e)
   })
 
@@ -65,6 +75,12 @@ export const register: Register = (on, options) => {
     }
     return { text }
   })
+
+  on('command.run', { command: 'pet-open' }, async $ => ({
+    text: await openNext($, stage),
+    // Its words may come from another device, so they are not for the model.
+    isTextDisplayOnly: true,
+  }))
 
   on('ui.render', { component: 'AbovePrompt' },  ($, e, next) => {
     const wasImage = sites.get(e.requestId)?.isImage
@@ -91,17 +107,26 @@ export const register: Register = (on, options) => {
             {drawing(ui, picture, size, isImage)}
             <Box width={GAP}>{probe(ui, picture, isImage)}</Box>
             <Box flexDirection="column" justifyContent="center" width={room}>
-              {lines(now, room, size.rows).map(line => (
+              {lines(now, room, canOpen(now) ? size.rows - 1 : size.rows).map(line => (
                 <Text {...look(line)}>{line.text}</Text>
               ))}
+              {canOpen(now) && button($, stage, ui)}
             </Box>
           </Box>
         )
       }
     }
-    const { Text } = $.ui.resolve(e)
+    const ui = $.ui.resolve(e)
+    const { Box, Text } = ui
     const line = summary(now)
-    return <Text {...look(line)}>Buddy: {line.text}</Text>
+    const text = <Text {...look(line)}>Buddy: {line.text}</Text>
+    if (isCollapsed || !canOpen(now)) return text
+    return (
+      <Box flexDirection="row" gap={1}>
+        {text}
+        <Box flexShrink={0}>{button($, stage, ui)}</Box>
+      </Box>
+    )
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE },  ($, e) => {
@@ -109,31 +134,54 @@ export const register: Register = (on, options) => {
     if (e.surface === 'terminal') sites.delete(e.requestId)
     const { pet: now, picture } = stage
     if (e.surface !== 'terminal' || now.link !== 'live' || picture === null) {
-      const { Text } = $.ui.resolve(e)
+      const ui = $.ui.resolve(e)
+      const { Box, Text } = ui
       const line = summary(now)
-      return <Text {...look(line, 'wrap')}>{line.text}</Text>
+      return (
+        <Box flexDirection="column">
+          <Text {...look(line, 'wrap')}>{line.text}</Text>
+          {canOpen(now) && button($, stage, ui)}
+        </Box>
+      )
     }
 
     const ui = $.ui.resolve(e)
     const { Box, Text } = ui
     const { bodyColumns, scroll } = e.props
-    // The pet needs a blank row and at least one line of text below it.
-    const size = paneSize(picture, { columns: bodyColumns, rows: scroll.bodyRows - 2 })
+    // Below the pet come a blank row, a line of text and the button. Its row is kept free also while
+    // there is nothing to open, so that the pet does not change its size when a bottle arrives.
+    const size = paneSize(picture, { columns: bodyColumns, rows: scroll.bodyRows - 3 })
     const isImage = size !== undefined && place(e.requestId, size, wasImage).isImage
     if (size !== undefined && picture.isPainted && !isImage) repaintSoon($, stage)
     const room = Math.max(1, scroll.bodyRows - (size ? size.rows + 1 : 0))
+    const hasButton = canOpen(now) && room > 1
     return (
       <Box flexDirection="column">
         {size && drawing(ui, picture, size, isImage)}
         {size && <Box height={1}>{probe(ui, picture, isImage)}</Box>}
         <Box flexDirection="column">
-          {lines(now, bodyColumns, room).map(line => (
+          {lines(now, bodyColumns, hasButton ? room - 1 : room).map(line => (
             <Text {...look(line)}>{line.text}</Text>
           ))}
+          {hasButton && button($, stage, ui)}
         </Box>
       </Box>
     )
   })
+}
+
+/** Opens the most urgent bottle, like Enter in `buddy watch`. */
+function button($: EngineInterface, stage: Stage, { Button }: Elements[RenderSurface]) {
+  const open = async () => {
+    // The second click of a double click may come after a quick answer, and means the same bottle.
+    const now = await $.clock.now()
+    if (stage.pressed !== null && now - stage.pressed < DOUBLE_CLICK) return
+    stage.pressed = now
+    const text = await openNext($, stage)
+    stage.pressed = await $.clock.now()
+    await $.ui.toast(text, { timeoutMs: READING })
+  }
+  return <Button key="open" label="Open" hotkey="o" autoFocus onPress={open} />
 }
 
 type Terminal = Elements['terminal']

@@ -21,7 +21,7 @@ claude plugin test claude-mod
 
 Type-check it as well. Claude Code writes the types into `claude-mod/.claude-plugin/types/` when an interactive session loads the mod with `claude --plugin-dir claude-mod`. Git ignores them. Then run `npx -p typescript tsc -p claude-mod`.
 
-The tests replay output of the real binary. When the stream changes, build it and run `python3 claude-mod/tests/record.py > claude-mod/tests/recorded.ts`.
+The tests replay output of the real binary. When the stream or the answer of `buddy open` changes, build it and run `python3 claude-mod/tests/record.py > claude-mod/tests/recorded.ts`.
 
 Never add a pet you do not own to the repository, or anything made from it. Tests draw their own sprite sheets.
 

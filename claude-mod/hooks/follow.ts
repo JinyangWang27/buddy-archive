@@ -55,6 +55,14 @@ export type Stage = {
   pet: Pet
   /** The latest one, or `null` while no child runs. */
   picture: Picture | null
+  /** The program behind the stream, or `null` while there is none. */
+  program: string | null
+  /** A bottle is being opened. */
+  opening: Promise<string> | null
+  /** When the button was last pressed or answered, to tell the second click of a double click. */
+  pressed: number | null
+  /** The event that was shown last when opening, and when. */
+  shown: { id: string; at: number } | null
   /** The drawings on screen by requestId. Only the terminal draws pixels. */
   sites: Map<string, Site>
 }
@@ -132,6 +140,7 @@ async function listen($: EngineInterface, stage: Stage, binary: string): Promise
       stage.picture = frame ?? stage.picture
       if (stage.picture === null || news === null) continue
       const { width, height } = stage.picture
+      stage.program = binary
       stage.pet = { link: 'live', width, height, news, notice }
       const wanted = JSON.stringify(stage.pet)
       if (wanted !== drawn) $.ui.invalidate('ui.render')
@@ -145,6 +154,7 @@ async function listen($: EngineInterface, stage: Stage, binary: string): Promise
   // Kills the child if it still runs.
   output.return(undefined as never).catch(() => {})
   stage.picture = null
+  stage.program = null
   if (drawn !== '') return 'ended'
   return isRunning ? 'silent' : 'missing'
 }

@@ -1,4 +1,4 @@
-//! Runs the real binary to check `buddy watch` in a terminal and in pipes.
+//! Runs the real binary to check `buddy watch` in a terminal and in pipes, and `buddy open`.
 #![cfg(unix)]
 
 use std::fs::{self, File, OpenOptions};
@@ -17,6 +17,7 @@ use rustix::io::{FdFlags, fcntl_setfd};
 use rustix::process::{Pid, Signal, ioctl_tiocsctty, kill_process, setsid, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
+use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
 const LIMIT: Duration = Duration::from_secs(5);
@@ -299,12 +300,17 @@ impl Desk {
     }
 
     fn ask(&self, device: &str, session: &str, project: &str, seconds: u128) {
+        let id = format!("{device}-{session}");
+        self.note(device, &id, session, project, "needs_you", seconds);
+    }
+
+    fn note(&self, device: &str, id: &str, session: &str, project: &str, kind: &str, ago: u128) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        let at = now.as_millis() - seconds * 1000;
+        let at = now.as_millis() - ago * 1000;
         let line = format!(
-            "{{\"v\":1,\"id\":\"{device}-{session}\",\"device\":\"{device}\",\
+            "{{\"v\":1,\"id\":\"{id}\",\"device\":\"{device}\",\
              \"device_label\":\"laptop\",\"at\":{at},\"host\":\"claude\",\
-             \"session\":\"{session}\",\"project\":\"{project}\",\"kind\":\"needs_you\"}}\n"
+             \"session\":\"{session}\",\"project\":\"{project}\",\"kind\":\"{kind}\"}}\n"
         );
         let log = self.path(&format!("home/events/{device}.jsonl"));
         let mut log = OpenOptions::new()
@@ -313,6 +319,28 @@ impl Desk {
             .open(log)
             .unwrap();
         log.write_all(line.as_bytes()).unwrap();
+    }
+
+    /// `buddy open`, able to find only the stubs.
+    fn open(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_buddy"));
+        command
+            .arg("open")
+            .args(args)
+            .env("BUDDY_HOME", self.path("home"))
+            .env("PATH", self.path("bin"))
+            .stdin(Stdio::null());
+        command
+    }
+
+    /// Runs it and returns its answer, which has to be one line.
+    fn answer(&self, args: &[&str]) -> Value {
+        let output = self.open(args).output().unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(output.status.success(), "{args:?}: {}", output.status);
+        assert!(output.stderr.is_empty(), "{args:?}");
+        assert_eq!(text.lines().count(), 1, "{text}");
+        serde_json::from_str(&text).unwrap()
     }
 
     /// Notes its arguments on one line, separated by `|`, then goes on with `body`.
@@ -620,4 +648,250 @@ fn leaving_the_view_stops_a_command_that_hangs() {
         let gone = test_kill_process(Pid::from_raw(command).unwrap()).is_err();
         assert!(gone, "{keys:?} {signal:?}: still running");
     }
+}
+
+const ELSEWHERE: &str = "00000000-0000-4000-8000-00000000000b";
+/// Sessions and events with IDs like real ones.
+const HERE: &str = "00000000-0000-4000-8000-0000000000e1";
+const NEXT: &str = "00000000-0000-4000-8000-0000000000e2";
+const LAST: &str = "00000000-0000-4000-8000-0000000000e3";
+
+#[test]
+fn open_does_what_enter_does_and_says_so() {
+    for (panes, terminal, calls) in [(rex_pane(BLOCK), "rex", 3), (tmux_pane("%12"), "tmux", 1)] {
+        let desk = Desk::new(OWN, &panes);
+        desk.stub("rex", &answer());
+        desk.stub("tmux", NOISE);
+        desk.note(OWN, LAST, "s2", "web", "finished", 3600);
+        // The one that waits comes first, although the other is older.
+        let lines = json!([
+            "claude · buddy · laptop — waiting for you · 2m ago",
+            "buddy · laptop — waiting for you · 2m ago",
+            "buddy — waiting for you · 2m ago",
+            "buddy — waiting for you",
+        ]);
+        // Its ID is not a UUID, so it is not passed on.
+        let expected = json!({
+            "v": 1, "type": "opened", "lines": lines, "jump": "done", "terminal": terminal,
+        });
+        assert_eq!(desk.answer(&[]), expected);
+        assert_eq!(desk.calls().len(), calls);
+        assert_eq!(desk.opened(), 1);
+
+        let second = desk.answer(&[]);
+        assert_eq!(second["type"], "opened");
+        assert_eq!(second["id"], LAST);
+        assert_eq!(second["lines"][3], "web — finished");
+        assert_eq!(second["jump"], "unknown");
+        assert_eq!(second["terminal"], Value::Null);
+        assert_eq!(desk.opened(), 2);
+
+        // No bottle is left, but one still waits. That records nothing.
+        let third = desk.answer(&[]);
+        assert_eq!(third["type"], "waiting");
+        assert_eq!(third["lines"], lines);
+        assert_eq!(third["jump"], "done");
+        assert_eq!(desk.calls().len(), 2 * calls);
+        assert_eq!(desk.opened(), 2);
+    }
+}
+
+#[test]
+fn open_says_the_jump_failed_when_rex_names_no_session_to_select() {
+    let desk = Desk::new(OWN, &rex_pane(BLOCK));
+    desk.stub(
+        "rex",
+        "case \"$*\" in *inspect*) echo '{\"session_id\":\"--help\"}';; esac",
+    );
+    let answer = desk.answer(&[]);
+    assert_eq!(answer["type"], "opened");
+    assert_eq!(answer["jump"], "failed");
+    // The focus within the session and the question, but nothing made from the answer.
+    assert_eq!(desk.calls().len(), 2);
+}
+
+#[test]
+fn open_only_tells_the_text_without_a_pane_of_this_device() {
+    for (device, panes, jump) in [
+        (ELSEWHERE, rex_pane(BLOCK), "elsewhere"),
+        (OWN, "[]".into(), "unknown"),
+        (OWN, rex_pane("--help"), "unknown"),
+        (OWN, tmux_pane("%1;kill-server"), "unknown"),
+    ] {
+        let desk = Desk::new(device, &panes);
+        desk.stub("rex", &answer());
+        desk.stub("tmux", NOISE);
+        let answer = desk.answer(&[]);
+        assert_eq!(answer["type"], "opened", "{panes}");
+        assert_eq!(answer["jump"], jump, "{panes}");
+        assert!(desk.calls().is_empty(), "{panes}");
+        assert_eq!(desk.opened(), 1);
+    }
+}
+
+#[test]
+fn open_stays_when_the_bottle_is_from_the_session_it_was_called_from() {
+    for (device, jump) in [
+        (OWN, "here"),
+        // Another device's log may name any session.
+        (ELSEWHERE, "elsewhere"),
+    ] {
+        let desk = Desk::new(OWN, &tmux_pane("%12").replace("s1", HERE));
+        desk.stub("tmux", NOISE);
+        fs::remove_file(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();
+        desk.note(device, NEXT, HERE, "web", "finished", 5);
+        let answer = desk.answer(&["--from", HERE]);
+        assert_eq!(answer["type"], "opened");
+        assert_eq!(answer["jump"], jump);
+        assert!(desk.calls().is_empty());
+        assert_eq!(desk.opened(), 1);
+    }
+}
+
+#[test]
+fn open_moves_on_through_the_sessions_that_still_wait() {
+    let desk = Desk::new(OWN, "[]");
+    fs::remove_file(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();
+    for (id, session, project, ago) in [
+        (HERE, HERE, "first", 300),
+        (NEXT, NEXT, "second", 200),
+        (LAST, LAST, "third", 100),
+    ] {
+        desk.note(OWN, id, session, project, "needs_you", ago);
+    }
+    let shown = |args: &[&str]| {
+        let answer = desk.answer(args);
+        let kind = answer["type"].as_str().unwrap().to_string();
+        (kind, answer["id"].as_str().unwrap().to_string())
+    };
+    for id in [HERE, NEXT, LAST] {
+        // An open bottle comes first, whatever was shown before.
+        assert_eq!(shown(&["--after", HERE]), ("opened".into(), id.into()));
+    }
+    for (args, id) in [
+        (&[][..], HERE),
+        (&["--after", HERE], NEXT),
+        (&["--after", NEXT], LAST),
+        (&["--after", LAST], HERE),
+        // Not known here, so it starts again.
+        (&["--after", OWN], HERE),
+        // The user sits in front of the first one.
+        (&["--from", HERE], NEXT),
+        (&["--from", HERE, "--after", NEXT], LAST),
+        // What was shown last waits no longer, so only where the user sits counts.
+        (&["--from", HERE, "--after", OWN], NEXT),
+    ] {
+        assert_eq!(shown(args), ("waiting".into(), id.into()), "{args:?}");
+    }
+    assert_eq!(desk.opened(), 3);
+}
+
+#[test]
+fn open_with_nothing_to_open_leaves_no_trace() {
+    let home = tempdir().unwrap();
+    let desk = Desk { dir: home };
+    let calm = json!({ "v": 1, "type": "nothing", "working": 0 });
+    assert_eq!(desk.answer(&["--from", HERE]), calm);
+    assert_eq!(fs::read_dir(desk.dir.path()).unwrap().count(), 0);
+
+    fs::create_dir_all(desk.path("home/events")).unwrap();
+    desk.note(ELSEWHERE, NEXT, "s", "web", "working", 5);
+    assert_eq!(desk.answer(&[])["working"], 1);
+    assert_eq!(fs::read_dir(desk.path("home")).unwrap().count(), 1);
+}
+
+#[test]
+fn open_takes_nothing_but_ids() {
+    let desk = Desk::new(OWN, "[]");
+    for option in ["--from", "--after"] {
+        for id in ["", "s1", "../../etc", "$(reboot)", &format!("{HERE}0")] {
+            let output = desk.open(&[&format!("{option}={id}")]).output().unwrap();
+            assert_eq!(output.status.code(), Some(2), "{option} {id}");
+            assert!(output.stdout.is_empty());
+        }
+    }
+    assert_eq!(desk.opened(), 0);
+}
+
+#[test]
+fn open_that_cannot_write_fails_without_a_jump() {
+    let desk = Desk::new(OWN, &tmux_pane("%12"));
+    desk.stub("tmux", NOISE);
+    let log = desk.path(&format!("home/events/{OWN}.jsonl"));
+    fs::rename(&log, desk.path("home/events/older.jsonl")).unwrap();
+    fs::create_dir(&log).unwrap();
+    let output = desk.open(&[]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).starts_with("buddy open: "));
+    assert!(desk.calls().is_empty());
+}
+
+#[test]
+fn open_ends_by_itself_when_the_terminal_fails_or_hangs() {
+    for body in [
+        None,
+        Some("echo GARBAGE; exit 1"),
+        Some("exec /bin/sleep 30"),
+    ] {
+        let desk = Desk::new(OWN, &rex_pane(BLOCK));
+        if let Some(body) = body {
+            desk.stub("rex", body);
+        }
+        let start = Instant::now();
+        let answer = desk.answer(&[]);
+        assert_eq!(answer["type"], "opened", "{body:?}");
+        assert_eq!(answer["jump"], "failed", "{body:?}");
+        assert_eq!(answer["terminal"], "rex", "{body:?}");
+        assert!(start.elapsed() < Duration::from_secs(8), "{body:?}");
+        assert_eq!(desk.opened(), 1);
+    }
+}
+
+#[test]
+fn stopping_open_stops_a_command_that_hangs() {
+    for signal in [Signal::TERM, Signal::INT, Signal::HUP] {
+        let desk = Desk::new(OWN, &tmux_pane("%12"));
+        let pid = desk.path("pid");
+        let note = format!("echo $$ >'{0}.new'; /bin/mv '{0}.new' '{0}'", pid.display());
+        desk.stub("tmux", &format!("{note}; exec /bin/sleep 30"));
+        let mut child = desk.open(&[]).stdout(Stdio::null()).spawn().unwrap();
+        let deadline = Instant::now() + LIMIT;
+        while !pid.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let command: i32 = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+        let asked = Instant::now();
+        kill_process(Pid::from_child(&child), signal).unwrap();
+        wait(&mut child);
+        assert!(asked.elapsed() < Duration::from_secs(2), "{signal:?}");
+        let gone = test_kill_process(Pid::from_raw(command).unwrap()).is_err();
+        assert!(gone, "{signal:?}: still running");
+    }
+}
+
+#[test]
+fn opening_from_several_sessions_at_once_loses_nothing() {
+    let desk = Desk::new(OWN, "[]");
+    let children: Vec<Child> = (0..8)
+        .map(|_| desk.open(&[]).stdout(Stdio::piped()).spawn().unwrap())
+        .collect();
+    for child in children {
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        // Whoever comes too late to open it still gets the same session.
+        assert_eq!(answer["lines"][3], "buddy — waiting for you");
+    }
+    let log = fs::read_to_string(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();
+    let kinds: Vec<Value> = log
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["kind"].clone())
+        .collect();
+    assert_eq!(kinds[0], "needs_you");
+    assert!(kinds.len() > 1 && kinds[1..].iter().all(|kind| kind == "opened"));
+    assert_eq!(
+        report(&desk.path("home")),
+        "Levey is enjoying the sunshine on the beach.\n"
+    );
 }

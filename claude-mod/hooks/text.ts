@@ -26,6 +26,9 @@ export function summary(pet: Pet): Line {
   return { text: parts.filter(Boolean).join(' · '), isWaiting: waiting > 0 }
 }
 
+/** Whether opening leads anywhere: to a bottle, or back to a session that still waits. */
+export const canOpen = (pet: Pet) => pet.link === 'live' && (pet.news.bottles.length > 0 || pet.news.waiting > 0)
+
 /** What to write beside the pet: its news, then a notice if there is one. */
 export function lines(pet: Pet & { link: 'live' }, columns: number, rows: number): Line[] {
   if (pet.notice === null || rows < 2) return bottleLines(pet, columns, rows)

@@ -230,6 +230,11 @@ pub fn new_id() -> String {
     Uuid::new_v4().to_string()
 }
 
+/// Whether a text has the shape of the IDs Buddy makes.
+pub fn is_id(text: &str) -> bool {
+    text.len() == 36 && Uuid::parse_str(text).is_ok()
+}
+
 /// The host name without its domain.
 pub fn device_label() -> String {
     let name = gethostname::gethostname().to_string_lossy().into_owned();

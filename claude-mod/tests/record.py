@@ -1,4 +1,4 @@
-"""Records what the real `buddy frames` writes, for the tests. Run it from the repository after `cargo build`:
+"""Records what the real `buddy frames` and `buddy open` write, for the tests. Run it from the repository after `cargo build`:
 
 python3 claude-mod/tests/record.py > claude-mod/tests/recorded.ts
 """
@@ -63,6 +63,16 @@ def record(events: list[str], pet: str = "", count: int = LINES) -> list[str]:
     return lines
 
 
+def answers(events: list[str], count: int) -> list[str]:
+    """What `buddy open` answers, called again and again. The sessions are on another device, so it never jumps."""
+    with tempfile.TemporaryDirectory() as home:
+        os.mkdir(f"{home}/events")
+        Path(home, "events/other.jsonl").write_text("".join(line + "\n" for line in events))
+        environment = {**os.environ, "BUDDY_HOME": home}
+        command = [str(BINARY), "open"]
+        return [subprocess.check_output(command, text=True, env=environment, timeout=20) for _ in range(count)]
+
+
 CALM = [event("a", "site", "working", 0), event("b", "docs", "working", 1)]
 WAITING = [
     event("a", "site", "finished", 7),
@@ -70,7 +80,9 @@ WAITING = [
     event("c", "docs", "working", 0),
 ]
 
-print("// Output of `buddy frames`, written by record.py. Do not edit.\n")
+ASK = event("00000000-0000-4000-8000-0000000000e1", "buddy", "needs_you", 2)
+
+print("// Output of `buddy frames` and `buddy open`, written by record.py. Do not edit.\n")
 for name, lines in {
     "CALM": record(CALM),
     "WAITING": record(WAITING),
@@ -78,6 +90,11 @@ for name, lines in {
     "OWN_PET": record(WAITING, "block", 7),
     # A pet that is not there: the notice, then the species.
     "NO_PET": record(CALM, "nobody"),
+    # A bottle, and then the session that still waits.
+    "ANSWERS": answers([ASK], 2),
+    # An event ID in a shape that Buddy does not make, and nothing else.
+    "ODD_ANSWER": answers(WAITING[:1], 1),
+    "NO_ANSWER": answers(CALM, 1),
 }.items():
     print(f"export const {name} = [")
     for line in lines:

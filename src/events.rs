@@ -104,6 +104,14 @@ struct Session {
     bottle: Option<Event>,
 }
 
+/// What the user should look at next.
+pub enum Next<'a> {
+    /// An unopened bottle.
+    Bottle(&'a Event),
+    /// A session that waits although its bottle was opened.
+    Waiting(&'a Event),
+}
+
 /// What every device agrees on once it holds the same logs.
 #[derive(Default)]
 pub struct State {
@@ -172,6 +180,19 @@ impl State {
             .collect();
         waiting.sort_by_key(|last| (Reverse(last.age(now)), &last.id));
         waiting
+    }
+
+    /// The most urgent bottle. Without one, the session that has waited longest, or the one after
+    /// `previous`, the event that was shown last, so that each of them can be reached.
+    pub fn next(&self, now: u64, previous: Option<&str>) -> Option<Next<'_>> {
+        if let Some(bottle) = self.bottles(now).first() {
+            return Some(Next::Bottle(bottle));
+        }
+        let waiting = self.waiting(now);
+        let next = previous
+            .and_then(|id| waiting.iter().position(|event| event.id == id))
+            .map_or(0, |i| (i + 1) % waiting.len());
+        waiting.get(next).copied().map(Next::Waiting)
     }
 
     pub fn needs_you(&self, now: u64) -> bool {

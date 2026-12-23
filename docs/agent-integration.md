@@ -1,6 +1,6 @@
 # Coding agent integration
 
-`buddy hook claude`, the [jump to a session's pane](#jump-to-the-pane) and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
+`buddy hook claude`, `buddy open`, the [jump to a session's pane](#jump-to-the-pane) and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
 
 ## Claude Code hook
 
@@ -65,7 +65,7 @@ Never stored: the full path, prompts, notification text, assistant messages, too
 - Hooks from several sessions may run at once. Their lines do not interleave.
 - Each session has at most one bottle, for its latest news.
 - The Buddy waves while any session needs the user. Opening a bottle does not stop the waving, the session has to move on.
-- Enter opens needs-you bottles before finished ones, then the oldest.
+- Enter in `buddy watch` opens needs-you bottles before finished ones, then the oldest. [`buddy open`](#open-from-a-program) follows the same rule.
 - With every bottle opened, Enter shows the session that has waited longest again. Pressed while its text is on screen, it moves on to the next one that waits. This records nothing.
 
 ### Subagents
@@ -101,15 +101,41 @@ rex -S SERVER --autostart=false do session.select session_id=SESSION
 
 `rex focus` moves the focus within the session that holds the block. The other two bring that session to the front of the app. `SESSION` is the ID that the second command returns.
 
-The commands run in the background, their output is discarded and they are stopped after five seconds. If the program is missing or fails, only the text appears. Pressing Enter for another session, or when it shows that nothing is waiting, stops a jump that is still running, and so does leaving the view, also by a signal or by closing its pane. Enter that only dismisses the text of the last bottle leaves its jump alone, because the user asked for it. If the bottle cannot be opened, the error appears and no jump follows.
+Their output is discarded and they are stopped after five seconds. If the program is missing or fails, only the text appears. In `buddy watch` they run in the background. Pressing Enter for another session, or when it shows that nothing is waiting, stops a jump that is still running, and so does leaving the view, also by a signal or by closing its pane. Enter that only dismisses the text of the last bottle leaves its jump alone, because the user asked for it. If the bottle cannot be opened, the error appears and no jump follows.
 
 The commands follow the help text of Rex 1.0.1 and the tmux manual. Tests run them against stubs. Neither has been tried with a real terminal yet.
 
-- `rex` or `tmux` must be on the `PATH` of `buddy watch`.
+- `rex` or `tmux` must be on the `PATH` of `buddy watch`, or of Claude Code for the mod.
 - Rex refuses `session.select` unless Remote Control is on in the app's settings. It is off by default. It also needs exactly one connected app, or `REX_CLIENT` to name one. Otherwise the pane has the focus in its session, but the app may keep showing another session.
 - tmux can only switch a terminal that is attached to the same server. With several attached, tmux chooses one. If tmux runs inside Rex, the Rex pane around it does not get the focus.
 - Pane IDs of a tmux server start again when it restarts. Until its next event, an old session may then lead to the wrong pane.
 - WezTerm, kitty and iTerm are possible later additions.
+
+### Open from a program
+
+`buddy open` does once what Enter does in `buddy watch`. It waits for the jump, writes one JSON object to stdout and ends. The [mod](#open-a-bottle) uses it.
+
+| Option | Meaning |
+| --- | --- |
+| `--from=ID` | The Claude Code session it is called from. The bottle of that session opens without a jump. With every bottle opened, the sessions that wait after it come first. |
+| `--after=ID` | The `id` of the last answer. With every bottle opened, the next session that waits follows. |
+
+Both take a UUID and nothing else. They are only compared with what the logs hold.
+
+| Field | Meaning |
+| --- | --- |
+| `v` | Version of the answer, currently 1 |
+| `type` | `opened` for a bottle, `waiting` for a session that still waits after its bottle was opened, or `nothing` |
+| `lines` | The text from complete to shortest. Not with `nothing`. |
+| `jump` | `done`, `failed`, `here` for the calling session, `elsewhere` for another device's, or `unknown` without a known pane. Not with `nothing`. |
+| `terminal` | `rex` or `tmux`, only after a jump that is `done` or `failed` |
+| `id` | The event shown, for `--after`. Left out if it is not a UUID, because events may come from other devices. |
+| `working` | Sessions that work, only with `nothing` |
+
+- `failed` means that one of the terminal's commands did not succeed. In Rex, the pane may still have the focus within its session.
+- If the bottle cannot be opened, nothing is written to stdout, stderr says why and the exit code is 1. A wrong option gives 2.
+- SIGINT, SIGTERM and SIGHUP stop a jump that is still running.
+- Two calls at the same moment may both open the same bottle. Both then show it and go to the same pane, and the second `opened` event changes nothing.
 
 ### Known limits
 
@@ -140,7 +166,17 @@ The repository is private. This only works for people who can read it on GitHub,
 - The band becomes one line of text when the pet and 12 columns of text beside it do not fit. For a species that is below 8 rows or 34 columns. [Your own pet](#your-own-pet) takes 10 rows if there is room, else 8, and as many columns as its shape needs at that height. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
 - The desktop app, VS Code and mobile apps get one line of text.
 - Three options in `/config` set the program (`buddy`), the species (`sprout`) and the ID of [your own pet](#your-own-pet) (empty).
-- Nothing can be opened from here yet. Use `buddy watch` for that.
+
+### Open a bottle
+
+`/pet-open` and the button `[ Open ]` do what Enter does in `buddy watch`. They open the most urgent bottle, which then disappears everywhere, and go to its session's [pane](#jump-to-the-pane). The answer says which bottle it was and where it went, or why it did not jump. The command answers in the transcript, the button with a toast.
+
+- The button is there while a bottle is unopened or a session still waits. It takes one line from the bottles.
+- In a fullscreen terminal, click it. Everywhere in the terminal, `ctrl+x tab` moves the keys to the band or the pane, then Enter or `o` presses it. Outside fullscreen, Claude Code does not read the mouse.
+- The desktop app, VS Code and mobile apps get the button too, by the types of the mod API. This has not been tried there. The jump happens on the machine that runs the session.
+- The session you are in may have the most urgent bottle, usually from its last turn. Opening it goes nowhere.
+- With every bottle opened, it goes to a session that still waits. Used again within a minute, it moves on to the next one.
+- A single bottle cannot be chosen yet.
 
 ### Your own pet
 
@@ -181,7 +217,9 @@ Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`
 
 ### What the mod reads
 
-The mod reads the stream, its three options, its own stored choice about the band and `HOME`. It does not read prompts, messages, tool calls, files (also not those of a pet) or the event logs, and it uses no network. The model never sees the pet or its commands.
+The mod reads the stream, the answers of [`buddy open`](#open-from-a-program), the ID of its session, its three options, its own stored choice about the band and `HOME`. It does not read prompts, messages, tool calls, files (also not those of a pet) or the event logs, and it uses no network.
+
+The model never sees the pet or the text of a bottle. After a command, its next request holds the name of the command, and for `/pet` and `/pet-band` also the answer.
 
 ### Lifecycle
 
@@ -190,7 +228,8 @@ The mod reads the stream, its three options, its own stored choice about the ban
 - If the child ends, cannot start, does not send a stream of version 1, or has not sent a picture and the state ten seconds after it started, a line of text says so. The mod tries again after one second, then after twice as long each time, up to a minute.
 - The child [ends with its session](architecture.md#the-stream), also when Claude Code is killed.
 - When repaints are refused because the drawing is off screen, the mod soon tries only one in eight. The same goes for finding out whether the terminal shows images.
-- A binary from before `--pet` exits when a pet is set, which ends in the line about being up to date. Without a pet, old and new versions of both work together.
+- A binary from before `--pet` exits when a pet is set, which ends in the line about being up to date. Without a pet, old and new versions of both work together. A binary from before `buddy open` still shows the pet, and opening asks whether it is up to date.
+- `buddy open` runs only when asked, once at a time, with the program that sends the stream. The mod stops it after ten seconds.
 
 ## Planned
 
@@ -204,7 +243,7 @@ The mod reads the stream, its three options, its own stored choice about the ban
 
 `buddy connect claude` and `buddy connect codex` should preview configuration changes, ask before writing and preserve existing settings. Reconnecting must be idempotent. Disconnect removes only Buddy-managed entries. Detect conflicting shortcuts and leave them intact.
 
-The mod's commands are `/pet` and `/pet-band`. It does not register `/buddy`. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback. Test a missing host and connection loss. A broken adapter must leave standalone use available.
+The mod's commands are `/pet`, `/pet-open` and `/pet-band`. It does not register `/buddy`. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback. Test a missing host and connection loss. A broken adapter must leave standalone use available.
 
 ### MCP and workspace grants
 
