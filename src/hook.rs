@@ -131,6 +131,9 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
     }
+    // Before the event, so that nobody opens the bottle while the record still names an older pane.
+    // Whatever goes wrong here must not cost the event, so the error waits until it is written.
+    let pane = store.record_pane(host.name(), &payload.session_id, host.pane());
     store.append(&Event {
         schema: SCHEMA,
         id: store::new_id(),
@@ -142,7 +145,6 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
         session: payload.session_id.clone(),
         kind,
     })?;
-    // Last, so that nothing that goes wrong here can cost the event.
-    store.record_pane(host.name(), &payload.session_id, host.pane())?;
+    pane?;
     Ok(())
 }
