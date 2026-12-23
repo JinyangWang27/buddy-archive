@@ -15,6 +15,12 @@ The standalone CLI is the reference interface. Agent integrations are optional. 
 
 Treat `/buddy` as a desired shortcut where available. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback.
 
+## Workspace grants
+
+Start with no MCP access. During connection, the local user may approve individual worktree roots after seeing their canonical paths. Store each exact root and its permitted operations per connection in device-local settings outside repositories. Only the local user can change grants. Neither agent requests nor repository files can grant access. Disconnect revokes the connection's grants.
+
+Require an absolute workspace root on each MCP call. Resolve it again and compare it with the current grant before inspecting Git metadata. Reject missing, revoked, unresolvable or mismatched roots, including symlink escapes, neighboring directories and nested repositories. Bind inspection to the validated directory and fail closed if it changes or metadata points outside the grant. v0.1 may reject linked worktrees. Return `workspace_denied` without invoking the skill or awarding XP.
+
 ## Data flow
 
 Accept minimal lifecycle metadata, including host, session ID and activity type. Validate workspace scope on each execution. Do not ingest prompts, source files or complete transcripts for progression. Hooks cannot grant permissions or certify a successful skill execution.

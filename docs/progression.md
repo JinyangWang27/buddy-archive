@@ -4,7 +4,7 @@ A Buddy grows by completing useful work. The first release tracks total XP, deri
 
 | Observation | Effect |
 | --- | --- |
-| Hatch | Initialize identity and starting progression once. |
+| Hatch | Persist identity, species (default `sprout`) and starting progression together once. |
 | Learn a built-in skill | Record the ability. Repeating the command makes no change. |
 | Begin a run | Show working state while the execution is live. |
 | Complete an eligible run | Apply the versioned award and update mastery once. |

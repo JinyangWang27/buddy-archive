@@ -8,7 +8,7 @@
 | Skill definition | Skill ID and version | Declares inputs, result shape and required capabilities. |
 | Learned skill | Buddy ID and skill ID | Learning twice is harmless. Availability depends on local installation and policy. |
 | Mastery | Buddy ID and skill ID | A successful execution contributes at most once. |
-| Execution | Unique execution ID | A retry of the same logical request reuses the ID. |
+| Execution | Unique execution ID | Only internal accounting retries reuse the ID. A new invocation gets a new ID. |
 | Session | Host, device and host session ID | Several sessions can share one Buddy. Closing a session preserves progression. |
 | Project | Device-local workspace reference | Resolve the workspace per request, never from the last active session. |
 | Event | Unique event ID and schema version | Preserve origin and occurrence time. A completion also carries the execution ID. |
