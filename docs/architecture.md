@@ -1,6 +1,6 @@
 # Architecture
 
-Buddy is one Rust package with one binary. Hooks write events, `buddy watch` and `buddy frames` read them, and no process runs in between. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code.
+Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames` and `buddy open` read them, and no process runs in between. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`.
 
 ```mermaid
 flowchart LR
@@ -15,19 +15,25 @@ flowchart LR
     Hook -->|pane| Panes[panes.json]
     Panes --> Watch
     Watch -->|focus| Terminal[Rex or tmux]
+    Mod -->|button or command| Open[buddy open]
+    Fold --> Open
+    Panes --> Open
+    Open -->|opened| Own
+    Open -->|focus| Terminal
 ```
 
 | Layer | Module | Responsibility |
 | --- | --- | --- |
-| domain | `events` | Event types, the fold and every time limit. Time and IDs come from outside. |
+| domain | `events` | Event types, the fold, what to open next and every time limit. Time and IDs come from outside. |
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
 | infrastructure | `store` | Data directory, device ID, log files, pane record, files of a pet, clock and host name. |
 | infrastructure | `pane` | Recognize the terminal pane and run the terminal's commands to focus it. |
+| application | `open` | Open the next bottle and find its pane, shared by `buddy watch` and `buddy open`. Also the JSON answer of `buddy open`. |
 | presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. |
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
 | presentation | `frames` | The pet and the state as a stream for the mod. Clock and process end stay here. |
 | presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look and scene state. The pet without the beach is one of time, look and pose. |
-| presentation | `claude-mod/` | TypeScript. Keep `buddy frames` running, turn pixels into cells or an image and lay out text. No art, animation or session rules. |
+| presentation | `claude-mod/` | TypeScript. Keep `buddy frames` running, turn pixels into cells or an image, lay out text and run `buddy open` when asked. No art, animation or session rules. |
 
 Introduce a trait where substitution or testing needs one. There is none so far.
 
@@ -56,6 +62,10 @@ A new bottle arrives with the next high water, or with a wave of its own if that
 Enter opens the most urgent bottle, appends an opened event and [goes to the session's pane](agent-integration.md#jump-to-the-pane) if this device knows it. The jump runs on its own thread and never holds up the view. The text stays until the next key or for 8 seconds, shortened to fit the pane. With no bottles left, Enter shows a session that still waits again and goes to its pane, without another event. If none waits, it says so and how many sessions are working. Without a terminal, `buddy watch` prints one line per unopened bottle and opens nothing.
 
 SIGINT, SIGTERM and SIGHUP end the view and restore the terminal. When its terminal closes, `buddy watch` exits with success. A second thread checks for both every 50 ms and ends the process if the loop is blocked.
+
+## Opening once
+
+`buddy open` reads the logs, opens what Enter would open in `buddy watch`, waits for the jump and writes [one JSON object](agent-integration.md#open-from-a-program). `State::next` in `events` decides what comes next, and `open_next` in `open` records it and finds the pane, for both commands. They differ in what they remember. `buddy watch` knows which text is on screen. `buddy open` is told by its options.
 
 ## The stream
 

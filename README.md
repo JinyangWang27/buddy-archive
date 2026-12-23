@@ -9,7 +9,7 @@ Buddy is a triage tool for people who run several coding agents at once, and it 
 - `buddy hook claude` records when a Claude Code session works, needs you, finishes or ends. It stores no prompts, messages, tool input or full paths.
 - `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
 - A mod shows the same pet inside Claude Code, above the prompt or in a side pane, with a line for each bottle.
-- In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. If the session runs in Rex or tmux on this device, Enter also takes you to its pane.
+- In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex or tmux on this device, it also takes you to its pane.
 
 ## Try it
 
@@ -38,7 +38,7 @@ With the binary installed and the hooks in place, type this at the prompt of a C
 
 The repository is private, so this needs read access to it and a git credential for github.com on your machine. From a checkout, `claude --plugin-dir claude-mod` works without installing.
 
-The pet appears above the prompt. `/pet` opens it in a side pane, and `/pet-band` hides or shows the one above the prompt. Read more about [what the mod shows and reads](docs/agent-integration.md#inside-claude-code).
+The pet appears above the prompt. `/pet-open` opens the most urgent bottle and goes to its session. `/pet` opens the pet in a side pane, and `/pet-band` hides or shows the one above the prompt. Read more about [what the mod shows and reads](docs/agent-integration.md#inside-claude-code).
 
 ### Species and sizes
 
@@ -55,7 +55,7 @@ Then set "Your own pet" to `my-pet` in `/config`. Read more about [the layout an
 
 ## What comes next
 
-Next come buttons to open a bottle and jump to its session from inside Claude Code, sync between your devices, Codex sessions, a strip that opens beside sessions in Rex and cmux, and `buddy connect` to install the hooks. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
+Next come sync between your devices, Codex sessions, a strip that opens beside sessions in Rex and cmux, and `buddy connect` to install the hooks. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
 
 ## Design guide
 

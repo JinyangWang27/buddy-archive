@@ -16,7 +16,8 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
 use crate::beach::{self, Bottle, Scene};
-use crate::events::{Event, Kind, SCHEMA, State};
+use crate::events::{Event, State};
+use crate::open::{self, Place};
 use crate::pane::Jumper;
 use crate::species::Species;
 use crate::store::{self, Reader, Store};
@@ -240,16 +241,16 @@ impl Watch {
             return;
         }
         let now = store::now();
-        let bottle = self.state.bottles(now).first().copied();
-        let news = bottle.or_else(|| self.still_waiting(reading, now)).cloned();
-        let opened = bottle.map_or(Ok(()), |bottle| self.open(bottle, now));
-        let lines = match &news {
-            Some(event) => match &opened {
-                Ok(()) => event.lines(now),
-                Err(e) => vec![format!("could not open the bottle: {e}")],
-            },
-            None if reading => return,
-            None => {
+        let previous = self.shown.as_deref().filter(|_| reading);
+        let opened = match &self.store {
+            Some(store) => open::open_next(store, &self.state, now, previous),
+            None => Ok(None),
+        };
+        let lines = match &opened {
+            Ok(Some(opened)) => opened.event.lines(now),
+            Err(e) => vec![format!("could not open the bottle: {e}")],
+            Ok(None) if reading => return,
+            Ok(None) => {
                 let calm = "nothing waiting".to_string();
                 match self.state.working(now) {
                     0 => vec![calm],
@@ -259,56 +260,16 @@ impl Watch {
         };
         // An earlier jump must not pull the user away from this text, wherever it leads.
         lock(&self.jumper).cancel();
-        if let Some(event) = &news
-            && opened.is_ok()
-        {
-            self.jump(event);
+        self.shown = None;
+        if let Ok(Some(opened)) = opened {
+            if let Place::Pane(pane) = opened.place {
+                lock(&self.jumper).jump(pane);
+            }
+            self.shown = Some(opened.event.id);
         }
-        self.shown = news.map(|event| event.id);
         self.message = Some((lines, t + READING));
         // Read the new event back before the next frame.
         self.last_read = self.last_read.and_then(|read| read.checked_sub(POLL));
-    }
-
-    /// A session that waits although its bottle was opened. While the text of one is still
-    /// on screen, the next one follows, so each of them can be reached.
-    fn still_waiting(&self, reading: bool, now: u64) -> Option<&Event> {
-        let waiting = self.state.waiting(now);
-        let shown = self.shown.as_ref().filter(|_| reading);
-        let next = shown
-            .and_then(|id| waiting.iter().position(|event| event.id == *id))
-            .map_or(0, |i| (i + 1) % waiting.len());
-        waiting.get(next).copied()
-    }
-
-    /// Goes to the session's pane if the session lives on this device and its pane is known.
-    ///
-    /// Events may come from other devices. Nothing in them reaches the command, they only select
-    /// one of the panes this device recorded itself.
-    fn jump(&mut self, event: &Event) {
-        if let Some(store) = &self.store
-            && store.device().is_ok_and(|device| device == event.device)
-            && let Some(pane) = store.pane(&event.host, &event.session)
-        {
-            lock(&self.jumper).jump(pane);
-        }
-    }
-
-    fn open(&self, bottle: &Event, now: u64) -> io::Result<()> {
-        let store = self.store.as_ref().ok_or(ErrorKind::NotFound)?;
-        store.append(&Event {
-            schema: SCHEMA,
-            id: store::new_id(),
-            device: store.device()?,
-            device_label: store::device_label(),
-            at: now,
-            host: bottle.host.clone(),
-            session: bottle.session.clone(),
-            project: bottle.project.clone(),
-            kind: Kind::Opened {
-                bottle: bottle.id.clone(),
-            },
-        })
     }
 }
 

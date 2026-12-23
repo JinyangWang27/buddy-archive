@@ -13,7 +13,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use uuid::Uuid;
+
+use crate::store::is_id;
 
 /// How long the terminal's commands may take together before they are given up.
 const PATIENCE: Duration = Duration::from_secs(5);
@@ -78,8 +79,16 @@ impl Pane {
         }
     }
 
-    /// Runs the terminal's own commands. A failure leaves everything as it is.
-    fn focus(&self, cancelled: &AtomicBool) -> Option<()> {
+    pub fn terminal(&self) -> &'static str {
+        match self {
+            Self::Rex { .. } => "rex",
+            Self::Tmux { .. } => "tmux",
+        }
+    }
+
+    /// Runs the terminal's own commands for a few seconds at most. `None` means that one of them failed
+    /// and the pane may not be in front.
+    pub fn focus(&self, cancelled: &AtomicBool) -> Option<()> {
         let deadline = Instant::now() + PATIENCE;
         match self {
             Self::Rex { block, server } => {
@@ -114,8 +123,7 @@ impl Pane {
 }
 
 fn has_id(text: &str, prefix: &str) -> bool {
-    text.strip_prefix(prefix)
-        .is_some_and(|id| id.len() == 36 && Uuid::parse_str(id).is_ok())
+    text.strip_prefix(prefix).is_some_and(is_id)
 }
 
 /// Returns what a successful command printed. Nothing it prints reaches this terminal.

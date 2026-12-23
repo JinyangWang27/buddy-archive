@@ -10,7 +10,7 @@ Draw it with a Claude Code mod in `claude-mod/`, fed by a stream from the binary
 
 - **One renderer.** `buddy watch` and the mod show the same Buddy from the same function of time, look and scene. A copy of the art in TypeScript would drift.
 - **Any terminal.** Claude Code draws the cells itself, so this works wherever Claude Code runs, without Rex, tmux or an image protocol.
-- **No tokens.** The mod only draws and registers two commands. It adds nothing to the conversation, and the model never sees the pet.
+- **Hardly any tokens.** The mod draws and registers a few commands. The model never sees the pet or a bottle, only that a command was run.
 
 ## Wire format
 
@@ -27,7 +27,7 @@ A pet of the user's own adds messages to this format, see [decision 006](006-you
 
 [AGENTS.md](../../AGENTS.md) asks to keep machine output free of animation and diagnostics. That rule protects output that scripts and agents read. `buddy frames` is a rendering surface, like the screen of `buddy watch`, and animation is its content. The rule still holds in three ways:
 
-- No other command changes. `buddy hook` stays silent on stdout, and `buddy watch` in a pipe prints plain lines.
+- No other command is animated. `buddy open` answers with one JSON object. `buddy hook` stays silent on stdout, and `buddy watch` in a pipe prints plain lines.
 - State and frames are separate messages, so a reader of the state can skip every frame by its type.
 - Diagnostics never enter the stream. Errors go to stderr.
 

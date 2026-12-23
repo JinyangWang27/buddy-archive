@@ -1,10 +1,11 @@
 import type { On, ProcessSpawnResult } from 'claude-code'
-import type { FoundElement } from 'claude-code/testing'
+import type { Engine, FoundElement } from 'claude-code/testing'
 import { describe, expect, mock, test } from 'claude-code/testing'
 
 import { bandSizes, cells, fit, paneSize } from '../hooks/cells'
+import { parse } from '../hooks/open'
 import { Lines, type Picture } from '../hooks/stream'
-import { CALM, NO_PET, OWN_PET, WAITING } from './recorded'
+import { ANSWERS, CALM, NO_ANSWER, NO_PET, ODD_ANSWER, OWN_PET, WAITING } from './recorded'
 
 const START = { cwd: '/', surface: 'terminal', isInteractive: true } as const
 const SCROLL = { offset: 0, bodyRows: 30 }
@@ -258,9 +259,10 @@ describe('the band', () => {
     latest().write(stateLine({ waiting: 9, working: 0, bottles }))
     await clock.settle()
     const all = await textsOf(ui)
-    expect(all).toHaveLength(8)
+    // The button takes the last of the eight rows.
+    expect(all).toHaveLength(7)
     expect(all[0]?.text).toBe('long line of bottle 0')
-    expect(all.at(-1)).toMatchObject({ text: '+4 more', props: { bold: true } })
+    expect(all.at(-1)).toMatchObject({ text: '+5 more', props: { bold: true } })
 
     // The bottles were opened, but a session still waits.
     latest().write(stateLine({ waiting: 1, working: 0, bottles: [] }))
@@ -383,6 +385,156 @@ describe('the pane', () => {
   })
 })
 
+describe('opening', () => {
+  const SESSION = '00000000-0000-4000-8000-0000000000aa'
+  const [OPENED = '', AGAIN = ''] = ANSWERS
+  const EVENT = JSON.parse(OPENED).id
+  const TOLD = 'claude · buddy · laptop — waiting for you · 2m ago.'
+  type Answer = { exitCode: number; stdout: string } | Error
+  const says = (stdout: string, exitCode = 0) => ({ exitCode, stdout })
+
+  /** A live pet, and a `buddy open` that gives these answers. */
+  async function desk($: Engine, on: On, answers: Answer[], lines = WAITING, session = SESSION) {
+    const world = engine(on)
+    const runs: { argv: readonly string[]; timeoutMs?: number }[] = []
+    const toasts: (string | undefined)[] = []
+    const gate = { wait: Promise.resolve() }
+    on('session.id', () => ({ value: session }))
+    on('process.run', async (_, e) => {
+      runs.push({ argv: e.argv, timeoutMs: e.init?.timeoutMs })
+      await gate.wait
+      const answer = answers.shift() ?? new Error('no answer left')
+      if (answer instanceof Error) throw answer
+      return { value: { ...answer, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }
+    })
+    on('ui.toast', (_, e) => {
+      toasts.push(e.text)
+      return { value: undefined }
+    })
+    await $.session.start(START)
+    world.latest().write(...lines)
+    await world.clock.settle()
+    const open = () =>
+      $.command.run({
+        command: 'pet-open',
+        args: '',
+        origin: { kind: 'composer' },
+        presentation: { isFullscreen: true, columns: 100 },
+      })
+    return { ...world, runs, toasts, gate, open }
+  }
+
+  test('with /pet-open runs the program of the stream and says what happened', SLOW, async ($, on) => {
+    const { runs, open } = await desk($, on, [says(OPENED)])
+    const { text, isTextDisplayOnly } = await open()
+    expect(text).toBe(`Opened: ${TOLD} It runs on another device.`)
+    // Names from another device are no business of the model.
+    expect(isTextDisplayOnly).toBe(true)
+    expect(runs).toEqual([{ argv: ['buddy', 'open', `--from=${SESSION}`], timeoutMs: 10_000 }])
+  })
+
+  test('with the button of the band and the pane does the same on every surface', SLOW, async ($, on) => {
+    const surfaces = ['terminal', 'desktop', 'vscode', 'mobile'] as const
+    const { runs, toasts } = await desk($, on, surfaces.flatMap(() => [says(OPENED), says(OPENED)]))
+    for (const surface of surfaces) {
+      for (const site of [BAND, PANE]) {
+        const ui = await $.ui.mount({ ...site, surface })
+        await ui.press({ key: 'open' })
+        await ui.unmount()
+      }
+    }
+    expect(runs).toHaveLength(8)
+    expect(toasts).toEqual(runs.map(() => `Opened: ${TOLD} It runs on another device.`))
+  })
+
+  test('has a button only while there is something to open', SLOW, async ($, on) => {
+    const { clock, latest } = await desk($, on, [], CALM)
+    const buttons = async (site: typeof BAND | typeof PANE) => {
+      const ui = await $.ui.mount(site)
+      const found = await ui.findAll({ type: 'Button' })
+      await ui.unmount()
+      return found.length
+    }
+    expect([await buttons(BAND), await buttons(PANE)]).toEqual([0, 0])
+    // Every bottle was opened, but a session still waits.
+    latest().write(stateLine({ waiting: 1, working: 0, bottles: [] }))
+    await clock.settle()
+    expect([await buttons(BAND), await buttons(PANE)]).toEqual([1, 1])
+    // Without room for the pet it stands beside the line, and a collapsed band has none.
+    expect(await buttons({ ...BAND, props: { ...BAND.props, maxRows: 7 } } as never)).toBe(1)
+    expect(await buttons({ ...BAND, props: { ...BAND.props, isCollapsed: true } } as never)).toBe(0)
+  })
+
+  test('twice at once opens one bottle', SLOW, async ($, on) => {
+    const { runs, gate, open } = await desk($, on, [says(OPENED), says(AGAIN)])
+    let release = () => {}
+    gate.wait = new Promise(resolve => (release = resolve))
+    const both = [open(), open()]
+    await Promise.resolve()
+    release()
+    const [first, second] = await Promise.all(both)
+    expect(first?.text).toBe(second?.text)
+    expect(runs).toHaveLength(1)
+    expect((await open()).text).toBe(`Still waiting: ${TOLD} It runs on another device.`)
+    expect(runs).toHaveLength(2)
+  })
+
+  test('names the last event for a minute, and only one with an ID like Buddy\'s', SLOW, async ($, on) => {
+    const forged = JSON.stringify({ ...JSON.parse(OPENED), id: '--from=x' })
+    const { clock, runs, open } = await desk($, on, [
+      says(OPENED), says(AGAIN), says(forged), says(ODD_ANSWER[0] ?? ''), says(OPENED), says(OPENED),
+    ])
+    for (let i = 0; i < 5; i++) await open()
+    await clock.advance(60_000)
+    await open()
+    const after = `--after=${EVENT}`
+    expect(runs.map(({ argv }) => argv[3])).toEqual([undefined, after, after, undefined, undefined, undefined])
+  })
+
+  test('leaves out a session ID of another shape', SLOW, async ($, on) => {
+    const { runs, open } = await desk($, on, [says(OPENED)], WAITING, '--help')
+    await open()
+    expect(runs[0]?.argv).toEqual(['buddy', 'open'])
+  })
+
+  test('explains why nothing was opened', SLOW, async ($, on) => {
+    const answers: [Answer, string][] = [
+      [says(NO_ANSWER[0] ?? ''), 'Nothing waiting · 2 working'],
+      [says('', 1), 'The bottle could not be opened. Run `buddy open` in a terminal to see why.'],
+      // An older program does not know the command.
+      [says('', 2), '`buddy open` did not work (is buddy up to date?)'],
+      [says('{"v":2,"type":"opened"}'), '`buddy open` did not work (is buddy up to date?)'],
+      [new Error('timed out'), '`buddy open` did not answer.'],
+    ]
+    const { runs, open } = await desk($, on, answers.map(([answer]) => answer))
+    for (const [, told] of answers) expect((await open()).text).toBe(told)
+    // It never tries another program, which could open a second bottle.
+    expect(runs.map(({ argv }) => argv[0])).toEqual(answers.map(() => 'buddy'))
+  })
+  test('without a stream runs nothing', SLOW, async ($, on) => {
+    const { clock, latest, runs, open } = await desk($, on, [])
+    latest().exit(1)
+    await clock.settle()
+    expect((await open()).text).toMatch(/^Buddy: .*is buddy up to date/)
+    expect(runs).toEqual([])
+  })
+
+  test('says where it went, or why not', () => {
+    const where = (jump: string, terminal?: string) => {
+      const answer = parse(JSON.stringify({ ...JSON.parse(OPENED), jump, terminal }))
+      return 'where' in answer ? answer.where : ''
+    }
+    expect(where('done', 'rex')).toBe('Went to its pane.')
+    expect(where('failed', 'rex')).toMatch(/^Rex did not .* Remote Control/)
+    expect(where('failed', 'tmux')).toMatch(/^Its terminal did not/)
+    expect(where('here')).toBe('That is this session.')
+    expect(where('unknown')).toBe('Its pane is not known.')
+    for (const wrong of [{ lines: [] }, { lines: [1] }, { type: 'song' }, { type: 'nothing', working: '2' }]) {
+      expect(() => parse(JSON.stringify({ ...JSON.parse(OPENED), ...wrong }))).toThrow('unknown answer')
+    }
+  })
+})
+
 describe('a pet of the user\'s own', () => {
   const OPTIONS = { ...SLOW, options: { pet: ' block ' } }
   /** The pictures in recorded lines, in the order they are shown. */
@@ -494,7 +646,7 @@ describe('a pet of the user\'s own', () => {
     const bottles = Array.from({ length: 9 }, (_, n) => bottle(n, true))
     latest().write(stateLine({ waiting: 9, working: 0, bottles }))
     await clock.settle()
-    expect((await wordsOf(ui)).slice(-2)).toEqual(['+3 more', why])
+    expect((await wordsOf(ui)).slice(-2)).toEqual(['+4 more', why])
     await ui.unmount()
     // Without room for all of it, the reason is what matters.
     const narrow = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 20 + 2 + 30 } })
