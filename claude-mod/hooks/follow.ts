@@ -10,6 +10,9 @@ const LONGEST_PAUSE = 60_000
 /** A stream that lasted this long was fine, so the next pause is short again. */
 const STEADY = 10_000
 
+/** A child that has not sent a picture and the state by then is not a buddy that works. */
+const STARTUP = 10_000
+
 /** After this many refused repaints in a row, a drawing is probably off screen. */
 const PATIENCE = 8
 
@@ -73,10 +76,27 @@ async function listen($: EngineInterface, stage: Stage, binary: string): Promise
   let news: News | null = null
   let drawn = ''
   let isRunning = false
+  const output = $.process.spawn({ argv: [binary, 'frames', '--species', stage.species] })
+  const startup = new AbortController()
+  const late = $.clock.sleep(STARTUP, { signal: startup.signal }).then(
+    () => 'late' as const,
+    () => 'over' as const,
+  )
   try {
-    const argv = [binary, 'frames', '--species', stage.species]
-    for await (const { stream: pipe, text } of $.process.spawn({ argv })) {
+    for (;;) {
+      const pull = output.next()
+      // Only the start has a time limit. A healthy stream may then stay quiet for as long as it likes.
+      const step = drawn === '' ? await Promise.race([pull, late]) : await pull
+      if (step === 'late' || step === 'over') {
+        // It hangs, or writes something else than a stream. The pull ends when the child is killed below.
+        pull.catch(() => {})
+        isRunning = true
+        break
+      }
+      // It ran, even if it never wrote anything.
       isRunning = true
+      if (step.done) break
+      const { stream: pipe, text } = step.value
       if (pipe !== 'stdout') continue
       let frame: Picture | null = null
       for (const message of stream.push(text)) {
@@ -92,11 +112,12 @@ async function listen($: EngineInterface, stage: Stage, binary: string): Promise
       drawn = wanted
       if (frame !== null) paint($, stage, frame)
     }
-    // It ran, even if it never wrote anything.
-    isRunning = true
   } catch {
     // It could not start, or what it writes is not a stream this version can read.
   }
+  startup.abort()
+  // Kills the child if it still runs.
+  output.return(undefined as never).catch(() => {})
   stage.picture = null
   if (drawn !== '') return 'ended'
   return isRunning ? 'silent' : 'missing'

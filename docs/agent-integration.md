@@ -164,7 +164,7 @@ The mod reads the stream, its two options, its own stored choice about the band 
 
 - Each Claude Code session that has a surface to draw on runs one child. `claude -p` runs none.
 - Without the binary on the `PATH`, the mod tries `~/.cargo/bin/buddy`.
-- If the child ends, cannot start or does not send a stream of version 1, a line of text says so. The mod tries again after one second, then after twice as long each time, up to a minute.
+- If the child ends, cannot start, does not send a stream of version 1, or has not sent a picture and the state ten seconds after it started, a line of text says so. The mod tries again after one second, then after twice as long each time, up to a minute.
 - The child [ends with its session](architecture.md#the-stream), also when Claude Code is killed.
 - When repaints are refused because the drawing is off screen, the mod soon tries only one in eight.
 

@@ -43,11 +43,24 @@ function parse(line: string): Message | null {
   if (message.v !== VERSION) throw new Error(`unknown version ${message.v}`)
   if (message.type === 'state') {
     const { waiting, working, bottles } = message
+    if (!isCount(waiting) || !isCount(working) || !Array.isArray(bottles) || !bottles.every(isBottle)) {
+      throw new Error('state of the wrong shape')
+    }
     return { type: 'state', news: { waiting, working, bottles } }
   }
   if (message.type !== 'frame') return null
   const { width, height } = message
+  if (!isCount(width) || !isCount(height)) throw new Error('frame without a size')
   const pixels = Uint8Array.from(atob(message.pixels), byte => byte.charCodeAt(0))
   if (pixels.length !== width * height * 4) throw new Error('frame of the wrong size')
   return { type: 'frame', picture: { width, height, pixels } }
+}
+
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0
+
+function isBottle(value: unknown): value is Bottle {
+  if (typeof value !== 'object' || value === null) return false
+  const { urgent, at, lines } = value as Record<string, unknown>
+  const isText = Array.isArray(lines) && lines.every(line => typeof line === 'string')
+  return typeof urgent === 'boolean' && typeof at === 'number' && isText
 }

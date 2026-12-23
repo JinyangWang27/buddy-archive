@@ -48,7 +48,9 @@ class Child {
     this.wake()
   }
 
-  async *output() {
+  async *output(killed?: AbortSignal) {
+    // A real child is killed while it is silent too, which a generator alone would not notice.
+    killed?.addEventListener('abort', () => this.exit(-1))
     try {
       for (;;) {
         const piece = this.pieces.shift()
@@ -79,13 +81,13 @@ function engine(on: On, { installed = () => true, stored = {} }: World = {}) {
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.attach', (_, e) => ({ clientId: e.clientId }))
-  on('process.spawn', async function* (_, e) {
+  on('process.spawn', async function* (_, e, next) {
     const [binary = ''] = e.argv
     tried.push(binary)
     if (!installed(binary)) throw new Error('ENOENT')
     const child = new Child(e.argv)
     children.push(child)
-    return yield* child.output()
+    return yield* child.output(next.signal)
   })
   on('ui.blit', (_, e) => {
     if ('cells' in e) blits.push({ requestId: e.requestId, cells: e.cells })
@@ -411,6 +413,23 @@ describe('the stream', () => {
     expect(() => new Lines().push('x'.repeat(2_000_000))).toThrow('endless line')
   })
 
+  test('with a state or a bottle of the wrong shape is refused', () => {
+    const news = { waiting: 0, working: 0, bottles: [bottle(1, true)] }
+    expect(new Lines().push(stateLine(news))).toHaveLength(1)
+    for (const wrong of [
+      { waiting: undefined },
+      { working: '2' },
+      { waiting: -1 },
+      { bottles: undefined },
+      { bottles: [null] },
+      { bottles: [{ ...bottle(1, true), lines: undefined }] },
+      { bottles: [{ ...bottle(1, true), lines: [1] }] },
+      { bottles: [{ ...bottle(1, true), urgent: 'yes' }] },
+    ]) {
+      expect(() => new Lines().push(stateLine({ ...news, ...wrong }))).toThrow('wrong shape')
+    }
+  })
+
   test('has empty halves on the terminal background', () => {
     const red = [255, 0, 0, 255]
     const none = [0, 0, 0, 0]
@@ -498,6 +517,37 @@ describe('the program', () => {
     await clock.advance(1000)
     expect(children).toHaveLength(3)
     await ui.unmount()
+  })
+
+  test('is killed and tried again when it starts but sends no picture and state in time', SLOW, async ($, on) => {
+    const { clock, children } = engine(on)
+    await $.session.start(START)
+    // Only a state, as a program might that hangs before its first picture.
+    children[0]?.write(stateLine({ waiting: 0, working: 0, bottles: [] }))
+    await clock.advance(9_999)
+    expect(children[0]?.isKilled).toBe(false)
+    await clock.advance(1)
+    await clock.settle()
+    expect(children[0]?.isKilled).toBe(true)
+    // The one in ~/.cargo/bin gets the same time and says nothing at all.
+    expect(children).toHaveLength(2)
+    await clock.advance(10_000)
+    await clock.settle()
+    expect(children[1]?.isKilled).toBe(true)
+    const ui = await $.ui.mount(BAND)
+    expect((await ui.find({ type: 'Text' }))?.text).toMatch(/up to date/)
+    await ui.unmount()
+    await clock.advance(1000)
+    expect(children).toHaveLength(3)
+  })
+
+  test('may stay quiet for as long as it likes once it has started', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.advance(3_600_000)
+    expect(children).toHaveLength(1)
+    expect(latest().isKilled).toBe(false)
   })
 
   test('runs once per session', SLOW, async ($, on) => {
