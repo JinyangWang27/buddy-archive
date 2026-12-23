@@ -101,7 +101,7 @@ rex -S SERVER --autostart=false do session.select session_id=SESSION
 
 `rex focus` moves the focus within the session that holds the block. The other two bring that session to the front of the app. `SESSION` is the ID that the second command returns.
 
-The commands run in the background, their output is discarded and they are stopped after five seconds. If the program is missing or fails, only the text appears. A new jump replaces one that is still running.
+The commands run in the background, their output is discarded and they are stopped after five seconds. If the program is missing or fails, only the text appears. Pressing Enter for another session, or with nothing waiting, stops a jump that is still running, and so does leaving the view. If the bottle cannot be opened, the error appears and no jump follows.
 
 The commands follow the help text of Rex 1.0.1 and the tmux manual. Tests run them against stubs. Neither has been tried with a real terminal yet.
 

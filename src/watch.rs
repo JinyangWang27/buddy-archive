@@ -161,8 +161,9 @@ impl Watch {
         let now = store::now();
         let bottle = self.state.bottles(now).first().copied();
         let news = bottle.or_else(|| self.still_waiting(reading, now)).cloned();
+        let opened = bottle.map_or(Ok(()), |bottle| self.open(bottle, now));
         let lines = match &news {
-            Some(event) => match bottle.map_or(Ok(()), |bottle| self.open(bottle, now)) {
+            Some(event) => match &opened {
                 Ok(()) => event.lines(now),
                 Err(e) => vec![format!("could not open the bottle: {e}")],
             },
@@ -175,7 +176,11 @@ impl Watch {
                 }
             }
         };
-        if let Some(event) = &news {
+        // An earlier jump must not pull the user away from this text, wherever it leads.
+        self.jumper.cancel();
+        if let Some(event) = &news
+            && opened.is_ok()
+        {
             self.jump(event);
         }
         self.shown = news.map(|event| event.id);

@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tempfile::{TempDir, tempdir};
@@ -455,4 +455,82 @@ fn enter_moves_on_to_the_next_session_that_still_waits() {
         .collect();
     assert_eq!(panes, ["%12", "%13", "%12", "%13"]);
     assert_eq!(desk.opened(), 2);
+}
+
+#[test]
+fn a_bottle_that_cannot_be_opened_does_not_move_the_focus() {
+    let desk = Desk::new(OWN, &tmux_pane("%12"));
+    desk.stub("tmux", NOISE);
+    // The session is known from another file, and a directory blocks the log to write to.
+    let log = desk.path(&format!("home/events/{OWN}.jsonl"));
+    fs::rename(&log, desk.path("home/events/older.jsonl")).unwrap();
+    fs::create_dir(&log).unwrap();
+    let mut view = desk.watch();
+    view.press(b"\r");
+    assert!(view.shows("could not open the bottle"));
+    // Time enough for a jump that should not happen.
+    thread::sleep(Duration::from_millis(300));
+    view.quit();
+    assert!(desk.calls().is_empty());
+}
+
+#[test]
+fn a_new_selection_without_a_pane_stops_the_jump_before_it() {
+    for next in ["web — waiting for you · 1m ago", "nothing waiting"] {
+        let desk = Desk::new(OWN, &rex_pane(BLOCK));
+        if next == "nothing waiting" {
+            let log = desk.path(&format!("home/events/{OWN}.jsonl"));
+            let finished = fs::read_to_string(&log).unwrap();
+            fs::write(&log, finished.replace("needs_you", "finished")).unwrap();
+        } else {
+            desk.ask("00000000-0000-4000-8000-00000000000b", "s2", "web", 65);
+        }
+        // The first command only ends once the test allows it.
+        let gate = desk.path("bin/gate");
+        let hold = format!(
+            "while [ ! -e '{}' ]; do /bin/sleep 0.02; done",
+            gate.display()
+        );
+        desk.stub("rex", &format!("{hold}\n{}", answer()));
+        let mut view = desk.watch();
+        view.press(b"\r");
+        assert_eq!(desk.wait_for_calls(1).len(), 1, "{next}");
+        // Any other key puts the text away.
+        view.press(b"x\r");
+        assert!(view.shows(next), "{next}");
+        fs::write(gate, "").unwrap();
+        // Time enough for the commands that should not follow.
+        thread::sleep(Duration::from_millis(300));
+        view.quit();
+        assert_eq!(desk.calls().len(), 1, "{next}");
+    }
+}
+
+#[test]
+fn leaving_the_view_stops_a_command_that_hangs() {
+    for signal in [None, Some(Signal::TERM), Some(Signal::HUP)] {
+        let desk = Desk::new(OWN, &tmux_pane("%12"));
+        let pid = desk.path("pid");
+        // The number only counts once it is complete, so the file appears with it.
+        let note = format!("echo $$ >'{0}.new'; /bin/mv '{0}.new' '{0}'", pid.display());
+        desk.stub("tmux", &format!("{note}; exec /bin/sleep 10"));
+        let mut view = desk.watch();
+        view.press(b"\r");
+        let deadline = Instant::now() + LIMIT;
+        while !pid.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let command: i32 = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+        let left = Instant::now();
+        match signal {
+            None => view.press(b"q"),
+            Some(signal) => kill_process(Pid::from_child(&view.child), signal).unwrap(),
+        }
+        let status = wait(&mut view.child);
+        assert!(status.success(), "{signal:?}: {status}");
+        assert!(left.elapsed() < Duration::from_secs(3), "{signal:?}");
+        // The view has waited for the command, so nothing is left of it, not even a zombie.
+        let gone = test_kill_process(Pid::from_raw(command).unwrap()).is_err();
+        assert!(gone, "{signal:?}: still running");
+    }
 }

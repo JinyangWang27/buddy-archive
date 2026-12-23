@@ -8,7 +8,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -138,9 +138,10 @@ fn run(mut command: Command, deadline: Instant, cancelled: &AtomicBool) -> Optio
     });
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return reader.join().ok()?,
-            Ok(Some(_)) => return None,
-            Ok(None) if Instant::now() < deadline && !cancelled.load(Ordering::Relaxed) => {
+            Ok(Some(status)) if !status.success() => return None,
+            // Something the command started may still hold the pipe, so do not wait for its end.
+            Ok(Some(_)) if reader.is_finished() => return reader.join().ok()?,
+            Ok(_) if Instant::now() < deadline && !cancelled.load(Ordering::Relaxed) => {
                 thread::sleep(Duration::from_millis(10));
             }
             _ => {
@@ -153,17 +154,38 @@ fn run(mut command: Command, deadline: Instant, cancelled: &AtomicBool) -> Optio
 }
 
 /// Focuses panes in the background, so the view never waits. The latest jump replaces earlier ones.
+/// Dropping it stops the command that still runs.
 #[derive(Default)]
 pub struct Jumper {
     cancelled: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
 }
 
 impl Jumper {
     pub fn jump(&mut self, pane: Pane) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        self.cancel();
         self.cancelled = Arc::default();
         let cancelled = Arc::clone(&self.cancelled);
-        let _ = thread::Builder::new().spawn(move || pane.focus(&cancelled));
+        let earlier = self.worker.take();
+        let worker = thread::Builder::new().spawn(move || {
+            // Its command is gone before the next one starts, and joining the last covers all.
+            let _ = earlier.map(JoinHandle::join);
+            pane.focus(&cancelled);
+        });
+        self.worker = worker.ok();
+    }
+
+    /// Gives up the jump that still runs, if any.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Jumper {
+    fn drop(&mut self) {
+        self.cancel();
+        // The command is killed within moments, but only if this process waits for it.
+        let _ = self.worker.take().map(JoinHandle::join);
     }
 }
 
@@ -211,6 +233,17 @@ mod tests {
         let deadline = start + Duration::from_millis(50);
         let mut command = Command::new("/bin/sleep");
         command.arg("10");
+        assert_eq!(run(command, deadline, &AtomicBool::new(false)), None);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_leaves_its_output_open_is_given_up() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(50);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "/bin/sleep 10 &"]);
         assert_eq!(run(command, deadline, &AtomicBool::new(false)), None);
         assert!(start.elapsed() < Duration::from_secs(5));
     }
