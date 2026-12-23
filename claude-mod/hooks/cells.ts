@@ -1,21 +1,73 @@
+// Turns pictures into the cells of a `Raster` and decides how large they appear.
+
+import { DEFAULT, SPACE, type Size, mosaic } from './mosaic'
 import type { Picture } from './stream'
 
-export type Scale = 1 | 2
+const [UPPER_HALF, LOWER_HALF] = [0x2580, 0x2584]
 
-/** The terminal's own color, see `RasterProps`. */
-const DEFAULT = 0x01000000
-const [SPACE, UPPER_HALF, LOWER_HALF] = [0x20, 0x2580, 0x2584]
+/** Boxes for a painted pet above the prompt, the first that has room. */
+const BAND: Size[] = [{ columns: 20, rows: 10 }, { columns: 16, rows: 8 }]
+/**
+ * The largest box in the pane. Together with the band it stays below 1,024 cells, so there are never more
+ * pairs of colors than a terminal gets at once.
+ */
+const PANE: Size = { columns: 40, rows: 20 }
+/** In a smaller box, a painted pet cannot be recognized. */
+const LEAST: Size = { columns: 16, rows: 8 }
 
-/** Columns and rows a picture takes. A cell holds two pixels, one above the other. */
-export const sizeOf = ({ width, height }: { width: number; height: number }, scale: Scale) => ({
+/** The size of a species at a scale. A cell holds two of its pixels, one above the other. */
+const scaled = ({ width, height }: Picture, scale: number): Size => ({
   columns: width * scale,
   rows: Math.ceil((height * scale) / 2),
 })
 
+/** The largest size in a box that keeps the shape of a picture. A cell is twice as tall as wide. */
+export function fit({ width, height }: { width: number; height: number }, box: Size): Size {
+  const scale = Math.min(box.columns / width, (box.rows * 2) / height)
+  const count = (length: number) => Math.max(1, Math.round(length * scale))
+  return { columns: count(width), rows: count(height / 2) }
+}
+
+/** Sizes for the band, the best one first. */
+export const bandSizes = (picture: Picture): Size[] =>
+  picture.isPainted ? BAND.map(box => fit(picture, box)) : [scaled(picture, 1)]
+
+/** The size in a pane with this much room, or `undefined` if there is too little. */
+export function paneSize(picture: Picture, room: Size): Size | undefined {
+  if (!picture.isPainted) {
+    const sizes = [scaled(picture, 2), scaled(picture, 1)]
+    return sizes.find(({ columns, rows }) => columns <= room.columns && rows <= room.rows)
+  }
+  if (room.columns < LEAST.columns || room.rows < LEAST.rows) return undefined
+  const [columns, rows] = [Math.min(room.columns, PANE.columns), Math.min(room.rows, PANE.rows)]
+  return fit(picture, { columns, rows })
+}
+
+/** The mosaics of pictures that are still in use. Each takes some work and is shown again and again. */
+const known = new WeakMap<Picture, Map<string, string>>()
+
 /** Packs a picture into the cells of a `Raster`. */
-export function cells(picture: Picture, scale: Scale): string {
-  const { width, pixels } = picture
-  const { columns, rows } = sizeOf(picture, scale)
+export function cells(picture: Picture, size: Size): string {
+  if (!picture.isPainted) return pack(blocks(picture, size))
+  const sizes = known.get(picture) ?? new Map<string, string>()
+  known.set(picture, sizes)
+  const key = `${size.columns}x${size.rows}`
+  const packed = sizes.get(key) ?? pack(mosaic(picture, size))
+  sizes.set(key, packed)
+  return packed
+}
+
+function pack(words: Uint32Array): string {
+  const bytes = new Uint8Array(words.buffer)
+  let text = ''
+  // A call takes only so many arguments.
+  for (let i = 0; i < bytes.length; i += 4096) text += String.fromCharCode(...bytes.subarray(i, i + 4096))
+  return btoa(text)
+}
+
+/** Draws every pixel as a square, or as several at a larger size. */
+function blocks({ width, pixels }: Picture, { columns, rows }: Size): Uint32Array {
+  const scale = columns / width
   /** The color of a pixel, or `null` where the terminal shows through. */
   const colorAt = (x: number, y: number): number | null => {
     const i = (Math.floor(y / scale) * width + Math.floor(x / scale)) * 4
@@ -34,5 +86,5 @@ export function cells(picture: Picture, scale: Scale): string {
       words.set(cell, (row * columns + x) * 3)
     }
   }
-  return btoa(String.fromCharCode(...new Uint8Array(words.buffer)))
+  return words
 }

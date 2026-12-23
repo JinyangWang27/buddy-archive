@@ -1,6 +1,7 @@
 //! The Buddy alone and the state of the sessions as a stream, for a program that draws them itself.
 //!
-//! One JSON object per line, sent only when it differs from the last one of its type.
+//! One JSON object per line. Frames and states are sent only when they differ from the last one, and each
+//! picture of a pet of the user's own is sent once.
 
 use std::io::{self, ErrorKind, Write};
 use std::sync::Arc;
@@ -15,7 +16,8 @@ use signal_hook::flag;
 
 use crate::beach;
 use crate::events::State;
-use crate::species::Species;
+use crate::pet::{self, Mood, Pet};
+use crate::species::{Look, Species};
 use crate::store::{self, Store};
 use crate::watch::hung_up;
 
@@ -47,6 +49,18 @@ enum Message {
         /// Alpha is 255, or 0 where nothing is drawn.
         pixels: String,
     },
+    /// A picture to keep. It is shown when a `Show` names it.
+    Picture {
+        id: usize,
+        width: usize,
+        height: usize,
+        /// Like those of a frame, with any alpha.
+        pixels: String,
+    },
+    /// Stands for a frame with the pixels of a picture that was sent before.
+    Show { picture: usize },
+    /// Something the user should know, in one line.
+    Notice { text: String },
     State {
         /// Sessions that wait for the user, also after their bottles were opened.
         waiting: usize,
@@ -66,7 +80,64 @@ struct Bottle {
     lines: Vec<String>,
 }
 
-pub fn run(species: Species) -> io::Result<()> {
+/// What moves.
+enum Figure {
+    Species {
+        look: &'static Look,
+        last: Option<Vec<Option<[u8; 3]>>>,
+    },
+    Pet(Player),
+}
+
+/// Plays the pictures of a pet and remembers what the reader has.
+struct Player {
+    pet: Pet,
+    mood: Mood,
+    /// When the mood began.
+    since: Duration,
+    shown: Option<usize>,
+    sent: Vec<bool>,
+}
+
+impl Player {
+    fn new(pet: Pet) -> Self {
+        Self {
+            mood: Mood::Idle,
+            since: Duration::ZERO,
+            shown: None,
+            sent: vec![false; pet.pictures.len()],
+            pet,
+        }
+    }
+
+    /// What to send now. Every mood starts with its first picture.
+    fn messages(&mut self, mood: Mood, now: Duration) -> Vec<Message> {
+        if mood != self.mood {
+            (self.mood, self.since) = (mood, now);
+        }
+        let picture = self.pet.picture(mood, now - self.since);
+        if self.shown == Some(picture) {
+            return Vec::new();
+        }
+        self.shown = Some(picture);
+        let mut messages = Vec::new();
+        if !self.sent[picture] {
+            self.sent[picture] = true;
+            // The reader keeps it from now on.
+            let pixels = std::mem::take(&mut self.pet.pictures[picture]);
+            messages.push(Message::Picture {
+                id: picture,
+                width: self.pet.width,
+                height: self.pet.height,
+                pixels: STANDARD.encode(pixels),
+            });
+        }
+        messages.push(Message::Show { picture });
+        messages
+    }
+}
+
+pub fn run(species: Species, pet: Option<&str>) -> io::Result<()> {
     // Nothing needs cleaning up, so end right in the handler. That also works while a write
     // blocks because the reader has stopped reading.
     let always = Arc::new(AtomicBool::new(true));
@@ -78,19 +149,29 @@ pub fn run(species: Species) -> io::Result<()> {
     ] {
         flag::register_conditional_shutdown(signal, 0, Arc::clone(&always))?;
     }
-    match stream(species) {
+    match stream(species, pet) {
         // The reader is gone, which is how a stream ends.
         Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => Ok(()),
         result => result,
     }
 }
 
-fn stream(species: Species) -> io::Result<()> {
-    let start = Instant::now();
+fn stream(species: Species, pet: Option<&str>) -> io::Result<()> {
     let parent = parent();
-    let mut reader = Store::from_env().map(|store| store.reader());
+    let store = Store::from_env();
+    let mut figure = Figure::Species {
+        look: species.look(),
+        last: None,
+    };
+    match pet.map(|id| load(store.as_ref(), id)) {
+        Some(Ok(pet)) => figure = Figure::Pet(Player::new(pet)),
+        Some(Err(text)) => send(&Message::Notice { text })?,
+        None => {}
+    }
+    let start = Instant::now();
+    let mut reader = store.map(|store| store.reader());
     let mut state = State::default();
-    let (mut last_frame, mut last_news) = (None, None);
+    let (mut mood, mut last_news) = (Mood::Idle, None);
     for tick in 0_u32.. {
         let now = store::now();
         if tick % POLL == 0
@@ -99,11 +180,22 @@ fn stream(species: Species) -> io::Result<()> {
         {
             state = State::fold(reader.logs());
         }
-        let t = (start.elapsed().as_secs_f64() % LOOP) as f32;
-        let pixels = beach::portrait(t, species.look(), state.needs_you(now));
-        if last_frame.as_ref() != Some(&pixels) {
-            send(&frame(&pixels))?;
-            last_frame = Some(pixels);
+        let elapsed = start.elapsed();
+        match &mut figure {
+            Figure::Species { look, last } => {
+                let t = (elapsed.as_secs_f64() % LOOP) as f32;
+                let pixels = beach::portrait(t, look, state.needs_you(now));
+                if last.as_ref() != Some(&pixels) {
+                    send(&frame(&pixels))?;
+                    *last = Some(pixels);
+                }
+            }
+            Figure::Pet(player) => {
+                if tick % POLL == 0 {
+                    mood = self::mood(&state, now);
+                }
+                player.messages(mood, elapsed).iter().try_for_each(send)?;
+            }
         }
         if tick % POLL == 0 {
             let news = Some(news(&state, now));
@@ -119,6 +211,23 @@ fn stream(species: Species) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// A pet from the data directory, or one line that says why the species appears instead.
+fn load(store: Option<&Store>, id: &str) -> Result<Pet, String> {
+    if !pet::is_id(id) {
+        return Err("pet not shown: an ID has only letters, digits, - and _, at most 64".into());
+    }
+    let read = |name: &str, longest| match store {
+        Some(store) => store.pet_file(id, name, longest),
+        None => Err("is missing".into()),
+    };
+    pet::load(read).map_err(|why| format!("pet {id} not shown: {why}"))
+}
+
+fn mood(state: &State, now: u64) -> Mood {
+    let has_finished = state.bottles(now).iter().any(|bottle| !bottle.needs_you());
+    Mood::new(state.needs_you(now), has_finished, state.working(now) > 0)
 }
 
 fn send(message: &Message) -> io::Result<()> {

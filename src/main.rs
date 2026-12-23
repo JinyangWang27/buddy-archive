@@ -3,6 +3,7 @@ mod events;
 mod frames;
 mod hook;
 mod pane;
+mod pet;
 mod species;
 mod store;
 mod watch;
@@ -32,6 +33,9 @@ enum Command {
     Frames {
         #[arg(long, value_enum, default_value_t = Species::Sprout)]
         species: Species,
+        /// Show the pet in this folder of `pets/` in the data directory instead of the species.
+        #[arg(long, value_name = "ID")]
+        pet: Option<String>,
     },
     /// Record one agent hook payload from stdin. The host is `claude`.
     Hook {
@@ -48,7 +52,7 @@ enum Command {
 fn main() -> io::Result<()> {
     match Cli::parse().command {
         Command::Watch { species } => watch::run(species),
-        Command::Frames { species } => frames::run(species),
+        Command::Frames { species, pet } => frames::run(species, pet.as_deref()),
         Command::Hook { args } => {
             hook::run(args.first().map(String::as_str));
             Ok(())

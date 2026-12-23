@@ -4,14 +4,14 @@ Someone running several coding agents cannot see which one is waiting for them. 
 
 ## v0.1
 
-Steps 1 to 3 are implemented. Everything after them is planned.
+Steps 1 to 4 are implemented. Everything after them is planned.
 
 | Step | Deliverable | Acceptance criteria |
 | --- | --- | --- |
 | 1 | Event log, Claude Code hook and bottles (implemented) | `buddy hook claude` appends at most one event per payload, writes nothing to stdout and always exits 0. A second device's log in the directory gives the same state in either read order. `buddy watch` waves within about half a second of a needs-you event. Bottles arrive with the water, and opening one clears it for every reader of the logs. |
 | 2 | Jump to the session (implemented) | The hook records the terminal pane ID from its environment, `REX_BLOCK` in Rex and `TMUX_PANE` in tmux. Elsewhere it stays empty. Opening a bottle on the device that owns the session focuses that pane. On any other device, or without a pane ID, it shows the text line as in step 1. The pane ID stays in a device-local file outside `events/` and never enters the synced log. On the device that owns them, the jump tells two sessions in the same repository apart. On other devices, and without a pane ID, their text is still identical. With every bottle opened, Enter returns to a session that still waits and records nothing. |
 | 3 | The pet inside Claude Code (implemented) | A [mod](agent-integration.md#inside-claude-code) draws the pet above the prompt and, with `/pet`, in a side pane. It is the same pet as in `buddy watch` and waves within about half a second of a needs-you event. Unopened bottles are listed beside it, waiting ones first. `/pet-band` hides the band, also in later sessions. A missing or stopped binary leaves a line of text and is tried again. The process ends with its session. |
-| 4 | Your own pet, shown as an image | Where the terminal can show images, the mod draws the pet as a picture in the same space, and falls back to the block pet elsewhere. Buddy reads a pet in the sprite sheet layout that Codex and ChatGPT pets use (192×208 frames in 8 columns, one row per action) from its own data directory, detects the filled frames of each row, and maps the idle, waiting, working, review and failed rows to session states. The pet's files stay on the device. Buddy ships no artwork it does not own. Verify in Rex and cmux which of them show images. |
+| 4 | Your own pet, shown as an image (implemented) | Buddy reads a pet in the [sprite sheet layout](agent-integration.md#your-own-pet) that Codex and ChatGPT pets use from its own data directory, detects the filled frames of each row, and maps the idle, waiting, working and review rows to session states. Where Claude Code can draw images, the mod shows it as a picture, elsewhere as a mosaic of the same size. A pet that cannot be read leaves the species and a line that says why. The pet's files stay on the device. Buddy ships no artwork it does not own. Rex shows no images, cmux still has to be tried. |
 | 5 | Open and jump from inside Claude Code | Buttons in the band and the pane open a bottle and go to its session, with the same result as Enter in `buddy watch`. A bottle opened there disappears everywhere. Without a known pane, only the text appears. |
 | 6 | Sync transport | Two devices share `events/` through a [user-chosen synced folder](sync.md#planned-transports). A bottle opened on one disappears on the other. Measure how long "needs you" takes to arrive. Verify that nothing outside `events/` leaves the device. |
 | 7 | Codex events | `buddy hook codex` records when a Codex session works, needs the user, finishes or ends, under the same rules as the Claude Code hook. Codex documents no way to draw in its interface, so its sessions show up in the pet elsewhere. |
@@ -38,4 +38,4 @@ Later still, each after its own design review:
 
 ## Decisions still open
 
-Playtest species artwork, the wave and the XP curve. Define supported OS and host versions from integration tests. Settle the [open questions about sync](sync.md#open-questions) before step 6.
+Playtest species artwork, the wave and the XP curve. Decide whether `buddy watch` should show a pet of your own too. Define supported OS and host versions from integration tests. Settle the [open questions about sync](sync.md#open-questions) before step 6.

@@ -190,6 +190,33 @@ impl Store {
         Err(io::Error::new(ErrorKind::TimedOut, "panes.lock is busy"))
     }
 
+    /// A file from the folder of a pet, or why there is none. The ID is checked by the caller. The name
+    /// may come from the pet itself, so wherever it leads must be inside that folder.
+    pub fn pet_file(&self, id: &str, name: &str, longest: u64) -> Result<Vec<u8>, String> {
+        let explain = |e: io::Error| match e.kind() {
+            ErrorKind::NotFound => "is missing",
+            _ => "cannot be read",
+        };
+        let folder = fs::canonicalize(self.home.join("pets").join(id)).map_err(explain)?;
+        let path = fs::canonicalize(folder.join(name)).map_err(explain)?;
+        if !path.starts_with(&folder) {
+            return Err("is outside its folder".into());
+        }
+        // Opening anything else than a file could block.
+        if !path.is_file() {
+            return Err("is not a file".into());
+        }
+        let mut content = Vec::new();
+        let file = File::open(path).map_err(explain)?;
+        file.take(longest + 1)
+            .read_to_end(&mut content)
+            .map_err(explain)?;
+        if content.len() as u64 > longest {
+            return Err("is too large".into());
+        }
+        Ok(content)
+    }
+
     pub fn reader(&self) -> Reader {
         Reader {
             dir: self.events(),

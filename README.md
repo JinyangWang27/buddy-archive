@@ -44,6 +44,15 @@ The pet appears above the prompt. `/pet` opens it in a side pane, and `/pet-band
 
 There are five species: `glint` (metal), `sprout` (wood), `ripple` (water), `ember` (fire) and `pebble` (earth). Preview one with `buddy watch --species ember`, or choose one for Claude Code in `/config`. Small panes show a quiet strip. Panes of at least 80×24 show the full beach. In a pipe, `buddy watch` prints one line per unopened bottle.
 
+### Your own pet
+
+The mod can show a pet you already have, such as one made in ChatGPT or Codex. Put it into a folder of its own in Buddy's data directory, on macOS `~/Library/Application Support/buddy/pets/my-pet/`, with two files:
+
+- The sprite sheet, for example `spritesheet.png`. For a ChatGPT pet, download it from the Pets screen in ChatGPT.
+- `pet.json`, which names the sheet: `{ "spritesheetPath": "spritesheet.png" }`. One that came with the pet works as it is.
+
+Then set "Your own pet" to `my-pet` in `/config`. Read more about [the layout and what each state shows](docs/agent-integration.md#your-own-pet). `buddy watch` keeps showing the species.
+
 ## What comes next
 
 Next come buttons to open a bottle and jump to its session from inside Claude Code, sync between your devices, Codex sessions, a strip that opens beside sessions in Rex and cmux, and `buddy connect` to install the hooks. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).

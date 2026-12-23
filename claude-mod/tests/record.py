@@ -5,13 +5,16 @@ python3 claude-mod/tests/record.py > claude-mod/tests/recorded.ts
 
 import json
 import os
+import struct
 import subprocess
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 BINARY = Path(__file__).parents[2] / "target/debug/buddy"
 LINES = 4
+WIDTH, HEIGHT, ROWS = 8 * 192, 9 * 208, 9
 
 
 def event(session: str, project: str, kind: str, minutes: int) -> str:
@@ -23,29 +26,60 @@ def event(session: str, project: str, kind: str, minutes: int) -> str:
     })  # fmt: skip
 
 
-def record(events: list[str]) -> list[str]:
+def sheet() -> bytes:
+    """A made-up pet as a PNG: two frames in every row, each a block of 32 by 40 pixels with a gradient."""
+
+    def pixel(x: int, y: int) -> bytes:
+        column, row = x // 192, y // 208
+        x, y = x % 192 - 80, y % 208 - 90
+        if column > 1 or not (0 <= x < 32 and 0 <= y < 40):
+            return bytes(4)
+        return bytes([x * 8, y * 6, row * 20 + column * 90, 255])
+
+    def chunk(name: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    header = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 6, 0, 0, 0)
+    lines = b"".join(b"\0" + b"".join(pixel(x, y) for x in range(WIDTH)) for y in range(HEIGHT))
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(lines)) + chunk(b"IEND", b"")
+
+
+def record(events: list[str], pet: str = "", count: int = LINES) -> list[str]:
     """The first lines of the stream for a log with these events."""
     with tempfile.TemporaryDirectory() as home:
         os.mkdir(f"{home}/events")
         Path(home, "events/other.jsonl").write_text("".join(line + "\n" for line in events))
+        if pet == "block":
+            folder = Path(home, "pets", pet)
+            folder.mkdir(parents=True)
+            folder.joinpath("pet.json").write_text(json.dumps({"spritesheetPath": "sheet.png"}))
+            folder.joinpath("sheet.png").write_bytes(sheet())
         environment = {**os.environ, "BUDDY_HOME": home}
-        with subprocess.Popen([BINARY, "frames"], stdout=subprocess.PIPE, text=True, env=environment) as child:
+        arguments = [str(BINARY), "frames", *([f"--pet={pet}"] if pet else [])]
+        with subprocess.Popen(arguments, stdout=subprocess.PIPE, text=True, env=environment) as child:
             assert child.stdout
-            lines = [child.stdout.readline() for _ in range(LINES)]
+            lines = [child.stdout.readline() for _ in range(count)]
             child.terminate()
     return lines
 
 
+CALM = [event("a", "site", "working", 0), event("b", "docs", "working", 1)]
+WAITING = [
+    event("a", "site", "finished", 7),
+    event("b", "buddy", "needs_you", 2),
+    event("c", "docs", "working", 0),
+]
+
 print("// Output of `buddy frames`, written by record.py. Do not edit.\n")
-for name, events in {
-    "CALM": [event("a", "site", "working", 0), event("b", "docs", "working", 1)],
-    "WAITING": [
-        event("a", "site", "finished", 7),
-        event("b", "buddy", "needs_you", 2),
-        event("c", "docs", "working", 0),
-    ],
+for name, lines in {
+    "CALM": record(CALM),
+    "WAITING": record(WAITING),
+    # A pet of the user's own: two pictures, each shown twice, and the state.
+    "OWN_PET": record(WAITING, "block", 7),
+    # A pet that is not there: the notice, then the species.
+    "NO_PET": record(CALM, "nobody"),
 }.items():
     print(f"export const {name} = [")
-    for line in record(events):
+    for line in lines:
         print(f"  {json.dumps(line, ensure_ascii=False)},")
     print("]\n")

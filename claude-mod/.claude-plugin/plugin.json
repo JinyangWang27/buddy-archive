@@ -16,6 +16,12 @@
       "description": "Which Buddy to show",
       "default": "sprout",
       "options": ["glint", "sprout", "ripple", "ember", "pebble"]
+    },
+    "pet": {
+      "type": "string",
+      "title": "Your own pet",
+      "description": "Name of a folder in pets/ in Buddy's data directory. Empty shows the species.",
+      "default": ""
     }
   }
 }
