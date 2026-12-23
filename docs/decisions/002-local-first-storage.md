@@ -1,0 +1,9 @@
+# 002 — Device-local SQLite and an event journal
+
+**Status** Proposed
+
+Concurrent local processes need durable progression without a user-operated service.
+
+Store current state and a minimal append-only journal in one local SQLite database. Commit awards and journal entries atomically. Read current state directly. Full replay is outside the MVP.
+
+Each installation starts independently. Never require users to share a live database file. Future sync may exchange selected events using stable IDs. Before enabling it, resolve identity pairing, concurrent renames, conflicting evolutions and rule-version differences. Keep grants, credentials, workspace paths and running processes local.
