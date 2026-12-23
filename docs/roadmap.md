@@ -4,12 +4,12 @@ Someone running several coding agents cannot see which one is waiting for them. 
 
 ## v0.1
 
-Only step 1 is implemented.
+Steps 1 and 2 are implemented.
 
 | Step | Deliverable | Acceptance criteria |
 | --- | --- | --- |
 | 1 | Event log, Claude Code hook and bottles (implemented) | `buddy hook claude` appends at most one event per payload, writes nothing to stdout and always exits 0. A second device's log in the directory gives the same state in either read order. `buddy watch` waves within about half a second of a needs-you event. Bottles arrive with the water, and opening one clears it for every reader of the logs. |
-| 2 | Jump to the session (planned) | The hook records the terminal pane ID from its environment, `REX_BLOCK` in Rex and `TMUX_PANE` in tmux. Elsewhere it stays empty. Opening a bottle on the device that owns the session focuses that pane. On any other device, or without a pane ID, it shows the text line as in step 1. The pane ID stays in a device-local file outside `events/` and never enters the synced log. Two sessions in the same repository can be told apart. |
+| 2 | Jump to the session (implemented) | The hook records the terminal pane ID from its environment, `REX_BLOCK` in Rex and `TMUX_PANE` in tmux. Elsewhere it stays empty. Opening a bottle on the device that owns the session focuses that pane. On any other device, or without a pane ID, it shows the text line as in step 1. The pane ID stays in a device-local file outside `events/` and never enters the synced log. On the device that owns them, the jump tells two sessions in the same repository apart. On other devices, and without a pane ID, their text is still identical. With every bottle opened, Enter returns to a session that still waits and records nothing. |
 | 3 | Consented install and removal | `buddy connect claude` previews the hook entries, asks before writing, preserves existing settings and can be repeated safely. Disconnecting removes only its own entries. Codex follows with the same criteria. Document supported versions and host-specific limits. |
 | 4 | Sync transport | Two devices share `events/` through a [user-chosen synced folder](sync.md#planned-transports). A bottle opened on one disappears on the other. Measure how long "needs you" takes to arrive. Verify that nothing outside `events/` leaves the device. |
 | 5 | Hatch and identity | Hatch a named Buddy with `--species` accepting `glint`, `sprout`, `ripple`, `ember` or `pebble` (default `sprout`). Reject unknown species before writing. `buddy status` in another process reports the same identity. A second hatch preserves existing data. A second device can adopt the same Buddy. |

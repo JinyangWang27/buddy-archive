@@ -4,7 +4,7 @@
 
 ## What syncs
 
-Only `events/` in the [data directory](architecture.md#data-directory). Each device writes one file there, named after its device ID. Never sync the whole data directory. It holds the device ID, and two devices with the same ID would write to the same file.
+Only `events/` in the [data directory](architecture.md#data-directory). Each device writes one file there, named after its device ID. Never sync the whole data directory. It holds the device ID, and two devices with the same ID would write to the same file. It also holds the terminal panes of this device's sessions, which mean nothing elsewhere.
 
 ## Why any file transport is safe
 
@@ -28,4 +28,5 @@ The [merge rules](decisions/004-event-logs.md#merge-rules) are the contract ever
 - **Growth and compaction** Logs only grow, and `buddy watch` reads them completely at start. A device may only rewrite its own file, and other devices must accept the shorter one. IDs of opened bottles must survive as long as the bottles.
 - **Identity** How does a second device adopt an existing Buddy instead of hatching its own?
 - **Copied devices** A machine restored from a backup of another starts with the same device ID. How does Buddy notice?
+- **Forged device IDs** Device IDs are visible in synced logs, so another device could write an event that carries this device's ID. Today that can only select a [pane this device recorded](agent-integration.md#jump-to-the-pane), and only when the user presses Enter. Should a reader reject events whose device does not match the file name? That would also drop the copies of a file that sync tools leave, which [decision 004](decisions/004-event-logs.md#merge-rules) accepts.
 - **Labels** The host name and the name of each session's working directory become visible on every device that receives the files, and to the provider of the synced folder. Is that acceptable by default?

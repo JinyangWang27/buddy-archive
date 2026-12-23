@@ -8,6 +8,7 @@
 | Event | Unique event ID and schema version | Never changes once written. Counts once, however often it is read. |
 | Session | Device, host and host session ID | All its events come from one device, in the order of that device's file. |
 | Bottle | ID of the event that left it | At most one per session, for its latest needs-you or finished state. |
+| Pane | Host and host session ID, on one device | Comes only from the environment of this device's own hook. Never syncs, and never part of an event. |
 | Species | Stable catalog key | Appearance and animations never grant permissions. |
 
 ### Events

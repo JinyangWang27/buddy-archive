@@ -17,7 +17,7 @@ Each device appends events to its own file, `events/<device-id>.jsonl`. These fi
 
 ## What never leaves the device
 
-`events/` is the only directory that may be synchronized. The device ID file, full paths, grants, credentials and running processes stay local. Events hold no prompts, notification text, tool names or tool input.
+`events/` is the only directory that may be synchronized. The device ID file, terminal panes, full paths, grants, credentials and running processes stay local. Events hold no prompts, notification text, tool names or tool input.
 
 ## Consequences
 

@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::Deserialize;
 
 use crate::events::{Event, Kind, SCHEMA, work_is_news};
+use crate::pane::Pane;
 use crate::store::{self, Store};
 
 /// The only fields Buddy reads. Prompts, messages and tool input are never kept.
@@ -83,8 +84,10 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
         at: now,
         host: host.into(),
         project: payload.project(),
-        session: payload.session_id,
+        session: payload.session_id.clone(),
         kind,
     })?;
+    // Last, so that nothing that goes wrong here can cost the event.
+    store.record_pane(host, &payload.session_id, Pane::from_env())?;
     Ok(())
 }
