@@ -1,6 +1,6 @@
 # Architecture
 
-Buddy is one Rust package with one binary. Hooks write events, `buddy watch` reads them, and no process runs in between.
+Buddy is one Rust package with one binary. Hooks write events, `buddy watch` and `buddy frames` read them, and no process runs in between. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code.
 
 ```mermaid
 flowchart LR
@@ -10,6 +10,8 @@ flowchart LR
     Other[events/other-device.jsonl] --> Fold
     Fold --> Watch[buddy watch]
     Watch -->|opened| Own
+    Fold --> Frames[buddy frames]
+    Frames -->|pixels and state| Mod[mod in Claude Code]
     Hook -->|pane| Panes[panes.json]
     Panes --> Watch
     Watch -->|focus| Terminal[Rex or tmux]
@@ -22,7 +24,9 @@ flowchart LR
 | infrastructure | `pane` | Recognize the terminal pane and run the terminal's commands to focus it. |
 | presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. |
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
-| presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look and scene state. |
+| presentation | `frames` | The pet and the state as a stream for the mod. Clock and process end stay here. |
+| presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look and scene state. The pet without the beach is one of time, look and pose. |
+| presentation | `claude-mod/` | TypeScript. Keep `buddy frames` running, pack pixels into cells and lay out text. No art, animation or session rules. |
 
 Introduce a trait where substitution or testing needs one. There is none so far.
 
@@ -51,6 +55,18 @@ Enter opens the most urgent bottle, appends an opened event and [goes to the ses
 
 SIGINT, SIGTERM and SIGHUP end the view and restore the terminal. When its terminal closes, `buddy watch` exits with success. A second thread checks for both every 50 ms and ends the process if the loop is blocked.
 
+## The stream
+
+`buddy frames` looks at the event logs every 250 ms like `buddy watch`, and at the pet every 125 ms. It writes a line only when one of them changed. The [format](agent-integration.md#the-stream) is versioned. The command opens no bottles and writes no files.
+
+It runs for as long as someone reads. It ends with success when:
+
+- its stdout is closed, which it checks after every pause, also when there is nothing to write,
+- its parent process is gone, even if another process still holds the pipe,
+- it receives SIGINT, SIGTERM or SIGHUP, even while a write is blocked because the reader stopped reading.
+
+Every round of its loop sleeps before it looks at stdout, so a closed one cannot make it spin.
+
 ## Planned — skill execution
 
 Nothing in this section is implemented. It applies once [skills](skills.md) exist. The storage step needs revision, because [decision 004](decisions/004-event-logs.md) replaced the database as the source of truth.
@@ -70,3 +86,4 @@ An MCP process lives for its client connection. No always-on service is required
 - [002 — Local-first storage](decisions/002-local-first-storage.md)
 - [003 — Deterministic execution](decisions/003-deterministic-runtime.md)
 - [004 — Per-device event logs](decisions/004-event-logs.md)
+- [005 — The pet inside Claude Code](decisions/005-pet-inside-claude-code.md)

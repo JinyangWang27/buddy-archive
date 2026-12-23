@@ -85,7 +85,7 @@ pub fn run(species: Species) -> io::Result<()> {
         Ok(terminal) => view(terminal),
         Err(e) => Err(io::Error::other(e.to_string())),
     };
-    if hung_up() {
+    if hung_up(&io::stdin()) {
         // The guard has not noticed yet. Restoring would fail and panic, as stderr is gone too.
         lock(&jumper).stop();
         process::exit(0);
@@ -101,7 +101,7 @@ fn guard(stop: &AtomicBool, jumper: &Mutex<Jumper>) {
     let gone = loop {
         // Waiting in `poll` instead would miss a hangup on macOS once a key was pressed.
         thread::sleep(TICK);
-        if hung_up() {
+        if hung_up(&io::stdin()) {
             break true;
         }
         if stop.load(Ordering::Relaxed) && asked.get_or_insert_with(Instant::now).elapsed() > GRACE
@@ -125,18 +125,17 @@ fn guard(stop: &AtomicBool, jumper: &Mutex<Jumper>) {
     process::exit(0);
 }
 
-/// Whether the other end of the terminal is closed.
+/// Whether the other end of a terminal or pipe is closed.
 #[cfg(unix)]
-fn hung_up() -> bool {
+pub fn hung_up(end: &impl std::os::fd::AsFd) -> bool {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
-    let stdin = io::stdin();
-    let mut fds = [PollFd::new(&stdin, PollFlags::HUP)];
+    let mut fds = [PollFd::new(end, PollFlags::HUP)];
     poll(&mut fds, Some(&Timespec::default())).is_ok() && fds[0].revents().contains(PollFlags::HUP)
 }
 
 #[cfg(not(unix))]
-fn hung_up() -> bool {
+pub fn hung_up<T>(_: &T) -> bool {
     false
 }
 

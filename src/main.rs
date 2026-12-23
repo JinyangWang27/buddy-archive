@@ -1,5 +1,6 @@
 mod beach;
 mod events;
+mod frames;
 mod hook;
 mod pane;
 mod species;
@@ -27,6 +28,11 @@ enum Command {
         #[arg(long, value_enum, default_value_t = Species::Sprout)]
         species: Species,
     },
+    /// Stream the Buddy alone and the sessions' state as JSON lines, for a program that draws them.
+    Frames {
+        #[arg(long, value_enum, default_value_t = Species::Sprout)]
+        species: Species,
+    },
     /// Record one agent hook payload from stdin. The host is `claude`.
     Hook {
         // Accept anything. A usage error exits with 2, which tells Claude Code to block.
@@ -42,6 +48,7 @@ enum Command {
 fn main() -> io::Result<()> {
     match Cli::parse().command {
         Command::Watch { species } => watch::run(species),
+        Command::Frames { species } => frames::run(species),
         Command::Hook { args } => {
             hook::run(args.first().map(String::as_str));
             Ok(())

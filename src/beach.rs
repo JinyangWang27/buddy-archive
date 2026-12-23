@@ -38,6 +38,9 @@ const ARM: [[&str; 7]; 2] = [
 ];
 const ARM_LEFT: f32 = 13.0;
 
+/// Size of the Buddy alone, in pixels. The raised arm takes the last four columns.
+pub const PORTRAIT: (usize, usize) = (20, 16);
+
 /// N is the note inside, see `glass` for the other keys.
 const BOTTLE: [&str; 4] = [
     ".GGGG..", //
@@ -342,14 +345,31 @@ fn sky(x: f32, y: f32, view: View, horizon: f32, sun_x: f32) -> Rgb {
     c
 }
 
+/// The Buddy without the beach, row by row from the top, `None` where nothing is drawn.
+pub fn portrait(t: f32, look: &'static Look, waving: bool) -> Vec<Option<[u8; 3]>> {
+    let (width, height) = PORTRAIT;
+    let pixel = |i: usize| {
+        let (x, up) = (i % width, height - 1 - i / width);
+        figure(x as f32, up as f32, t, look, waving).map(|c| c.map(|v| v as u8))
+    };
+    (0..width * height).map(pixel).collect()
+}
+
 fn buddy(x: f32, y: f32, view: View) -> Option<Rgb> {
     let View { w, h, t, look, .. } = view;
     let (scale, left) = stance(w, h);
     let feet = (h * 0.92).floor();
     let px = ((x - left) / scale).floor();
-    // Counted up from the feet, so breathing only moves what is above them.
     let up = ((feet - y) / scale).floor();
+    if up < 0.0 {
+        let shadow = up == -1.0 && (1.0..17.0).contains(&px);
+        return shadow.then_some([204.0, 176.0, 128.0]);
+    }
+    figure(px, up, t, look, view.waving)
+}
 
+/// One pixel of the Buddy. `up` counts from the feet, so breathing only moves what is above them.
+fn figure(px: f32, up: f32, t: f32, look: &Look, waving: bool) -> Option<Rgb> {
     let breath_in = (t * 1.3).sin() > 0.0;
     let height = if breath_in { 11.0 } else { 10.0 };
 
@@ -360,16 +380,12 @@ fn buddy(x: f32, y: f32, view: View) -> Option<Rgb> {
         let row = frame.get(9_usize.checked_sub(up as usize)?)?;
         look.color(key_at(row, px - ARM_LEFT)?, false)
     };
-    let arm = || if view.waving { arm() } else { None };
+    let arm = || if waving { arm() } else { None };
     if up >= height {
         let above = up - height + 1.0;
         let row = look.top.get(5_usize.checked_sub(above as usize)?)?;
         let lean = (wind(t) * above * look.sway).round();
         return look.color(key_at(row, px - lean)?, peeking);
-    }
-    if up < 0.0 {
-        let shadow = up == -1.0 && (1.0..17.0).contains(&px);
-        return shadow.then_some([204.0, 176.0, 128.0]);
     }
 
     // Breathing out drops the plain forehead row and lets everything settle.
@@ -378,7 +394,7 @@ fn buddy(x: f32, y: f32, view: View) -> Option<Rgb> {
         row -= 1;
     }
     let key = key_at(look.body[row], px).unwrap_or(b'.');
-    let key = if view.waving {
+    let key = if waving {
         turned(look.body[row], px, key)
     } else {
         key
@@ -593,6 +609,36 @@ mod tests {
                 let moved = |p: (u16, u16)| (p.0 + 2, p.1);
                 let expected: Vec<_> = find(&idle, eyes).into_iter().map(moved).collect();
                 assert_eq!(find(&wave(0.2), eyes), expected, "{species:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_portrait_is_the_buddy_from_the_beach() {
+        let (width, height) = PORTRAIT;
+        for &species in Species::value_variants() {
+            for (step, waving) in (0..200).flat_map(|step| [(step, false), (step, true)]) {
+                let t = step as f32 * 0.13;
+                let scene = Scene {
+                    waving,
+                    ..Scene::default()
+                };
+                let beach = frame_with(species, 80, 24, t, &scene);
+                for (i, pixel) in portrait(t, species.look(), waving).iter().enumerate() {
+                    // At this size it stands 16 columns in, with its feet in pixel row 44.
+                    let (x, y) = (16 + i % width, 44 + 1 - height + i / width);
+                    let cell = &beach[(x as u16, y as u16 / 2)];
+                    let drawn = if y % 2 == 0 { cell.fg } else { cell.bg };
+                    if let Some([r, g, b]) = *pixel {
+                        assert_eq!(drawn, Color::Rgb(r, g, b), "{species:?} at {t}");
+                    }
+                }
+                // Nothing sticks out of the canvas.
+                for (px, up) in (-8..40).flat_map(|px| (0..40).map(move |up| (px, up))) {
+                    let inside = (0..width as i32).contains(&px) && up < height as i32;
+                    let drawn = figure(px as f32, up as f32, t, species.look(), waving);
+                    assert!(inside || drawn.is_none(), "{species:?} at {t}: {px} {up}");
+                }
             }
         }
     }

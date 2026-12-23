@@ -1,20 +1,25 @@
 # Roadmap
 
-Someone running several coding agents cannot see which one is waiting for them. The first milestone proves that a Buddy in a side pane can tell them. Doing work itself comes later. Each row describes an independently reviewable change. Sequence numbers indicate dependencies, not reserved PR numbers.
+Someone running several coding agents cannot see which one is waiting for them. Buddy is a triage tool for agent sessions that happens to be a pet, shown inside Claude Code and in a pane of its own. It is not a pet platform. Buddy has no generator, gallery or plugins of its own. A pet made elsewhere can be brought in, see step 4. Doing work itself comes later. Each row describes an independently reviewable change. Sequence numbers indicate dependencies, not reserved PR numbers.
 
 ## v0.1
 
-Steps 1 and 2 are implemented.
+Steps 1 to 3 are implemented. Everything after them is planned.
 
 | Step | Deliverable | Acceptance criteria |
 | --- | --- | --- |
 | 1 | Event log, Claude Code hook and bottles (implemented) | `buddy hook claude` appends at most one event per payload, writes nothing to stdout and always exits 0. A second device's log in the directory gives the same state in either read order. `buddy watch` waves within about half a second of a needs-you event. Bottles arrive with the water, and opening one clears it for every reader of the logs. |
 | 2 | Jump to the session (implemented) | The hook records the terminal pane ID from its environment, `REX_BLOCK` in Rex and `TMUX_PANE` in tmux. Elsewhere it stays empty. Opening a bottle on the device that owns the session focuses that pane. On any other device, or without a pane ID, it shows the text line as in step 1. The pane ID stays in a device-local file outside `events/` and never enters the synced log. On the device that owns them, the jump tells two sessions in the same repository apart. On other devices, and without a pane ID, their text is still identical. With every bottle opened, Enter returns to a session that still waits and records nothing. |
-| 3 | Consented install and removal | `buddy connect claude` previews the hook entries, asks before writing, preserves existing settings and can be repeated safely. Disconnecting removes only its own entries. Codex follows with the same criteria. Document supported versions and host-specific limits. |
-| 4 | Sync transport | Two devices share `events/` through a [user-chosen synced folder](sync.md#planned-transports). A bottle opened on one disappears on the other. Measure how long "needs you" takes to arrive. Verify that nothing outside `events/` leaves the device. |
-| 5 | Hatch and identity | Hatch a named Buddy with `--species` accepting `glint`, `sprout`, `ripple`, `ember` or `pebble` (default `sprout`). Reject unknown species before writing. `buddy status` in another process reports the same identity. A second hatch preserves existing data. A second device can adopt the same Buddy. |
-| 6 | The beach as a journal, and the remaining poses | Sandcastles and shells show past work, derived from the logs. A visible working state separates several busy sessions from none, and a napping pose shows that nothing is happening. The beach follows the real time of day. Small panes stay quiet. |
-| 7 | Release | Test a clean install and upgrade on each declared platform. Publish installation, recovery and integration instructions alongside tested binaries. |
+| 3 | The pet inside Claude Code (implemented) | A [mod](agent-integration.md#inside-claude-code) draws the pet above the prompt and, with `/pet`, in a side pane. It is the same pet as in `buddy watch` and waves within about half a second of a needs-you event. Unopened bottles are listed beside it, waiting ones first. `/pet-band` hides the band, also in later sessions. A missing or stopped binary leaves a line of text and is tried again. The process ends with its session. |
+| 4 | Your own pet, shown as an image | Where the terminal can show images, the mod draws the pet as a picture in the same space, and falls back to the block pet elsewhere. Buddy reads a pet in the sprite sheet layout that Codex and ChatGPT pets use (192×208 frames in 8 columns, one row per action) from its own data directory, detects the filled frames of each row, and maps the idle, waiting, working, review and failed rows to session states. The pet's files stay on the device. Buddy ships no artwork it does not own. Verify in Rex and cmux which of them show images. |
+| 5 | Open and jump from inside Claude Code | Buttons in the band and the pane open a bottle and go to its session, with the same result as Enter in `buddy watch`. A bottle opened there disappears everywhere. Without a known pane, only the text appears. |
+| 6 | Sync transport | Two devices share `events/` through a [user-chosen synced folder](sync.md#planned-transports). A bottle opened on one disappears on the other. Measure how long "needs you" takes to arrive. Verify that nothing outside `events/` leaves the device. |
+| 7 | Codex events | `buddy hook codex` records when a Codex session works, needs the user, finishes or ends, under the same rules as the Claude Code hook. Codex documents no way to draw in its interface, so its sessions show up in the pet elsewhere. |
+| 8 | A strip beside sessions in Rex and cmux | `buddy watch` opens by itself in a small pane beside agent sessions, at most once per window, and closes with them. It never takes the focus. |
+| 9 | Consented install and removal | `buddy connect claude` previews the hook entries, asks before writing, preserves existing settings and can be repeated safely. Disconnecting removes only its own entries. Codex follows with the same criteria. Document supported versions and host-specific limits. |
+| 10 | Hatch and identity | Hatch a named Buddy with `--species` accepting `glint`, `sprout`, `ripple`, `ember` or `pebble` (default `sprout`). Reject unknown species before writing. `buddy status` in another process reports the same identity. A second hatch preserves existing data. A second device can adopt the same Buddy. |
+| 11 | The beach as a journal, and the remaining poses | Sandcastles and shells show past work, derived from the logs. A visible working state separates several busy sessions from none, and a napping pose shows that nothing is happening. The beach follows the real time of day. Small panes stay quiet. |
+| 12 | Release | Test a clean install and upgrade on each declared platform. Publish installation, recovery and integration instructions alongside tested binaries. |
 
 ## After v0.1
 
@@ -29,8 +34,8 @@ These stages keep their existing specifications. Their order is fixed, their det
 Later still, each after its own design review:
 
 - External tools and downstream MCP workflows with enforceable permissions. Add a scheduler only when a skill needs to outlive its caller.
-- Branching evolution, species earned from how you work, and optional model-backed skills.
+- Optional model-backed skills.
 
 ## Decisions still open
 
-Playtest species artwork, the wave and the XP curve. Define supported OS and host versions from integration tests. Settle the [open questions about sync](sync.md#open-questions) before step 4.
+Playtest species artwork, the wave and the XP curve. Define supported OS and host versions from integration tests. Settle the [open questions about sync](sync.md#open-questions) before step 6.
