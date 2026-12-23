@@ -3,7 +3,8 @@
 //! One JSON object per line. Frames and states are sent only when they differ from the last one, and each
 //! picture of a pet of the user's own is sent once.
 
-use std::io::{self, ErrorKind, Write};
+use std::io::ErrorKind::{BrokenPipe, ConnectionReset, NotConnected};
+use std::io::{self, Write};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::thread;
@@ -151,7 +152,8 @@ pub fn run(species: Species, pet: Option<&str>) -> io::Result<()> {
     }
     match stream(species, pet) {
         // The reader is gone, which is how a stream ends.
-        Err(e) if matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset) => Ok(()),
+        // A socket whose other end was closed may also say that it is not connected.
+        Err(e) if matches!(e.kind(), BrokenPipe | ConnectionReset | NotConnected) => Ok(()),
         result => result,
     }
 }
