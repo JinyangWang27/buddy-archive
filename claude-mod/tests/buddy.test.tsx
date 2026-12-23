@@ -333,12 +333,12 @@ describe('the pane', () => {
     const picture = recorded(framesOf(WAITING).at(-1))
     for (const [bodyColumns, bodyRows, scale] of [
       [60, 30, 2],
-      [40, 18, 2],
+      [40, 19, 2],
       [39, 30, 1],
-      [60, 17, 1],
-      [20, 10, 1],
+      [60, 18, 1],
+      [20, 11, 1],
       [19, 30, 0],
-      [60, 9, 0],
+      [60, 10, 0],
     ] as const) {
       const props = { ...PANE.props, bodyColumns, scroll: { offset: 0, bodyRows } }
       const ui = await $.ui.mount({ ...PANE, props })
@@ -357,7 +357,10 @@ describe('the pane', () => {
         await clock.settle()
         expect(blits.at(-1)?.cells).toBe(raster?.props.cells)
       }
-      expect((await ui.findAll({ type: 'Text' })).length).toBe(rows + 3 <= bodyRows ? 2 : 1)
+      // Both bottles where there are two lines above the button, else one line that counts them.
+      const room = scale === 0 ? bodyRows : bodyRows - rows - 1
+      expect((await ui.findAll({ type: 'Text' })).length).toBe(Math.min(2, room - 1))
+      expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
       await ui.unmount()
     }
   })

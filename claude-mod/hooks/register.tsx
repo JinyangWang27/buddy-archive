@@ -148,8 +148,9 @@ export const register: Register = (on, options) => {
     const ui = $.ui.resolve(e)
     const { Box, Text } = ui
     const { bodyColumns, scroll } = e.props
-    // The pet needs a blank row and at least one line of text below it.
-    const size = paneSize(picture, { columns: bodyColumns, rows: scroll.bodyRows - 2 })
+    // Below the pet come a blank row, a line of text and the button. Its row is kept free also while
+    // there is nothing to open, so that the pet does not change its size when a bottle arrives.
+    const size = paneSize(picture, { columns: bodyColumns, rows: scroll.bodyRows - 3 })
     const isImage = size !== undefined && place(e.requestId, size, wasImage).isImage
     if (size !== undefined && picture.isPainted && !isImage) repaintSoon($, stage)
     const room = Math.max(1, scroll.bodyRows - (size ? size.rows + 1 : 0))
