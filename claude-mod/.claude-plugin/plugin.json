@@ -2,6 +2,7 @@
   "name": "buddy",
   "version": "0.1.0",
   "description": "A pet inside Claude Code that shows which of your agent sessions is waiting for you",
+  "author": { "name": "Jinyang" },
   "userConfig": {
     "binary": {
       "type": "string",
