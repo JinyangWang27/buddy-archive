@@ -2,12 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, IsTerminal, Write};
-use std::sync::Arc;
+use std::process;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
+use ratatui::crossterm::cursor::Show;
 use ratatui::crossterm::event::{self, Event as Input, KeyCode, KeyEvent, KeyModifiers};
-use signal_hook::consts::SIGTERM;
+use ratatui::crossterm::execute;
+use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
 use crate::beach::{self, Bottle, Scene};
@@ -20,6 +25,12 @@ use crate::store::{self, Reader, Store};
 const POLL: Duration = Duration::from_millis(250);
 /// Seconds an opened bottle's text stays when no key is pressed.
 const READING: f32 = 8.0;
+/// How often the guard looks at the terminal and the stop flag.
+const TICK: Duration = Duration::from_millis(50);
+/// How long the loop may take to leave after a signal. It wakes at least every 250 ms.
+const GRACE: Duration = Duration::from_millis(400);
+/// How long the guard may take to restore a terminal that might be frozen.
+const RESTORE: Duration = Duration::from_millis(100);
 
 pub fn run(species: Species) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
@@ -32,18 +43,20 @@ pub fn run(species: Species) -> io::Result<()> {
     // Leave through the loop when killed, so the terminal is restored.
     let stop = Arc::new(AtomicBool::new(false));
     for signal in [
+        SIGINT,
         SIGTERM,
         #[cfg(unix)]
         signal_hook::consts::SIGHUP,
     ] {
-        // A second signal exits at once, in case a frozen pane blocks the loop.
-        flag::register_conditional_shutdown(signal, 1, Arc::clone(&stop))?;
         flag::register(signal, Arc::clone(&stop))?;
     }
 
     let start = Instant::now();
     let mut watch = Watch::new(Store::from_env());
-    ratatui::run(|terminal| {
+    let jumper = Arc::clone(&watch.jumper);
+    let (guarded, asked) = (Arc::clone(&jumper), Arc::clone(&stop));
+    thread::Builder::new().spawn(move || guard(&asked, &guarded))?;
+    let mut view = |terminal: &mut ratatui::DefaultTerminal| -> io::Result<()> {
         while !stop.load(Ordering::Relaxed) {
             let t = start.elapsed().as_secs_f32();
             watch.look_out(t);
@@ -66,7 +79,69 @@ pub fn run(species: Species) -> io::Result<()> {
             }
         }
         Ok(())
-    })
+    };
+    let mut terminal = ratatui::try_init();
+    let result = match &mut terminal {
+        Ok(terminal) => view(terminal),
+        Err(e) => Err(io::Error::other(e.to_string())),
+    };
+    if hung_up() {
+        // The guard has not noticed yet. Restoring would fail and panic, as stderr is gone too.
+        lock(&jumper).stop();
+        process::exit(0);
+    }
+    ratatui::restore();
+    result
+}
+
+/// Ends the process when the loop cannot. Crossterm reads a closed terminal forever, waits for the
+/// rest of an incomplete key without a limit, and a frozen pane blocks drawing.
+fn guard(stop: &AtomicBool, jumper: &Mutex<Jumper>) {
+    let mut asked = None;
+    let gone = loop {
+        // Waiting in `poll` instead would miss a hangup on macOS once a key was pressed.
+        thread::sleep(TICK);
+        if hung_up() {
+            break true;
+        }
+        if stop.load(Ordering::Relaxed) && asked.get_or_insert_with(Instant::now).elapsed() > GRACE
+        {
+            break false;
+        }
+    };
+    // Kept locked until the end, so no other jump starts.
+    let mut jumper = lock(jumper);
+    jumper.stop();
+    if !gone {
+        let (done, restored) = channel();
+        // The blocked loop may hold stdout, so this may never finish.
+        thread::spawn(move || {
+            let _ = ratatui::try_restore();
+            let _ = execute!(io::stdout(), Show);
+            let _ = done.send(());
+        });
+        let _ = restored.recv_timeout(RESTORE);
+    }
+    process::exit(0);
+}
+
+/// Whether the other end of the terminal is closed.
+#[cfg(unix)]
+fn hung_up() -> bool {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let stdin = io::stdin();
+    let mut fds = [PollFd::new(&stdin, PollFlags::HUP)];
+    poll(&mut fds, Some(&Timespec::default())).is_ok() && fds[0].revents().contains(PollFlags::HUP)
+}
+
+#[cfg(not(unix))]
+fn hung_up() -> bool {
+    false
+}
+
+fn lock(jumper: &Mutex<Jumper>) -> MutexGuard<'_, Jumper> {
+    jumper.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn is_quit(key: KeyEvent) -> bool {
@@ -108,7 +183,14 @@ struct Watch {
     message: Option<(Vec<String>, f32)>,
     /// The event whose text was shown last.
     shown: Option<String>,
-    jumper: Jumper,
+    /// Shared with the guard, which has to stop a jump when the loop cannot.
+    jumper: Arc<Mutex<Jumper>>,
+}
+
+impl Drop for Watch {
+    fn drop(&mut self) {
+        lock(&self.jumper).stop();
+    }
 }
 
 impl Watch {
@@ -121,7 +203,7 @@ impl Watch {
             berths: Berths::default(),
             message: None,
             shown: None,
-            jumper: Jumper::default(),
+            jumper: Arc::default(),
         }
     }
 
@@ -177,7 +259,7 @@ impl Watch {
             }
         };
         // An earlier jump must not pull the user away from this text, wherever it leads.
-        self.jumper.cancel();
+        lock(&self.jumper).cancel();
         if let Some(event) = &news
             && opened.is_ok()
         {
@@ -209,7 +291,7 @@ impl Watch {
             && store.device().is_ok_and(|device| device == event.device)
             && let Some(pane) = store.pane(&event.host, &event.session)
         {
-            self.jumper.jump(pane);
+            lock(&self.jumper).jump(pane);
         }
     }
 
