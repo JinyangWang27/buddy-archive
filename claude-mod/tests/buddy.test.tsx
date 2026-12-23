@@ -496,6 +496,10 @@ describe('a pet of the user\'s own', () => {
     await clock.settle()
     expect((await wordsOf(ui)).slice(-2)).toEqual(['+3 more', why])
     await ui.unmount()
+    // Without room for all of it, the reason is what matters.
+    const narrow = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 20 + 2 + 30 } })
+    expect((await wordsOf(narrow)).at(-1)).toBe('pet.json is missing')
+    await narrow.unmount()
   })
 })
 

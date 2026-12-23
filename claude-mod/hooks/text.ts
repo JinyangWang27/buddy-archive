@@ -29,7 +29,13 @@ export function summary(pet: Pet): Line {
 /** What to write beside the pet: its news, then a notice if there is one. */
 export function lines(pet: Pet & { link: 'live' }, columns: number, rows: number): Line[] {
   if (pet.notice === null || rows < 2) return bottleLines(pet, columns, rows)
-  return [...bottleLines(pet, columns, rows - 1), { text: pet.notice, isWaiting: false }]
+  return [...bottleLines(pet, columns, rows - 1), { text: noticeFor(pet.notice, columns), isWaiting: false }]
+}
+
+/** The whole notice where it fits, else only the reason, which follows its first colon. */
+function noticeFor(notice: string, columns: number): string {
+  const reason = notice.indexOf(': ')
+  return widthOf(notice) <= columns || reason < 0 ? notice : notice.slice(reason + 2)
 }
 
 /** One line per bottle, or the summary without any. What does not fit in `rows` is counted in the last. */

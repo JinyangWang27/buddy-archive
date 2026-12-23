@@ -137,7 +137,7 @@ The repository is private. This only works for people who can read it on GitHub,
 | Side pane, with `/pet` | The same at double size if there is room. Fullscreen terminals from 110 columns dock it beside the chat, others place it above the prompt. |
 
 - `/pet-band` hides the band or shows it again. Later sessions keep the choice, sessions that already run do not notice it.
-- The band becomes one line of text when it has fewer than 8 rows or 34 columns. [Your own pet](#your-own-pet) takes 10 rows if there is room, else 8. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
+- The band becomes one line of text when the pet and 12 columns of text beside it do not fit. For a species that is below 8 rows or 34 columns. [Your own pet](#your-own-pet) takes 10 rows if there is room, else 8, and as many columns as its shape needs at that height. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
 - The desktop app, VS Code and mobile apps get one line of text.
 - Three options in `/config` set the program (`buddy`), the species (`sprout`) and the ID of [your own pet](#your-own-pet) (empty).
 - Nothing can be opened from here yet. Use `buddy watch` for that.
@@ -157,7 +157,7 @@ Of `pet.json`, Buddy uses only `spritesheetPath`, a path inside the folder. The 
 
 - What needs the user comes first, so a finished session hides that others work. The text beside the pet still counts them.
 - A row without frames is replaced by the idle row. The other rows are not used. Buddy records no failures, so nothing selects the failed row.
-- If the pet cannot be read, the species appears, and a line beside it says why. The one-line form of the band leaves that out. The pet is read when the stream starts. To try again, change an option or start a new session.
+- If the pet cannot be read, the species appears, and a line beside it says why. Where the whole line does not fit, only the reason is shown. The one-line form of the band leaves it out. The pet is read when the stream starts. To try again, change an option or start a new session.
 - Where Claude Code can draw images, the pet is a picture, elsewhere a mosaic of block characters of the same size. The types name kitty, Ghostty and, in fullscreen, iTerm2 3.5. In Rex, Claude Code 2.1.357 draws no images. cmux has not been tried. tmux needs `allow-passthrough` and `focus-events`.
 
 ### The stream
