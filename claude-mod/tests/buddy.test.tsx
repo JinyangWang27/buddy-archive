@@ -2,9 +2,9 @@ import type { On, ProcessSpawnResult } from 'claude-code'
 import type { FoundElement } from 'claude-code/testing'
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { cells } from '../hooks/cells'
-import { Lines } from '../hooks/stream'
-import { CALM, WAITING } from './recorded'
+import { bandSizes, cells, fit, paneSize } from '../hooks/cells'
+import { Lines, type Picture } from '../hooks/stream'
+import { CALM, NO_PET, OWN_PET, WAITING } from './recorded'
 
 const START = { cwd: '/', surface: 'terminal', isInteractive: true } as const
 const SCROLL = { offset: 0, bodyRows: 30 }
@@ -64,6 +64,7 @@ class Child {
   }
 }
 
+type Blit = { requestId: string; key: string; cells?: string; rgba?: string }
 type World = { installed?: (binary: string) => boolean; stored?: Record<string, unknown> }
 
 /** Stands for the engine beneath the mod and for the programs it can start. */
@@ -76,8 +77,8 @@ function engine(on: On, { installed = () => true, stored = {} }: World = {}) {
     return { value: undefined }
   })
   mock.env(on, { HOME: '/home/me' })
-  const [children, blits, tried]: [Child[], { requestId: string; cells: string }[], string[]] = [[], [], []]
-  const screen = { deny: undefined as string | undefined }
+  const [children, blits, tried]: [Child[], Blit[], string[]] = [[], [], []]
+  const screen = { deny: undefined as string | undefined, showsImages: false }
   on('command.register', (_, e) => ({ value: { command: e.name } }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('session.attach', (_, e) => ({ clientId: e.clientId }))
@@ -90,8 +91,11 @@ function engine(on: On, { installed = () => true, stored = {} }: World = {}) {
     return yield* child.output(next.signal)
   })
   on('ui.blit', (_, e) => {
-    if ('cells' in e) blits.push({ requestId: e.requestId, cells: e.cells })
-    return { value: screen.deny === undefined ? {} : { deny: screen.deny } }
+    const { requestId, key } = e
+    if ('cells' in e) blits.push({ requestId, key, cells: e.cells })
+    else if ('rgba' in e.source) blits.push({ requestId, key, rgba: e.source.rgba })
+    const deny = screen.deny ?? ('source' in e && !screen.showsImages ? 'the Image draws its alt' : undefined)
+    return { value: deny === undefined ? {} : { deny } }
   })
   on('ui.render', { component: 'AbovePrompt' }, ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -379,6 +383,181 @@ describe('the pane', () => {
   })
 })
 
+describe('a pet of the user\'s own', () => {
+  const OPTIONS = { ...SLOW, options: { pet: ' block ' } }
+  /** The pictures in recorded lines, in the order they are shown. */
+  const shown = (lines: string[]): Picture[] =>
+    new Lines().push(lines.join('')).flatMap(message => (message.type === 'frame' ? [message.picture] : []))
+  const shows = OWN_PET.filter(line => line.includes('"show"'))
+
+  test('is a mosaic at the size of the band and the pane, moved by repaints', OPTIONS, async ($, on) => {
+    const { clock, latest, blits } = engine(on)
+    await $.session.start(START)
+    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout', '--pet=block'])
+    latest().write(...OWN_PET)
+    await clock.settle()
+    const [first, second] = shown(OWN_PET)
+    if (!first || !second) throw new Error('nothing recorded')
+    // 32 by 40 pixels are 16 columns at 10 rows.
+    for (const [site, size] of [
+      [BAND, { columns: 16, rows: 10 }],
+      [{ ...BAND, props: { ...BAND.props, maxRows: 9 } }, { columns: 13, rows: 8 }],
+      [PANE, { columns: 32, rows: 20 }],
+    ] as const) {
+      const ui = await $.ui.mount(site)
+      const raster = await ui.find({ type: 'Raster' })
+      expect(raster?.props).toMatchObject(size)
+      expect(raster?.props.cells).toBe(cells(second, size))
+      blits.length = 0
+      latest().write(...shows.slice(0, 2))
+      await clock.settle()
+      const pets = blits.filter(blit => blit.key === 'pet')
+      expect(pets.at(-1)?.cells).toBe(cells(second, size))
+      expect(await wordsOf(ui)).toEqual([ASK, DONE])
+      await ui.unmount()
+    }
+    const narrow = await $.ui.mount({ ...PANE, props: { ...PANE.props, bodyColumns: 15 } })
+    expect(await narrow.find({ type: 'Raster' })).toBeUndefined()
+    await narrow.unmount()
+  })
+
+  test('becomes an image once the terminal takes one, and a mosaic when it no longer does', OPTIONS, async ($, on) => {
+    const { clock, latest, blits, screen } = engine(on)
+    await $.session.start(START)
+    latest().write(...OWN_PET)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    // Never the words of an image that is not there, and no redraw for asking.
+    for (let i = 0; i < 20; i++) latest().write(...shows)
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    const [invisible] = await ui.findAll({ type: 'Image' })
+    expect(invisible?.props).toMatchObject({ key: 'probe', columns: 1, rows: 1, alt: ' ' })
+    expect(blits.filter(blit => blit.key === 'probe').length).toBeLessThan(30)
+
+    screen.showsImages = true
+    for (let i = 0; i < 10; i++) latest().write(...shows)
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+    const images = await ui.findAll({ type: 'Image' })
+    expect(images).toHaveLength(1)
+    expect(images[0]?.props).toMatchObject({ key: 'pet', columns: 16, rows: 10, alt: 'Buddy' })
+    blits.length = 0
+    latest().write(...shows.slice(0, 2))
+    await clock.settle()
+    expect(blits.at(-1)).toEqual({ requestId: 'band', key: 'pet', rgba: shown(OWN_PET)[1]?.rgba })
+
+    // Another drawing in the same terminal does not start over.
+    const pane = await $.ui.mount(PANE)
+    expect(await pane.find({ type: 'Raster' })).toBeUndefined()
+    await pane.unmount()
+
+    screen.showsImages = false
+    for (let i = 0; i < 10; i++) latest().write(...shows)
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('that never moves becomes an image too', OPTIONS, async ($, on) => {
+    const { clock, latest, blits, screen } = engine(on)
+    screen.showsImages = true
+    await $.session.start(START)
+    // One picture, shown once, and the state. Nothing after them.
+    latest().write(...OWN_PET.slice(0, 3))
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    expect(blits).toHaveLength(0)
+    await clock.advance(250)
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+    expect((await ui.findAll({ type: 'Image' }))[0]?.props).toMatchObject({ key: 'pet', alt: 'Buddy' })
+    // Once it is an image, nothing more is asked.
+    blits.length = 0
+    await clock.advance(10_000)
+    expect(blits).toHaveLength(0)
+    await ui.unmount()
+  })
+
+  test('that cannot be read leaves the species and says why', OPTIONS, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...NO_PET)
+    await clock.settle()
+    const why = 'pet nobody not shown: pet.json is missing'
+    const ui = await $.ui.mount(BAND)
+    expect((await ui.find({ type: 'Raster' }))?.props).toMatchObject({ columns: 20, rows: 8 })
+    expect(await ui.find({ type: 'Image' })).toBeUndefined()
+    expect(await wordsOf(ui)).toEqual(['nothing waiting · 2 working', why])
+    // It takes a line of its own from many bottles.
+    const bottles = Array.from({ length: 9 }, (_, n) => bottle(n, true))
+    latest().write(stateLine({ waiting: 9, working: 0, bottles }))
+    await clock.settle()
+    expect((await wordsOf(ui)).slice(-2)).toEqual(['+3 more', why])
+    await ui.unmount()
+    // Without room for all of it, the reason is what matters.
+    const narrow = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 20 + 2 + 30 } })
+    expect((await wordsOf(narrow)).at(-1)).toBe('pet.json is missing')
+    await narrow.unmount()
+  })
+})
+
+describe('the mosaic', () => {
+  const OWN = 0x01000000
+  /** A painted picture whose pixels come from a function, `null` for an empty one. */
+  const painted = (width: number, height: number, colorAt: (x: number, y: number) => number | null): Picture => {
+    const pixels = Uint8Array.from({ length: width * height * 4 }, (_, i) => {
+      const color = colorAt(Math.floor(i / 4) % width, Math.floor(i / 4 / width))
+      if (color === null) return 0
+      return i % 4 === 3 ? 255 : (color >> (16 - (i % 4) * 8)) & 255
+    })
+    return { width, height, pixels, rgba: '', isPainted: true }
+  }
+  const drawn = (picture: Picture, columns: number, rows: number) => {
+    const bytes = Uint8Array.from(atob(cells(picture, { columns, rows })), c => c.charCodeAt(0))
+    return [...new Uint32Array(bytes.buffer)]
+  }
+
+  test('picks the character whose shape fits, and leaves the rest to the terminal', () => {
+    const red = 0xff0000
+    for (const [code, isRed] of [
+      [0x259a, (x, y) => x < 4 === y < 8],
+      [0x2598, (x, y) => x < 4 && y < 8],
+      [0x2590, x => x >= 4],
+      [0x2582, (_, y) => y >= 12],
+      [0x258b, x => x < 5],
+    ] as [number, (x: number, y: number) => boolean][]) {
+      expect(drawn(painted(8, 16, (x, y) => (isRed(x, y) ? red : null)), 1, 1)).toEqual([code, red, OWN])
+    }
+    expect(drawn(painted(8, 16, () => red), 1, 1)).toEqual([0x20, OWN, red])
+    expect(drawn(painted(8, 16, () => null), 1, 1)).toEqual([0x20, OWN, OWN])
+  })
+
+  test('gives a cell two colors and never an empty foreground', () => {
+    const [code, front, back] = drawn(painted(8, 16, (_, y) => (y < 8 ? 0xff0000 : 0x0000ff)), 1, 1)
+    expect([code, front, back]).toEqual([0x2580, 0xff0000, 0x0000ff])
+    const noise = painted(178, 194, (x, y) => ((x * y) % 7 < 2 ? null : (x * 7919 + y * 104729) & 0xffffff))
+    const words = drawn(noise, 37, 20)
+    for (let i = 0; i < words.length; i += 3) {
+      const [code = 0, front = 0, back = 0] = words.slice(i, i + 3)
+      expect(code === 0x20 || (code >= 0x2580 && code <= 0x259f)).toBe(true)
+      expect(code === 0x20 || front < OWN).toBe(true)
+      expect(front <= OWN && back <= OWN).toBe(true)
+    }
+  })
+
+  test('keeps the shape of the pet, and below the pairs of colors a terminal gets', () => {
+    expect(fit({ width: 178, height: 194 }, { columns: 20, rows: 10 })).toEqual({ columns: 18, rows: 10 })
+    expect(fit({ width: 192, height: 1 }, { columns: 20, rows: 10 })).toEqual({ columns: 20, rows: 1 })
+    for (const [width, height] of [[1, 1], [192, 208], [192, 100], [50, 208]] as const) {
+      const picture = painted(width, height, () => 0)
+      const areas = [bandSizes(picture)[0], paneSize(picture, { columns: 500, rows: 200 })]
+      expect(areas.reduce((sum, size) => sum + (size ? size.columns * size.rows : 0), 0)).toBeLessThan(1024)
+    }
+  })
+})
+
 describe('the stream', () => {
   test('may be cut anywhere', () => {
     const output = [...CALM, ...WAITING].join('')
@@ -413,6 +592,18 @@ describe('the stream', () => {
     expect(() => new Lines().push('x'.repeat(2_000_000))).toThrow('endless line')
   })
 
+  test('sends a picture once and then names it', () => {
+    const lines = new Lines()
+    const [first, second, third] = lines.push(OWN_PET.join('')).flatMap(m => (m.type === 'frame' ? [m.picture] : []))
+    expect(first).toMatchObject({ width: 32, height: 40, isPainted: true })
+    expect(second?.rgba).not.toBe(first?.rgba)
+    // The same object, or its mosaic would be made again.
+    expect(third === first).toBe(true)
+    for (const wrong of ['{"v":1,"type":"show","picture":99}\n', '{"v":1,"type":"picture","id":1,"width":2,"height":2,"pixels":"AAAA"}\n', '{"v":1,"type":"notice"}\n']) {
+      expect(() => new Lines().push(wrong)).toThrow()
+    }
+  })
+
   test('with a state or a bottle of the wrong shape is refused', () => {
     const news = { waiting: 0, working: 0, bottles: [bottle(1, true)] }
     expect(new Lines().push(stateLine(news))).toHaveLength(1)
@@ -435,7 +626,7 @@ describe('the stream', () => {
     const none = [0, 0, 0, 0]
     // Columns: upper half, lower half, both, neither.
     const pixels = Uint8Array.from([red, none, red, none, none, red, red, none].flat())
-    const bytes = Uint8Array.from(atob(cells({ width: 4, height: 2, pixels }, 1)), c => c.charCodeAt(0))
+    const bytes = Uint8Array.from(atob(cells({ width: 4, height: 2, pixels, rgba: '', isPainted: false }, { columns: 4, rows: 1 })), c => c.charCodeAt(0))
     const [color, own] = [0xff0000, 0x01000000]
     expect([...new Uint32Array(bytes.buffer)]).toEqual([
       ...[0x2580, color, own],

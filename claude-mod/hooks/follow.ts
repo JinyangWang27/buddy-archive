@@ -2,7 +2,8 @@
 
 import type { EngineInterface } from 'claude-code'
 
-import { type Scale, cells } from './cells'
+import { cells } from './cells'
+import type { Size } from './mosaic'
 import { Lines, type News, type Picture } from './stream'
 
 const FIRST_PAUSE = 1000
@@ -16,13 +17,29 @@ const STARTUP = 10_000
 /** After this many refused repaints in a row, a drawing is probably off screen. */
 const PATIENCE = 8
 
-/** The key of the Raster in every drawing. */
+/** The key of the Raster or Image in every drawing. */
 export const KEY = 'pet'
+
+/**
+ * Whether a terminal shows images can only be learned by drawing one and offering it a new picture: that is
+ * refused where the `alt` text stands instead. So an invisible one is drawn beside the mosaic.
+ */
+export const PROBE = { key: 'probe', source: { rgba: 'AAAAAA==', width: 1, height: 1 } }
+
+/** A place where the pet is drawn. */
+export type Site = {
+  size: Size
+  /** Whether it is drawn as an `Image`, because the terminal has taken one here. */
+  isImage: boolean
+  /** Refused repaints in a row. */
+  pet: { misses: number }
+  probe: { misses: number }
+}
 
 /** What there is to draw. */
 export type Pet =
   | { link: 'starting' | 'missing' | 'failing' }
-  | { link: 'live'; width: number; height: number; news: News }
+  | { link: 'live'; width: number; height: number; news: News; notice: string | null }
 
 /**
  * What the drawings are made from. It lives in the module and not in `$.state`, which `/clear` empties
@@ -31,13 +48,15 @@ export type Pet =
 export type Stage = {
   binary: string
   species: string
+  /** The ID of the user's own pet, or empty for the species. */
+  ownPet: string
   isFollowing: boolean
   isBandOff: boolean
   pet: Pet
   /** The latest one, or `null` while no child runs. */
   picture: Picture | null
-  /** The Rasters on screen by requestId. Only the terminal draws pixels. */
-  sites: Map<string, { scale: Scale; misses: number }>
+  /** The drawings on screen by requestId. Only the terminal draws pixels. */
+  sites: Map<string, Site>
 }
 
 /** Keeps one child running for as long as the module is loaded. */
@@ -76,9 +95,13 @@ export async function follow($: EngineInterface, stage: Stage): Promise<void> {
 async function listen($: EngineInterface, stage: Stage, binary: string): Promise<'missing' | 'silent' | 'ended'> {
   const stream = new Lines()
   let news: News | null = null
+  let notice: string | null = null
   let drawn = ''
   let isRunning = false
-  const output = $.process.spawn({ argv: [binary, 'frames', '--species', stage.species] })
+  const argv = [binary, 'frames', '--species', stage.species]
+  // One argument, so that nothing in it can be taken for another option.
+  if (stage.ownPet !== '') argv.push(`--pet=${stage.ownPet}`)
+  const output = $.process.spawn({ argv })
   const startup = new AbortController()
   const late = $.clock.sleep(STARTUP, { signal: startup.signal }).then(
     () => 'late' as const,
@@ -103,12 +126,13 @@ async function listen($: EngineInterface, stage: Stage, binary: string): Promise
       let frame: Picture | null = null
       for (const message of stream.push(text)) {
         if (message.type === 'frame') frame = message.picture
-        else news = message.news
+        else if (message.type === 'state') news = message.news
+        else notice = message.text
       }
       stage.picture = frame ?? stage.picture
       if (stage.picture === null || news === null) continue
       const { width, height } = stage.picture
-      stage.pet = { link: 'live', width, height, news }
+      stage.pet = { link: 'live', width, height, news, notice }
       const wanted = JSON.stringify(stage.pet)
       if (wanted !== drawn) $.ui.invalidate('ui.render')
       drawn = wanted
@@ -125,14 +149,54 @@ async function listen($: EngineInterface, stage: Stage, binary: string): Promise
   return isRunning ? 'silent' : 'missing'
 }
 
+/** A drawing is on screen this long after it was asked for, at the latest. */
+const MOUNTED = 250
+
+/**
+ * Repaints once more a moment after a drawing was made. Only a repaint tells whether the terminal shows
+ * images, and a pet that does not move would never get one.
+ */
+export function repaintSoon($: EngineInterface, stage: Stage): void {
+  $.clock.sleep(MOUNTED).then(
+    () => stage.picture?.isPainted && paint($, stage, stage.picture),
+    () => {},
+  )
+}
+
 /** Repaints the pet wherever it is drawn. */
 function paint($: EngineInterface, stage: Stage, picture: Picture): void {
-  for (const [requestId, site] of stage.sites) {
-    // Nothing tells when a drawing leaves the screen or returns, so keep asking, but rarely.
-    if (site.misses > PATIENCE && site.misses++ % PATIENCE !== 0) continue
-    $.ui.blit({ requestId, key: KEY, cells: cells(picture, site.scale) }).then(
-      ({ deny }) => (site.misses = deny === undefined ? 0 : site.misses + 1),
-      () => site.misses++,
-    )
+  const { sites } = stage
+  for (const [requestId, site] of sites) {
+    const isCurrent = () => sites.get(requestId) === site
+    if (site.isImage) {
+      offer(site.pet, () => $.ui.blit({ requestId, key: KEY, source: imageOf(picture) }), () => {
+        // The terminal shows images no longer, or this one is off screen. The mosaic is right for both.
+        if (site.pet.misses !== PATIENCE || !isCurrent()) return
+        site.isImage = false
+        $.ui.invalidate('ui.render')
+      })
+      continue
+    }
+    offer(site.pet, () => $.ui.blit({ requestId, key: KEY, cells: cells(picture, site.size) }))
+    if (!picture.isPainted) continue
+    offer(site.probe, () => $.ui.blit({ requestId, ...PROBE }), () => {
+      if (site.probe.misses !== 0 || !isCurrent()) return
+      site.isImage = true
+      $.ui.invalidate('ui.render')
+    })
   }
+}
+
+export const imageOf = ({ rgba, width, height }: Picture) => ({ rgba, width, height })
+
+/** Sends a repaint and counts how many were refused in a row. */
+function offer(target: { misses: number }, blit: () => Promise<{ deny?: string }>, then = () => {}): void {
+  // Nothing tells when a drawing leaves the screen or returns, so keep asking, but rarely.
+  if (target.misses > PATIENCE && target.misses++ % PATIENCE !== 0) return
+  blit()
+    .then(
+      ({ deny }) => (target.misses = deny === undefined ? 0 : target.misses + 1),
+      () => target.misses++,
+    )
+    .then(then)
 }

@@ -1,10 +1,11 @@
 //! Runs the real binary to check the stream of `buddy frames`.
 #![cfg(unix)]
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::OwnedFd;
+use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
@@ -14,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use image_webp::{ColorType, WebPEncoder};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -358,4 +360,195 @@ fn the_stream_ends_with_its_parent_although_stdout_stays_open() {
         assert!(left.elapsed() < PROMPT, "still running");
     }
     assert!(left.elapsed() < PROMPT, "still running");
+}
+
+/// Size of a sheet with this many rows, in pixels.
+fn sheet_size(rows: usize) -> (u32, u32) {
+    (8 * 192, rows as u32 * 208)
+}
+
+/// A sheet with this many frames in each row. A frame is a block 60 pixels wide and 80 high that starts
+/// at 30, 100. Its red tells the row, its green the column, its blue runs down and the alpha of its left
+/// half is low.
+fn draw_sheet(counts: &[usize]) -> Vec<u8> {
+    let (width, height) = sheet_size(counts.len());
+    let pixel = |i: u32| {
+        let (x, y) = (i % width, i / width);
+        let (row, column) = (y / 208, x / 192);
+        let (x, y) = (x % 192, y % 208);
+        let is_drawn = (30..90).contains(&x) && (100..180).contains(&y);
+        if !is_drawn || column as usize >= counts[row as usize] {
+            return [0; 4];
+        }
+        let alpha = if x < 60 { 128 } else { 255 };
+        [row as u8 * 10, column as u8 * 10, y as u8, alpha]
+    };
+    (0..width * height).flat_map(pixel).collect()
+}
+
+fn png(pixels: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
+    let mut file = Vec::new();
+    let mut encoder = png::Encoder::new(&mut file, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(pixels).unwrap();
+    writer.finish().unwrap();
+    file
+}
+
+fn webp(pixels: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
+    let mut file = Vec::new();
+    WebPEncoder::new(&mut file)
+        .encode(pixels, width, height, ColorType::Rgba8)
+        .unwrap();
+    file
+}
+
+/// Puts a pet into the data directory.
+fn install(home: &Path, id: &str, sheet_name: &str, sheet: &[u8]) {
+    let folder = home.join("pets").join(id);
+    fs::create_dir_all(&folder).unwrap();
+    let manifest = json!({"id": id, "spriteVersionNumber": 2, "spritesheetPath": sheet_name});
+    fs::write(folder.join("pet.json"), manifest.to_string()).unwrap();
+    fs::write(folder.join(sheet_name), sheet).unwrap();
+}
+
+/// Row and column of a picture made by `draw_sheet`, after checking all of it.
+fn origin(picture: &Value) -> (u8, u8) {
+    let size = (&picture["width"], &picture["height"]);
+    assert_eq!(size, (&json!(60), &json!(80)), "the margin is still there");
+    let bytes = STANDARD
+        .decode(picture["pixels"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(bytes.len(), 60 * 80 * 4);
+    let (row, column) = (bytes[0] / 10, bytes[1] / 10);
+    for (i, pixel) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let alpha = if i % 60 < 30 { 128 } else { 255 };
+        let blue = 100 + (i / 60) as u8;
+        assert_eq!(*pixel, [row * 10, column * 10, blue, alpha]);
+    }
+    (row, column)
+}
+
+#[test]
+fn a_pet_plays_the_row_of_the_state_and_sends_each_picture_once() {
+    let mut counts = vec![8; 11];
+    (counts[0], counts[6], counts[7], counts[8]) = (3, 2, 4, 1);
+    let (pixels, size) = (draw_sheet(&counts), sheet_size(11));
+    for (name, file) in [
+        ("sheet.png", png(&pixels, size)),
+        ("sheet.webp", webp(&pixels, size)),
+    ] {
+        let home = tempdir().unwrap();
+        let home = home.path();
+        install(home, "own-pet", name, &file);
+        let stream = Stream::start(home, &["--pet=own-pet"]);
+        let mut known = HashMap::new();
+        // Shown frames in order, until the wanted number of a row has appeared.
+        let mut play = |row: u8, count: usize| {
+            let mut columns = Vec::new();
+            let deadline = Instant::now() + LIMIT;
+            while columns.len() < count {
+                assert!(Instant::now() < deadline, "{name}: row {row} never played");
+                let message = stream.next();
+                assert_eq!(message["v"], 1);
+                match message["type"].as_str().unwrap() {
+                    "picture" => {
+                        let id = message["id"].as_u64().unwrap();
+                        let twice = known.insert(id, origin(&message));
+                        assert!(twice.is_none(), "picture {id} was sent again");
+                    }
+                    "show" => {
+                        let id = message["picture"].as_u64().unwrap();
+                        let (from, column) = known[&id];
+                        if from == row {
+                            columns.push(column);
+                        }
+                    }
+                    "state" => {}
+                    other => panic!("{name}: unexpected {other}"),
+                }
+            }
+            columns
+        };
+        assert_eq!(play(0, 4), [0, 1, 2, 0]);
+        record(home, "own", "busy", "working", now());
+        assert_eq!(play(7, 5), [0, 1, 2, 3, 0]);
+        record(home, "own", "done", "finished", now());
+        assert_eq!(play(8, 1), [0]);
+        record(home, "own", "stuck", "needs_you", now());
+        assert_eq!(play(6, 3), [0, 1, 0]);
+    }
+}
+
+#[test]
+fn a_pet_that_cannot_be_read_leaves_the_species_and_a_notice() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    let good = png(&draw_sheet(&[1; 9]), sheet_size(9));
+    let small = png(&[9; 64 * 64 * 4], (64, 64));
+    // Says that it is enormous.
+    let mut huge = Vec::new();
+    let header = png::Encoder::new(&mut huge, 1536, 208 * 1_000_000).write_header();
+    header
+        .unwrap()
+        .write_chunk(png::chunk::IDAT, &[0; 9])
+        .unwrap();
+    let empty = png(&draw_sheet(&[0; 9]), sheet_size(9));
+    let eight_rows = png(&draw_sheet(&[1; 8]), sheet_size(8));
+    for (id, sheet) in [
+        ("text", b"not a picture".as_slice()),
+        ("cut", &good[..good.len() / 2]),
+        ("small", &small),
+        ("huge", &huge),
+        ("empty", &empty),
+        ("eight-rows", &eight_rows),
+    ] {
+        install(home, id, "sheet.png", sheet);
+    }
+    let manifest = |id: &str, text: String| {
+        install(home, id, "sheet.png", &good);
+        fs::write(home.join("pets").join(id).join("pet.json"), text).unwrap();
+    };
+    manifest("broken", "{".into());
+    manifest("pathless", "{}".into());
+    manifest("endless", " ".repeat(100_000));
+    let path = |path: &str| json!({ "spritesheetPath": path }).to_string();
+    fs::write(home.join("outside.png"), &good).unwrap();
+    manifest("above", path("../../outside.png"));
+    manifest("absolute", path(home.join("outside.png").to_str().unwrap()));
+    manifest("linked", path("link.png"));
+    symlink(home.join("outside.png"), home.join("pets/linked/link.png")).unwrap();
+    manifest("folder", path("."));
+    manifest("lost", path("nowhere.png"));
+
+    for (id, why) in [
+        ("text", "damaged"),
+        ("cut", "damaged"),
+        ("small", "wrong size"),
+        ("huge", "wrong size"),
+        ("empty", "idle row is empty"),
+        ("eight-rows", "wrong size"),
+        ("broken", "spritesheetPath"),
+        ("pathless", "spritesheetPath"),
+        ("endless", "too large"),
+        ("above", "outside its folder"),
+        ("absolute", "outside its folder"),
+        ("linked", "outside its folder"),
+        ("folder", "not a file"),
+        ("lost", "is missing"),
+        ("unknown", "pet.json is missing"),
+        ("../pets/text", "an ID has only"),
+        ("-x", "pet.json is missing"),
+        ("", "an ID has only"),
+    ] {
+        let stream = Stream::start(home, &[&format!("--pet={id}"), "--species=ember"]);
+        let notice = stream.next();
+        assert_eq!(notice["type"], "notice", "{id}");
+        let text = notice["text"].as_str().unwrap();
+        assert!(text.contains(why), "{id}: {text}");
+        assert!(!text.contains(['\n', '/']), "{id}: {text}");
+        assert!(is_calm(&stream.next()), "{id}");
+        assert_eq!(stream.next()["type"], "state", "{id}");
+    }
 }

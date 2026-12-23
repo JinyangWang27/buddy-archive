@@ -17,43 +17,73 @@ export type Picture = {
   height: number
   /** Red, green, blue and alpha of each pixel, row by row from the top. */
   pixels: Uint8Array
+  /** The same in base64, as `Image` takes them. */
+  rgba: string
+  /** A detailed picture of the user's own pet. A species is made of a few large pixels instead. */
+  isPainted: boolean
 }
 
-export type Message = { type: 'frame'; picture: Picture } | { type: 'state'; news: News }
+export type Message =
+  | { type: 'frame'; picture: Picture }
+  | { type: 'state'; news: News }
+  /** Something the user should know. */
+  | { type: 'notice'; text: string }
 
 const VERSION = 1
-/** A line is about two thousand characters. Far beyond that, it is not Buddy that writes. */
+/** A picture of a pet takes up to 213 thousand characters. Far beyond that, it is not Buddy that writes. */
 const LONGEST_LINE = 1024 * 1024
 
 /** Turns pieces of output, cut anywhere, into messages. Throws on anything that is not Buddy's stream. */
 export class Lines {
   private rest = ''
+  /** Pictures are sent once and shown by their ID, always as the same object. */
+  private pictures = new Map<number, Picture>()
 
   push(text: string): Message[] {
     const lines = (this.rest + text).split('\n')
     this.rest = lines.pop() ?? ''
     if (this.rest.length > LONGEST_LINE) throw new Error('endless line')
-    return lines.map(parse).filter(message => message !== null)
+    return lines.map(line => this.parse(line)).filter(message => message !== null)
+  }
+
+  /** `null` is a message without news, or of a type this version of the mod does not know. */
+  private parse(line: string): Message | null {
+    const message = JSON.parse(line)
+    if (message.v !== VERSION) throw new Error(`unknown version ${message.v}`)
+    switch (message.type) {
+      case 'frame':
+        return { type: 'frame', picture: picture(message, false) }
+      case 'picture':
+        if (!isCount(message.id)) throw new Error('picture without an ID')
+        this.pictures.set(message.id, picture(message, true))
+        return null
+      case 'show': {
+        const shown = this.pictures.get(message.picture)
+        if (shown === undefined) throw new Error('unknown picture')
+        return { type: 'frame', picture: shown }
+      }
+      case 'notice':
+        if (typeof message.text !== 'string') throw new Error('notice without text')
+        return { type: 'notice', text: message.text }
+      case 'state': {
+        const { waiting, working, bottles } = message
+        if (!isCount(waiting) || !isCount(working) || !Array.isArray(bottles) || !bottles.every(isBottle)) {
+          throw new Error('state of the wrong shape')
+        }
+        return { type: 'state', news: { waiting, working, bottles } }
+      }
+      default:
+        return null
+    }
   }
 }
 
-/** `null` is a message of a type this version of the mod does not know. */
-function parse(line: string): Message | null {
-  const message = JSON.parse(line)
-  if (message.v !== VERSION) throw new Error(`unknown version ${message.v}`)
-  if (message.type === 'state') {
-    const { waiting, working, bottles } = message
-    if (!isCount(waiting) || !isCount(working) || !Array.isArray(bottles) || !bottles.every(isBottle)) {
-      throw new Error('state of the wrong shape')
-    }
-    return { type: 'state', news: { waiting, working, bottles } }
-  }
-  if (message.type !== 'frame') return null
-  const { width, height } = message
-  if (!isCount(width) || !isCount(height)) throw new Error('frame without a size')
-  const pixels = Uint8Array.from(atob(message.pixels), byte => byte.charCodeAt(0))
-  if (pixels.length !== width * height * 4) throw new Error('frame of the wrong size')
-  return { type: 'frame', picture: { width, height, pixels } }
+function picture(message: Record<string, unknown>, isPainted: boolean): Picture {
+  const { width, height, pixels: rgba } = message
+  if (!isCount(width) || !isCount(height) || width * height === 0) throw new Error('picture without a size')
+  const pixels = Uint8Array.from(atob(String(rgba)), byte => byte.charCodeAt(0))
+  if (pixels.length !== width * height * 4) throw new Error('picture of the wrong size')
+  return { width, height, pixels, rgba: String(rgba), isPainted }
 }
 
 const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0

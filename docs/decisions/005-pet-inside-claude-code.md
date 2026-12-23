@@ -21,6 +21,8 @@ One JSON object per line, each with a version `v` and a `type`. The [integration
 - **State as data.** The mod never parses text meant for people. A bottle carries the lines `buddy watch` already composes, its urgency and its time, and nothing else about the session.
 - **Only changes are sent.** There is no keep-alive. The pet breathes, so a frame follows every few seconds, and the end of the stream tells the mod that the process is gone.
 
+A pet of the user's own adds messages to this format, see [decision 006](006-your-own-pet.md).
+
 ## Machine output without animation
 
 [AGENTS.md](../../AGENTS.md) asks to keep machine output free of animation and diagnostics. That rule protects output that scripts and agents read. `buddy frames` is a rendering surface, like the screen of `buddy watch`, and animation is its content. The rule still holds in three ways:

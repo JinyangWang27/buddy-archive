@@ -137,19 +137,42 @@ The repository is private. This only works for people who can read it on GitHub,
 | Side pane, with `/pet` | The same at double size if there is room. Fullscreen terminals from 110 columns dock it beside the chat, others place it above the prompt. |
 
 - `/pet-band` hides the band or shows it again. Later sessions keep the choice, sessions that already run do not notice it.
-- The band becomes one line of text when it has fewer than 8 rows or 34 columns. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
+- The band becomes one line of text when the pet and 12 columns of text beside it do not fit. For a species that is below 8 rows or 34 columns. [Your own pet](#your-own-pet) takes 10 rows if there is room, else 8, and as many columns as its shape needs at that height. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
 - The desktop app, VS Code and mobile apps get one line of text.
-- Two options in `/config` set the program (`buddy`) and the species (`sprout`).
+- Three options in `/config` set the program (`buddy`), the species (`sprout`) and the ID of [your own pet](#your-own-pet) (empty).
 - Nothing can be opened from here yet. Use `buddy watch` for that.
+
+### Your own pet
+
+A pet lives in `pets/<id>/` in the [data directory](architecture.md#data-directory), as `pet.json` and a sprite sheet. The ID is the name of the folder, up to 64 letters, digits, `-` and `_`. Set it as the option `pet` of the mod. [Decision 006](decisions/006-your-own-pet.md) explains the design.
+
+Of `pet.json`, Buddy uses only `spritesheetPath`, a path inside the folder. The sheet is a PNG or a lossless WebP, 1536 pixels wide, with a transparent background and 9 to 17 rows of 208 pixels. Each row holds up to 8 frames of 192 pixels and ends at its first empty one.
+
+| Sessions | Row, counted from 0 | Pace |
+| --- | --- | --- |
+| One needs you | 6, waiting | 4 frames a second |
+| None does, and a finished bottle is unopened | 8, review | 2 frames a second |
+| Neither, and one works | 7, running | 4 frames a second |
+| None of these | 0, idle | Once at 4 frames a second, then 4 seconds of rest on the first frame |
+
+- What needs the user comes first, so a finished session hides that others work. The one-line form of the band still counts them. Beside the pet, the bottles take the lines, and the count of working sessions returns once they are opened.
+- A row without frames is replaced by the idle row. The other rows are not used. Buddy records no failures, so nothing selects the failed row.
+- If the pet cannot be read, the species appears, and a line beside it says why. Where the whole line does not fit, only the reason is shown. The one-line form of the band leaves it out. The pet is read when the stream starts. To try again, change an option or start a new session.
+- Where Claude Code can draw images, the pet is a picture, elsewhere a mosaic of block characters of the same size. The types name kitty, Ghostty and, in fullscreen, iTerm2 3.5. In Rex, Claude Code 2.1.357 draws no images. cmux has not been tried. tmux needs `allow-passthrough` and `focus-events`.
 
 ### The stream
 
-The mod runs `buddy frames --species SPECIES` and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A line is sent only if it differs from the last one of its type. The first line is always a frame.
+The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your own, and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A frame, `show` or state is sent only if it differs from the last one. The first line is a frame, or with `--pet` a picture or a notice.
 
 | Type | Field | Meaning |
 | --- | --- | --- |
 | `frame` | `width`, `height` | Size in pixels, currently 20 by 16 |
 | | `pixels` | Base64 of four bytes per pixel, red, green, blue and alpha, row by row from the top. Alpha is 255, or 0 where nothing is drawn. |
+| `picture` | `id` | Number of a picture to keep. Each is sent once, right before it is first shown. Only with `--pet`. |
+| | `width`, `height` | At most 192 by 208. All pictures of a stream have the same size. |
+| | `pixels` | As in a frame, with any alpha |
+| `show` | `picture` | Shows the picture with this ID. Stands in for a frame. |
+| `notice` | `text` | One line for the user, such as why a pet cannot be shown. Frames of the species follow. |
 | `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. |
 | | `working` | Sessions that work |
 | | `bottles` | Unopened bottles, most urgent first, at most 200 |
@@ -158,7 +181,7 @@ Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`
 
 ### What the mod reads
 
-The mod reads the stream, its two options, its own stored choice about the band and `HOME`. It does not read prompts, messages, tool calls, files or the event logs, and it uses no network. The model never sees the pet or its commands.
+The mod reads the stream, its three options, its own stored choice about the band and `HOME`. It does not read prompts, messages, tool calls, files (also not those of a pet) or the event logs, and it uses no network. The model never sees the pet or its commands.
 
 ### Lifecycle
 
@@ -166,7 +189,8 @@ The mod reads the stream, its two options, its own stored choice about the band 
 - Without the binary on the `PATH`, the mod tries `~/.cargo/bin/buddy`.
 - If the child ends, cannot start, does not send a stream of version 1, or has not sent a picture and the state ten seconds after it started, a line of text says so. The mod tries again after one second, then after twice as long each time, up to a minute.
 - The child [ends with its session](architecture.md#the-stream), also when Claude Code is killed.
-- When repaints are refused because the drawing is off screen, the mod soon tries only one in eight.
+- When repaints are refused because the drawing is off screen, the mod soon tries only one in eight. The same goes for finding out whether the terminal shows images.
+- A binary from before `--pet` exits when a pet is set, which ends in the line about being up to date. Without a pet, old and new versions of both work together.
 
 ## Planned
 
