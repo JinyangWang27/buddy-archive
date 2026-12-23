@@ -8,7 +8,7 @@ Buddy is a terminal pet for people who run several coding agents at once. It sit
 
 - `buddy hook claude` records when a Claude Code session works, needs you, finishes or ends. It stores no prompts, messages, tool input or full paths.
 - `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
-- Press Enter to open the most urgent bottle, and `q` to leave.
+- Press Enter to open the most urgent bottle, and `q` to leave. If the session runs in Rex or tmux on this device, Enter also takes you to its pane.
 
 ## Try it
 
@@ -19,7 +19,7 @@ cargo install --path .
 buddy watch
 ```
 
-Then add the [hooks to your Claude Code settings](docs/agent-integration.md#set-it-up). To see a bottle without them, send a payload yourself. This uses a separate data directory:
+Then add the [hooks to your Claude Code settings](docs/agent-integration.md#set-it-up). To see a bottle without them, send a payload yourself. Sent from Rex or tmux, its bottle leads back to the pane you sent it from. This uses a separate data directory:
 
 ```sh
 export BUDDY_HOME="$(mktemp -d)"
@@ -31,7 +31,7 @@ There are five species: `glint` (metal), `sprout` (wood), `ripple` (water), `emb
 
 ## What comes next
 
-Opening a bottle will take you to the pane of its session. After that come `buddy connect` to install the hooks, sync between your devices, and hatching a Buddy with its own name. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
+Next come `buddy connect` to install the hooks, sync between your devices, and hatching a Buddy with its own name. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
 
 ## Design guide
 

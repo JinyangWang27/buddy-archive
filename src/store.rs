@@ -3,17 +3,33 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::events::{Event, Kind, Logs};
+use crate::pane::Pane;
 
 /// How much of the log's end to search for a session's last state, so hooks stay fast.
 const TAIL: u64 = 64 * 1024;
+/// Sessions whose pane is remembered. The one without an event for the longest goes first.
+const PANES: usize = 200;
+/// Longest session ID a pane is remembered for.
+const LONGEST_SESSION: usize = 256;
+
+/// Where a session of this device lives. It stays on the device.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Place {
+    host: String,
+    session: String,
+    #[serde(flatten)]
+    pane: Pane,
+}
 
 pub struct Store {
     home: PathBuf,
@@ -105,6 +121,73 @@ impl Store {
             return Err(io::Error::new(ErrorKind::WriteZero, "event was cut short"));
         }
         Ok(())
+    }
+
+    fn panes(&self) -> PathBuf {
+        self.home.join("panes.json")
+    }
+
+    /// Latest last. A damaged file counts as empty, and the next events fill it again.
+    fn places(&self) -> io::Result<Vec<Place>> {
+        match fs::read(self.panes()) {
+            Ok(text) => Ok(serde_json::from_slice(&text).unwrap_or_default()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The pane this device recorded for one of its own sessions.
+    ///
+    /// The caller checks that the session belongs to this device. The names are only compared,
+    /// because they may come from a synced log.
+    pub fn pane(&self, host: &str, session: &str) -> Option<Pane> {
+        let places = self.places().ok()?;
+        let place = places
+            .into_iter()
+            .find(|p| p.host == host && p.session == session)?;
+        Some(place.pane).filter(Pane::is_valid)
+    }
+
+    /// Remembers where a session lives now, or forgets it when that is unknown.
+    pub fn record_pane(&self, host: &str, session: &str, pane: Option<Pane>) -> io::Result<()> {
+        let place = pane
+            .filter(|_| session.len() <= LONGEST_SESSION)
+            .map(|pane| Place {
+                host: host.into(),
+                session: session.into(),
+                pane,
+            });
+        let is_same = |p: &Place| p.host == host && p.session == session;
+        let is_current = |places: &[Place]| match &place {
+            Some(place) => places.last() == Some(place),
+            None => !places.iter().any(is_same),
+        };
+        if is_current(&self.places()?) {
+            return Ok(());
+        }
+        // Held until the end, so that hooks running at once do not undo each other.
+        let _lock = self.lock_panes()?;
+        let mut places = self.places()?;
+        places.retain(|p| !is_same(p));
+        places.extend(place);
+        places.drain(..places.len().saturating_sub(PANES));
+        // Readers see the old file or the new one, never a part.
+        let draft = self.home.join("panes.json.new");
+        fs::write(&draft, serde_json::to_vec(&places)?)?;
+        fs::rename(&draft, self.panes())
+    }
+
+    /// Waits briefly. A hook must not hang because another one does.
+    fn lock_panes(&self) -> io::Result<File> {
+        let file = File::create(self.home.join("panes.lock"))?;
+        for _ in 0..100 {
+            match file.try_lock() {
+                Ok(()) => return Ok(file),
+                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(2)),
+                Err(TryLockError::Error(e)) => return Err(e),
+            }
+        }
+        Err(io::Error::new(ErrorKind::TimedOut, "panes.lock is busy"))
     }
 
     pub fn reader(&self) -> Reader {
@@ -236,7 +319,6 @@ fn identity(meta: &Metadata) -> Option<(u64, u64)> {
 mod tests {
     use super::*;
     use crate::events::{SCHEMA, State};
-    use std::thread;
     use tempfile::{TempDir, tempdir};
 
     const NOW: u64 = 1_800_000_000_000;
@@ -346,6 +428,78 @@ mod tests {
         let mut reader = store.reader();
         reader.poll();
         assert_eq!(bottles(&reader), ["1"]);
+    }
+
+    fn tmux(number: usize) -> Option<Pane> {
+        Some(Pane::Tmux {
+            pane: format!("%{number}"),
+            socket: "/tmp/tmux/default".into(),
+        })
+    }
+
+    #[test]
+    fn a_pane_follows_its_session_and_is_forgotten_when_unknown() {
+        let (_dir, store) = store();
+        fs::create_dir_all(&store.home).unwrap();
+        store.record_pane("claude", "s", None).unwrap();
+        assert_eq!(fs::read_dir(&store.home).unwrap().count(), 0);
+        for number in [1, 2] {
+            store.record_pane("claude", "s", tmux(number)).unwrap();
+            assert_eq!(store.pane("claude", "s"), tmux(number));
+        }
+        assert_eq!(store.pane("codex", "s"), None);
+        assert_eq!(store.pane("claude", "../s"), None);
+        store.record_pane("claude", "s", None).unwrap();
+        assert_eq!(store.pane("claude", "s"), None);
+    }
+
+    #[test]
+    fn a_damaged_record_is_replaced() {
+        let (_dir, store) = store();
+        fs::create_dir_all(&store.home).unwrap();
+        fs::write(store.panes(), "[{").unwrap();
+        assert_eq!(store.pane("claude", "s"), None);
+        store.record_pane("claude", "s", tmux(1)).unwrap();
+        assert_eq!(store.pane("claude", "s"), tmux(1));
+    }
+
+    #[test]
+    fn only_the_latest_sessions_keep_their_pane() {
+        let (_dir, store) = store();
+        fs::create_dir_all(&store.home).unwrap();
+        let record = |session: &str, n| store.record_pane("claude", session, tmux(n)).unwrap();
+        for n in 0..PANES {
+            record(&n.to_string(), n);
+        }
+        // An event in the oldest session keeps it.
+        record("0", 0);
+        record("new", 7);
+        assert_eq!(store.places().unwrap().len(), PANES);
+        assert_eq!(store.pane("claude", "0"), tmux(0));
+        assert_eq!(store.pane("claude", "1"), None);
+        assert_eq!(store.pane("claude", "new"), tmux(7));
+        let endless = "s".repeat(LONGEST_SESSION + 1);
+        record(&endless, 1);
+        assert_eq!(store.pane("claude", &endless), None);
+    }
+
+    #[test]
+    fn concurrent_hooks_keep_each_others_panes() {
+        let (_dir, store) = store();
+        fs::create_dir_all(&store.home).unwrap();
+        thread::scope(|scope| {
+            for n in 0..8 {
+                let store = &store;
+                scope.spawn(move || {
+                    store
+                        .record_pane("claude", &n.to_string(), tmux(n))
+                        .unwrap()
+                });
+            }
+        });
+        for n in 0..8 {
+            assert_eq!(store.pane("claude", &n.to_string()), tmux(n));
+        }
     }
 
     #[test]

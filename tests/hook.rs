@@ -12,7 +12,17 @@ const SECRET: &str = "do not store this";
 
 /// Runs one hook and checks what must hold for every input. Returns its stderr.
 fn hook(home: &Path, args: &[&str], input: &[u8]) -> String {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_buddy"))
+    hook_in(&[], home, args, input)
+}
+
+/// The same with the variables a terminal sets. Those of the real one are never passed on.
+fn hook_in(terminal: &[(&str, &str)], home: &Path, args: &[&str], input: &[u8]) -> String {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_buddy"));
+    for name in ["REX_BLOCK", "REX_SERVER", "TMUX_PANE", "TMUX"] {
+        command.env_remove(name);
+    }
+    let mut child = command
+        .envs(terminal.iter().copied())
         .arg("hook")
         .args(args)
         .env("BUDDY_HOME", home)
@@ -194,4 +204,60 @@ fn an_unwritable_data_directory_never_disturbs_the_host() {
     let input = json!({"session_id": "s1", "hook_event_name": "Stop"}).to_string();
     let errors = hook(&file.join("home"), &["claude"], input.as_bytes());
     assert!(errors.starts_with("buddy hook: "), "{errors}");
+}
+
+const BLOCK: &str = "block:00000000-0000-7000-8000-000000000001";
+const REX: [(&str, &str); 2] = [
+    ("REX_BLOCK", BLOCK),
+    ("REX_SERVER", "unix:///tmp/rex/server.sock"),
+];
+const TMUX: [(&str, &str); 2] = [("TMUX_PANE", "%12"), ("TMUX", "/tmp/tmux/default,77,0")];
+
+fn stop_in(terminal: &[(&str, &str)], home: &Path) -> String {
+    let input = json!({"session_id": "s1", "cwd": "/tmp/buddy", "hook_event_name": "Stop"});
+    hook_in(terminal, home, &["claude"], input.to_string().as_bytes())
+}
+
+#[test]
+fn the_pane_is_recorded_outside_the_synced_log() {
+    let rex = json!([{
+        "host": "claude", "session": "s1",
+        "terminal": "rex", "block": BLOCK, "server": "unix:///tmp/rex/server.sock",
+    }]);
+    let tmux = json!([{
+        "host": "claude", "session": "s1",
+        "terminal": "tmux", "pane": "%12", "socket": "/tmp/tmux/default",
+    }]);
+    for (terminal, expected) in [(REX, rex), (TMUX, tmux)] {
+        let home = tempdir().unwrap();
+        assert_eq!(stop_in(&terminal, home.path()), "");
+        let panes = fs::read_to_string(home.path().join("panes.json")).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&panes).unwrap(), expected);
+        assert_eq!(fs::read_dir(home.path().join("events")).unwrap().count(), 1);
+        assert_line(&home, "finished");
+        let log = log(&home);
+        for local in ["block", "rex", "%12", "tmux", "pane"] {
+            assert!(!log.contains(local), "{local} in {log}");
+        }
+    }
+}
+
+#[test]
+fn an_unknown_terminal_or_a_malformed_pane_records_nothing() {
+    let malformed = [("REX_BLOCK", "--help")];
+    for terminal in [&[][..], &[("TERM_PROGRAM", "other")], &malformed] {
+        let home = tempdir().unwrap();
+        assert_eq!(stop_in(terminal, home.path()), "");
+        assert_eq!(kinds(&home), ["finished"]);
+        assert!(!home.path().join("panes.json").exists());
+    }
+}
+
+#[test]
+fn a_pane_that_cannot_be_recorded_does_not_cost_the_event() {
+    let home = tempdir().unwrap();
+    fs::create_dir(home.path().join("panes.json")).unwrap();
+    let errors = stop_in(&REX, home.path());
+    assert!(errors.starts_with("buddy hook: "), "{errors}");
+    assert_eq!(kinds(&home), ["finished"]);
 }

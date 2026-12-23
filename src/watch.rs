@@ -12,6 +12,7 @@ use signal_hook::flag;
 
 use crate::beach::{self, Bottle, Scene};
 use crate::events::{Event, Kind, SCHEMA, State};
+use crate::pane::Jumper;
 use crate::species::Species;
 use crate::store::{self, Reader, Store};
 
@@ -105,6 +106,9 @@ struct Watch {
     berths: Berths,
     /// The text on screen and when it goes away.
     message: Option<(Vec<String>, f32)>,
+    /// The event whose text was shown last.
+    shown: Option<String>,
+    jumper: Jumper,
 }
 
 impl Watch {
@@ -116,6 +120,8 @@ impl Watch {
             state: State::default(),
             berths: Berths::default(),
             message: None,
+            shown: None,
+            jumper: Jumper::default(),
         }
     }
 
@@ -153,9 +159,12 @@ impl Watch {
             return;
         }
         let now = store::now();
-        let lines = match self.state.bottles(now).first() {
-            Some(bottle) => match self.open(bottle, now) {
-                Ok(()) => bottle.lines(now),
+        let bottle = self.state.bottles(now).first().copied();
+        let news = bottle.or_else(|| self.still_waiting(reading, now)).cloned();
+        let opened = bottle.map_or(Ok(()), |bottle| self.open(bottle, now));
+        let lines = match &news {
+            Some(event) => match &opened {
+                Ok(()) => event.lines(now),
                 Err(e) => vec![format!("could not open the bottle: {e}")],
             },
             None if reading => return,
@@ -167,9 +176,41 @@ impl Watch {
                 }
             }
         };
+        // An earlier jump must not pull the user away from this text, wherever it leads.
+        self.jumper.cancel();
+        if let Some(event) = &news
+            && opened.is_ok()
+        {
+            self.jump(event);
+        }
+        self.shown = news.map(|event| event.id);
         self.message = Some((lines, t + READING));
         // Read the new event back before the next frame.
         self.last_read = self.last_read.and_then(|read| read.checked_sub(POLL));
+    }
+
+    /// A session that waits although its bottle was opened. While the text of one is still
+    /// on screen, the next one follows, so each of them can be reached.
+    fn still_waiting(&self, reading: bool, now: u64) -> Option<&Event> {
+        let waiting = self.state.waiting(now);
+        let shown = self.shown.as_ref().filter(|_| reading);
+        let next = shown
+            .and_then(|id| waiting.iter().position(|event| event.id == *id))
+            .map_or(0, |i| (i + 1) % waiting.len());
+        waiting.get(next).copied()
+    }
+
+    /// Goes to the session's pane if the session lives on this device and its pane is known.
+    ///
+    /// Events may come from other devices. Nothing in them reaches the command, they only select
+    /// one of the panes this device recorded itself.
+    fn jump(&mut self, event: &Event) {
+        if let Some(store) = &self.store
+            && store.device().is_ok_and(|device| device == event.device)
+            && let Some(pane) = store.pane(&event.host, &event.session)
+        {
+            self.jumper.jump(pane);
+        }
     }
 
     fn open(&self, bottle: &Event, now: u64) -> io::Result<()> {

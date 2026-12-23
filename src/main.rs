@@ -1,6 +1,7 @@
 mod beach;
 mod events;
 mod hook;
+mod pane;
 mod species;
 mod store;
 mod watch;

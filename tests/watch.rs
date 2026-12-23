@@ -4,16 +4,17 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
-use tempfile::tempdir;
+use tempfile::{TempDir, tempdir};
 
 const LIMIT: Duration = Duration::from_secs(5);
 
@@ -124,6 +125,12 @@ fn report(home: &Path) -> String {
 
 /// Starts `buddy watch` in a quiet pane. Returns it with both ends of its terminal.
 fn watch_in_terminal(home: &Path) -> (Child, File, File) {
+    // No jump may ever reach the terminal the tests run in.
+    watch_with_path(home, &home.join("no-commands"))
+}
+
+/// The same, with the only directory in which it can find other programs.
+fn watch_with_path(home: &Path, path: &Path) -> (Child, File, File) {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).unwrap();
     grantpt(&master).unwrap();
     unlockpt(&master).unwrap();
@@ -143,8 +150,10 @@ fn watch_in_terminal(home: &Path) -> (Child, File, File) {
     let child = Command::new(env!("CARGO_BIN_EXE_buddy"))
         .arg("watch")
         .env("BUDDY_HOME", home)
+        .env("PATH", path)
         .stdin(tty.try_clone().unwrap())
         .stdout(tty.try_clone().unwrap())
+        .stderr(tty.try_clone().unwrap())
         .spawn()
         .unwrap();
     (child, tty, File::from(master))
@@ -187,4 +196,341 @@ fn wait(child: &mut Child) -> ExitStatus {
     }
     child.kill().unwrap();
     child.wait().unwrap()
+}
+
+const OWN: &str = "00000000-0000-4000-8000-00000000000a";
+const BLOCK: &str = "block:00000000-0000-7000-8000-000000000001";
+const SESSION: &str = "session:00000000-0000-7000-8000-000000000002";
+const SERVER: &str = "unix:///tmp/a%20b/rex.sock";
+const TOLD: &str = "buddy — waiting for you · 2m ago";
+
+/// A device with one waiting session, and stubs in place of the terminals' commands.
+struct Desk {
+    dir: TempDir,
+}
+
+impl Desk {
+    /// `device` is where the session runs. The device under test is always `OWN`.
+    fn new(device: &str, panes: &str) -> Self {
+        let desk = Self {
+            dir: tempdir().unwrap(),
+        };
+        for dir in ["home/events", "bin"] {
+            fs::create_dir_all(desk.path(dir)).unwrap();
+        }
+        fs::write(desk.path("home/device-id"), OWN).unwrap();
+        fs::write(desk.path("home/panes.json"), panes).unwrap();
+        desk.ask(device, "s1", "buddy", 125);
+        desk
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    fn ask(&self, device: &str, session: &str, project: &str, seconds: u128) {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let at = now.as_millis() - seconds * 1000;
+        let line = format!(
+            "{{\"v\":1,\"id\":\"{device}-{session}\",\"device\":\"{device}\",\
+             \"device_label\":\"laptop\",\"at\":{at},\"host\":\"claude\",\
+             \"session\":\"{session}\",\"project\":\"{project}\",\"kind\":\"needs_you\"}}\n"
+        );
+        let log = self.path(&format!("home/events/{device}.jsonl"));
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)
+            .unwrap();
+        log.write_all(line.as_bytes()).unwrap();
+    }
+
+    /// Notes its arguments on one line, separated by `|`, then goes on with `body`.
+    fn stub(&self, name: &str, body: &str) {
+        let calls = self.path("calls");
+        let script = format!(
+            "#!/bin/sh\nline={name}\nfor arg; do line=\"$line|$arg\"; done\n\
+             echo \"$line\" >>'{}'\necho GARBAGE >&2\n{body}\n",
+            calls.display()
+        );
+        let path = self.path(&format!("bin/{name}"));
+        fs::write(&path, script).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        let calls = fs::read_to_string(self.path("calls")).unwrap_or_default();
+        calls.lines().map(String::from).collect()
+    }
+
+    fn wait_for_calls(&self, count: usize) -> Vec<String> {
+        let deadline = Instant::now() + LIMIT;
+        while self.calls().len() < count && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        self.calls()
+    }
+
+    fn opened(&self) -> usize {
+        let log = self.path(&format!("home/events/{OWN}.jsonl"));
+        let log = fs::read_to_string(log).unwrap_or_default();
+        log.matches(r#""kind":"opened""#).count()
+    }
+
+    fn watch(&self) -> View {
+        let (child, tty, keys) = watch_with_path(&self.path("home"), &self.path("bin"));
+        let output = read_in_background(keys.try_clone().unwrap());
+        assert!(wait_for(&output, b"\x1b[?1049h"), "never drew the view");
+        View {
+            child,
+            _tty: tty,
+            keys,
+            output,
+        }
+    }
+}
+
+struct View {
+    child: Child,
+    _tty: File,
+    keys: File,
+    output: Receiver<u8>,
+}
+
+impl View {
+    fn press(&mut self, key: &[u8]) {
+        self.keys.write_all(key).unwrap();
+    }
+
+    fn shows(&self, text: &str) -> bool {
+        wait_for(&self.output, text.as_bytes())
+    }
+
+    /// Leaves and returns everything drawn since the last text that was waited for.
+    fn quit(mut self) -> String {
+        self.press(b"q");
+        let status = wait(&mut self.child);
+        assert!(status.success(), "{status}");
+        thread::sleep(Duration::from_millis(50));
+        String::from_utf8_lossy(&self.output.try_iter().collect::<Vec<u8>>()).into_owned()
+    }
+}
+
+fn rex_pane(block: &str) -> String {
+    format!(
+        r#"[{{"host":"claude","session":"s1","terminal":"rex","block":"{block}","server":"{SERVER}"}}]"#
+    )
+}
+
+fn tmux_pane(pane: &str) -> String {
+    format!(
+        r#"[{{"host":"claude","session":"s1","terminal":"tmux","pane":"{pane}","socket":"/tmp/t/default"}}]"#
+    )
+}
+
+const NOISE: &str = "echo GARBAGE";
+
+/// Tells which session holds the block, as Rex does.
+fn answer() -> String {
+    format!("case \"$*\" in *inspect*) echo '{{\"session_id\":\"{SESSION}\"}}';; *) {NOISE};; esac")
+}
+
+#[test]
+fn enter_goes_to_the_rex_pane_of_a_local_session() {
+    let desk = Desk::new(OWN, &rex_pane(BLOCK));
+    desk.stub("rex", &answer());
+    let mut view = desk.watch();
+    view.press(b"\r");
+    assert!(view.shows(TOLD));
+    let calls = desk.wait_for_calls(3);
+    view.quit();
+    let rex = format!("rex|-S|{SERVER}|--autostart=false");
+    assert_eq!(
+        calls,
+        [
+            format!("{rex}|focus|-s|{BLOCK}|{BLOCK}"),
+            format!("{rex}|session|inspect|{BLOCK}|--json"),
+            format!("{rex}|do|session.select|session_id={SESSION}"),
+        ]
+    );
+    assert_eq!(desk.opened(), 1);
+}
+
+#[test]
+fn enter_goes_to_the_tmux_pane_of_a_local_session() {
+    let desk = Desk::new(OWN, &tmux_pane("%12"));
+    desk.stub("tmux", NOISE);
+    let mut view = desk.watch();
+    view.press(b"\r");
+    assert!(view.shows(TOLD));
+    let calls = desk.wait_for_calls(1);
+    view.quit();
+    assert_eq!(calls, ["tmux|-S|/tmp/t/default|switch-client|-t|%12"]);
+    assert_eq!(desk.opened(), 1);
+}
+
+#[test]
+fn enter_only_shows_the_text_without_a_pane_of_this_device() {
+    let other = "00000000-0000-4000-8000-00000000000b";
+    for (device, panes) in [
+        // The same host and session ID as a local session, but another device wrote it.
+        (other, rex_pane(BLOCK)),
+        (OWN, "[]".into()),
+        (OWN, rex_pane("--help")),
+        (OWN, tmux_pane("%1;kill-server")),
+    ] {
+        let desk = Desk::new(device, &panes);
+        desk.stub("rex", &answer());
+        desk.stub("tmux", NOISE);
+        let mut view = desk.watch();
+        view.press(b"\r");
+        assert!(view.shows(TOLD), "{panes}");
+        // Time enough for a jump that should not happen.
+        thread::sleep(Duration::from_millis(300));
+        view.quit();
+        assert!(desk.calls().is_empty(), "{device} {panes}");
+        assert_eq!(desk.opened(), 1);
+    }
+}
+
+#[test]
+fn a_missing_failing_or_slow_command_does_not_disturb_the_view() {
+    for body in [
+        None,
+        Some("echo GARBAGE; exit 1"),
+        Some("echo GARBAGE; exec /bin/sleep 10"),
+    ] {
+        let desk = Desk::new(OWN, &rex_pane(BLOCK));
+        if let Some(body) = body {
+            desk.stub("rex", body);
+        }
+        let mut view = desk.watch();
+        view.press(b"\r");
+        assert!(view.shows(TOLD), "{body:?}");
+        let expected = usize::from(body.is_some());
+        assert_eq!(desk.wait_for_calls(expected).len(), expected);
+        // It still draws and answers to keys.
+        let pressed = Instant::now();
+        view.press(b"\r");
+        assert!(view.shows("\x1b["), "{body:?}");
+        let rest = view.quit();
+        assert!(pressed.elapsed() < Duration::from_secs(3), "{body:?}");
+        assert!(!rest.contains("GARBAGE"), "{body:?}");
+        assert_eq!(desk.opened(), 1);
+    }
+}
+
+#[test]
+fn a_session_that_still_waits_can_be_reached_again() {
+    let desk = Desk::new(OWN, &tmux_pane("%12"));
+    desk.stub("tmux", NOISE);
+    let mut view = desk.watch();
+    let call = "tmux|-S|/tmp/t/default|switch-client|-t|%12";
+    for times in 1..=2 {
+        view.press(b"\r");
+        assert_eq!(desk.wait_for_calls(times), vec![call; times]);
+    }
+    assert!(!view.quit().contains("nothing waiting"));
+    assert_eq!(desk.opened(), 1);
+}
+
+#[test]
+fn enter_moves_on_to_the_next_session_that_still_waits() {
+    let one = tmux_pane("%12");
+    let two = one.replace("s1", "s2").replace("%12", "%13");
+    let both = format!("{},{}", one.trim_end_matches(']'), &two[1..]);
+    let desk = Desk::new(OWN, &both);
+    desk.ask(OWN, "s2", "buddy", 65);
+    desk.stub("tmux", NOISE);
+    let mut view = desk.watch();
+    for times in 1..=4 {
+        view.press(b"\r");
+        assert_eq!(desk.wait_for_calls(times).len(), times);
+    }
+    view.quit();
+    let panes: Vec<String> = desk
+        .calls()
+        .iter()
+        .map(|c| c[c.len() - 3..].into())
+        .collect();
+    assert_eq!(panes, ["%12", "%13", "%12", "%13"]);
+    assert_eq!(desk.opened(), 2);
+}
+
+#[test]
+fn a_bottle_that_cannot_be_opened_does_not_move_the_focus() {
+    let desk = Desk::new(OWN, &tmux_pane("%12"));
+    desk.stub("tmux", NOISE);
+    // The session is known from another file, and a directory blocks the log to write to.
+    let log = desk.path(&format!("home/events/{OWN}.jsonl"));
+    fs::rename(&log, desk.path("home/events/older.jsonl")).unwrap();
+    fs::create_dir(&log).unwrap();
+    let mut view = desk.watch();
+    view.press(b"\r");
+    assert!(view.shows("could not open the bottle"));
+    // Time enough for a jump that should not happen.
+    thread::sleep(Duration::from_millis(300));
+    view.quit();
+    assert!(desk.calls().is_empty());
+}
+
+#[test]
+fn a_new_selection_without_a_pane_stops_the_jump_before_it() {
+    for next in ["web — waiting for you · 1m ago", "nothing waiting"] {
+        let desk = Desk::new(OWN, &rex_pane(BLOCK));
+        if next == "nothing waiting" {
+            let log = desk.path(&format!("home/events/{OWN}.jsonl"));
+            let finished = fs::read_to_string(&log).unwrap();
+            fs::write(&log, finished.replace("needs_you", "finished")).unwrap();
+        } else {
+            desk.ask("00000000-0000-4000-8000-00000000000b", "s2", "web", 65);
+        }
+        // The first command only ends once the test allows it.
+        let gate = desk.path("bin/gate");
+        let hold = format!(
+            "while [ ! -e '{}' ]; do /bin/sleep 0.02; done",
+            gate.display()
+        );
+        desk.stub("rex", &format!("{hold}\n{}", answer()));
+        let mut view = desk.watch();
+        view.press(b"\r");
+        assert_eq!(desk.wait_for_calls(1).len(), 1, "{next}");
+        // Any other key puts the text away.
+        view.press(b"x\r");
+        assert!(view.shows(next), "{next}");
+        fs::write(gate, "").unwrap();
+        // Time enough for the commands that should not follow.
+        thread::sleep(Duration::from_millis(300));
+        view.quit();
+        assert_eq!(desk.calls().len(), 1, "{next}");
+    }
+}
+
+#[test]
+fn leaving_the_view_stops_a_command_that_hangs() {
+    for signal in [None, Some(Signal::TERM), Some(Signal::HUP)] {
+        let desk = Desk::new(OWN, &tmux_pane("%12"));
+        let pid = desk.path("pid");
+        // The number only counts once it is complete, so the file appears with it.
+        let note = format!("echo $$ >'{0}.new'; /bin/mv '{0}.new' '{0}'", pid.display());
+        desk.stub("tmux", &format!("{note}; exec /bin/sleep 10"));
+        let mut view = desk.watch();
+        view.press(b"\r");
+        let deadline = Instant::now() + LIMIT;
+        while !pid.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let command: i32 = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+        let left = Instant::now();
+        match signal {
+            None => view.press(b"q"),
+            Some(signal) => kill_process(Pid::from_child(&view.child), signal).unwrap(),
+        }
+        let status = wait(&mut view.child);
+        assert!(status.success(), "{signal:?}: {status}");
+        assert!(left.elapsed() < Duration::from_secs(3), "{signal:?}");
+        // The view has waited for the command, so nothing is left of it, not even a zombie.
+        let gone = test_kill_process(Pid::from_raw(command).unwrap()).is_err();
+        assert!(gone, "{signal:?}: still running");
+    }
 }

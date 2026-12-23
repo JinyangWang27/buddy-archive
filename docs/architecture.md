@@ -10,12 +10,16 @@ flowchart LR
     Other[events/other-device.jsonl] --> Fold
     Fold --> Watch[buddy watch]
     Watch -->|opened| Own
+    Hook -->|pane| Panes[panes.json]
+    Panes --> Watch
+    Watch -->|focus| Terminal[Rex or tmux]
 ```
 
 | Layer | Module | Responsibility |
 | --- | --- | --- |
 | domain | `events` | Event types, the fold and every time limit. Time and IDs come from outside. |
-| infrastructure | `store` | Data directory, device ID, log files, clock and host name. |
+| infrastructure | `store` | Data directory, device ID, log files, pane record, clock and host name. |
+| infrastructure | `pane` | Recognize the terminal pane and run the terminal's commands to focus it. |
 | presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. |
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
 | presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look and scene state. |
@@ -30,8 +34,12 @@ Introduce a trait where substitution or testing needs one. There is none so far.
 | --- | --- | --- |
 | `device-id` | Random ID, created with the first event | Never |
 | `events/<device-id>.jsonl` | One [event](domain-model.md#events) per line, appended only by that device | With a future [transport](sync.md) |
+| `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events | Never |
+| `panes.lock` | Empty, held while a hook replaces `panes.json` | Never |
 
 An append is a single write to a file opened in append mode, so lines from concurrent hooks stay whole. If an earlier write was cut off, the next one starts on a new line. [Decision 004](decisions/004-event-logs.md) records the merge rules.
+
+`panes.json` is replaced as a whole, so readers never see a part. A hook waits at most about 0.2 seconds for the lock, after its event is written. A damaged file counts as empty.
 
 ## The live view
 
@@ -39,7 +47,7 @@ An append is a single write to a file opened in append mode, so lines from concu
 
 A new bottle arrives with the next high water, or with a wave of its own if that is more than 4.5 seconds away. Bottles from before the view opened already lie on the sand. At most five are drawn, fewer in narrow panes, and the most urgent ones go first. In the quiet strip only the Buddy, the lone wave and arriving bottles move.
 
-Enter opens the most urgent bottle and appends an opened event. The text stays until the next key or for 8 seconds, shortened to fit the pane. With no bottles left, Enter says that nothing is waiting and how many sessions are working. Without a terminal, `buddy watch` prints one line per unopened bottle and opens nothing.
+Enter opens the most urgent bottle, appends an opened event and [goes to the session's pane](agent-integration.md#jump-to-the-pane) if this device knows it. The jump runs on its own thread and never holds up the view. The text stays until the next key or for 8 seconds, shortened to fit the pane. With no bottles left, Enter shows a session that still waits again and goes to its pane, without another event. If none waits, it says so and how many sessions are working. Without a terminal, `buddy watch` prints one line per unopened bottle and opens nothing.
 
 ## Planned — skill execution
 

@@ -1,6 +1,6 @@
 # Coding agent integration
 
-`buddy hook claude` is implemented. Everything under [Planned](#planned) is not.
+`buddy hook claude` and the [jump to a session's pane](#jump-to-the-pane) are implemented. Everything under [Planned](#planned) is not.
 
 ## Claude Code hook
 
@@ -61,11 +61,12 @@ Never stored: the full path, prompts, notification text, assistant messages, too
 
 ### Several sessions
 
-- Sessions are keyed by device, host and host session ID, and tracked independently. Two sessions in the same directory are two sessions, but their text looks the same today.
+- Sessions are keyed by device, host and host session ID, and tracked independently. Two sessions in the same directory are two sessions with the same text. On their own device, the [jump](#jump-to-the-pane) tells them apart. On other devices, and without a known pane, nothing does yet.
 - Hooks from several sessions may run at once. Their lines do not interleave.
 - Each session has at most one bottle, for its latest news.
 - The Buddy waves while any session needs the user. Opening a bottle does not stop the waving, the session has to move on.
 - Enter opens needs-you bottles before finished ones, then the oldest.
+- With every bottle opened, Enter shows the session that has waited longest again. Pressed while its text is on screen, it moves on to the next one that waits. This records nothing.
 
 ### Subagents
 
@@ -74,6 +75,41 @@ The hooks reference says that a subagent's tool calls fire the same `PostToolUse
 - `SubagentStop` is not mapped. A subagent that finishes leaves no bottle.
 - While one subagent waits for permission, a tool call finished by another clears the waving too early. Parallel tool calls in the main conversation can do the same.
 - A background subagent that calls a tool after `Stop` removes the finished bottle and marks the session as working. The reference says that its report starts a new turn in the parent session, which should then end with another `Stop`.
+
+### Jump to the pane
+
+With each event it records, the hook also notes the terminal pane it runs in. It reads these environment variables and no others for this:
+
+| Terminal | Variables | Recorded |
+| --- | --- | --- |
+| tmux | `TMUX_PANE`, `TMUX` | Pane ID and socket path |
+| Rex | `REX_BLOCK`, `REX_SERVER` | Block ID and server address |
+
+tmux wins when both are set, because it usually runs inside the other terminal. Elsewhere, or when a value does not have the expected shape, nothing is recorded and an older entry of the session is removed. A pane that cannot be recorded never costs the event.
+
+The record is `panes.json` in the [data directory](architecture.md#data-directory), outside `events/`, and **never syncs**. It keeps the 200 sessions with the latest events.
+
+Opening a bottle looks up its host and session ID there, but only if the bottle's device is this one. Files in `events/` may come from other devices, so nothing in them becomes a command, an argument or a path. They can only select a pane this device recorded itself. Its shape is checked again before use, and the commands run without a shell:
+
+```sh
+tmux -S SOCKET switch-client -t PANE
+
+rex -S SERVER --autostart=false focus -s BLOCK BLOCK
+rex -S SERVER --autostart=false session inspect BLOCK --json
+rex -S SERVER --autostart=false do session.select session_id=SESSION
+```
+
+`rex focus` moves the focus within the session that holds the block. The other two bring that session to the front of the app. `SESSION` is the ID that the second command returns.
+
+The commands run in the background, their output is discarded and they are stopped after five seconds. If the program is missing or fails, only the text appears. Pressing Enter for another session, or with nothing waiting, stops a jump that is still running, and so does leaving the view. If the bottle cannot be opened, the error appears and no jump follows.
+
+The commands follow the help text of Rex 1.0.1 and the tmux manual. Tests run them against stubs. Neither has been tried with a real terminal yet.
+
+- `rex` or `tmux` must be on the `PATH` of `buddy watch`.
+- Rex refuses `session.select` unless Remote Control is on in the app's settings. It is off by default. It also needs exactly one connected app, or `REX_CLIENT` to name one. Otherwise the pane has the focus in its session, but the app may keep showing another session.
+- tmux can only switch a terminal that is attached to the same server. With several attached, tmux chooses one. If tmux runs inside Rex, the Rex pane around it does not get the focus.
+- Pane IDs of a tmux server start again when it restarts. Until its next event, an old session may then lead to the wrong pane.
+- WezTerm, kitty and iTerm are possible later additions.
 
 ### Known limits
 
@@ -87,7 +123,6 @@ The hooks reference says that a subagent's tool calls fire the same `PostToolUse
 
 | Surface | Planned contract |
 | --- | --- |
-| Pane focus | Opening a bottle focuses the pane of its session. See [step 2](roadmap.md#v01). |
 | Host adapter | Install and remove hooks with consent. Codex after Claude Code. |
 | CLI | Human output by default. JSON for scripts. Diagnostics go to stderr. |
 | MCP server | Typed access to status and learned skills over stdio. Reserve stdout for protocol messages. |

@@ -162,11 +162,20 @@ impl State {
         bottles
     }
 
-    /// Whether any session waits for the user, also after its bottle was opened.
-    pub fn needs_you(&self, now: u64) -> bool {
-        self.sessions
+    /// Sessions that wait for the user, longest first, also after their bottles were opened.
+    pub fn waiting(&self, now: u64) -> Vec<&Event> {
+        let mut waiting: Vec<&Event> = self
+            .sessions
             .values()
-            .any(|s| s.last.needs_you() && s.last.age(now) < EXPIRY)
+            .map(|s| &s.last)
+            .filter(|last| last.needs_you() && last.age(now) < EXPIRY)
+            .collect();
+        waiting.sort_by_key(|last| (Reverse(last.age(now)), &last.id));
+        waiting
+    }
+
+    pub fn needs_you(&self, now: u64) -> bool {
+        !self.waiting(now).is_empty()
     }
 
     pub fn working(&self, now: u64) -> usize {
@@ -247,6 +256,19 @@ mod tests {
         let state = fold(vec![opened("a", "2", "1"), ask]);
         assert!(ids(&state, NOW).is_empty());
         assert!(state.needs_you(NOW));
+    }
+
+    #[test]
+    fn sessions_that_wait_are_listed_longest_first_even_when_opened() {
+        let state = fold(vec![
+            event("a", "s1", "1", NOW - 1, Kind::NeedsYou),
+            event("a", "s2", "2", NOW - 9, Kind::Finished),
+            event("b", "s3", "3", NOW - 5, Kind::NeedsYou),
+            opened("a", "4", "3"),
+        ]);
+        let waiting = state.waiting(NOW);
+        let ids: Vec<&str> = waiting.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["3", "1"]);
     }
 
     #[test]
