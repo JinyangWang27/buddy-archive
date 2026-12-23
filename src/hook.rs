@@ -16,11 +16,52 @@ struct Payload {
     hook_event_name: String,
     session_id: String,
     cwd: Option<String>,
+    /// Only Claude Code sends it.
     notification_type: Option<String>,
+    /// Only compared with the one tool that asks the user something.
+    tool_name: Option<String>,
+}
+
+/// An agent program that runs `buddy hook`.
+#[derive(Clone, Copy)]
+enum Host {
+    Claude,
+    Codex,
+}
+
+impl Host {
+    fn from_name(name: &str) -> Option<Self> {
+        [Self::Claude, Self::Codex]
+            .into_iter()
+            .find(|host| host.name() == name)
+    }
+
+    /// Part of a session's identity, in the log and in the pane record.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+        }
+    }
+
+    fn kind(self, payload: &Payload) -> Option<Kind> {
+        match self {
+            Self::Claude => payload.claude_kind(),
+            Self::Codex => payload.codex_kind(),
+        }
+    }
+
+    fn pane(self) -> Option<Pane> {
+        match self {
+            Self::Claude => Pane::from_env(),
+            // Its hooks may run in a server that several terminals share.
+            Self::Codex => Pane::from_env_of_terminal_host(),
+        }
+    }
 }
 
 impl Payload {
-    fn kind(&self) -> Option<Kind> {
+    fn claude_kind(&self) -> Option<Kind> {
         match self.hook_event_name.as_str() {
             "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure" => Some(Kind::Working),
             "Notification" => match self.notification_type.as_deref()? {
@@ -32,6 +73,21 @@ impl Payload {
             },
             "Stop" => Some(Kind::Finished),
             "SessionEnd" => Some(Kind::Ended),
+            _ => None,
+        }
+    }
+
+    fn codex_kind(&self) -> Option<Kind> {
+        match self.hook_event_name.as_str() {
+            "UserPromptSubmit" | "PostToolUse" => Some(Kind::Working),
+            "PermissionRequest" => Some(Kind::NeedsYou),
+            // Codex waits for the answers before this tool returns.
+            "PreToolUse" if self.tool_name.as_deref() == Some("request_user_input") => {
+                Some(Kind::NeedsYou)
+            }
+            "Stop" => Some(Kind::Finished),
+            // The user stopped the turn, so it neither works nor waits, and there is no news to read.
+            "Interrupt" | "SessionEnd" => Some(Kind::Ended),
             _ => None,
         }
     }
@@ -59,35 +115,36 @@ pub fn run(host: Option<&str>) {
 fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
     let mut input = Vec::new();
     io::stdin().read_to_end(&mut input)?;
-    let host = host.unwrap_or_default();
-    if host != "claude" {
-        return Err(format!("unknown host {host:?}, expected claude").into());
-    }
+    let name = host.unwrap_or_default();
+    let host = Host::from_name(name)
+        .ok_or_else(|| format!("unknown host {name:?}, expected claude or codex"))?;
     let payload: Payload = serde_json::from_slice(&input)?;
-    let Some(kind) = payload.kind() else {
+    let Some(kind) = host.kind(&payload) else {
         return Ok(());
     };
     let store = Store::from_env().ok_or("no home directory")?;
     let device = store.device()?;
     let now = store::now();
     if payload.is_tool_call() {
-        let last = store.last_state(&device, host, &payload.session_id);
+        let last = store.last_state(&device, host.name(), &payload.session_id);
         if !work_is_news(last.as_ref(), now) {
             return Ok(());
         }
     }
+    // Before the event, so that nobody opens the bottle while the record still names an older pane.
+    // Whatever goes wrong here must not cost the event, so the error waits until it is written.
+    let pane = store.record_pane(host.name(), &payload.session_id, host.pane());
     store.append(&Event {
         schema: SCHEMA,
         id: store::new_id(),
         device,
         device_label: store::device_label(),
         at: now,
-        host: host.into(),
+        host: host.name().into(),
         project: payload.project(),
         session: payload.session_id.clone(),
         kind,
     })?;
-    // Last, so that nothing that goes wrong here can cost the event.
-    store.record_pane(host, &payload.session_id, Pane::from_env())?;
+    pane?;
     Ok(())
 }

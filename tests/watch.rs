@@ -749,6 +749,29 @@ fn open_stays_when_the_bottle_is_from_the_session_it_was_called_from() {
 }
 
 #[test]
+fn open_goes_to_the_codex_session_even_if_it_has_the_id_of_the_calling_one() {
+    let pane = tmux_pane("%12").replace("s1", HERE);
+    for (panes, jump, calls) in [
+        (pane.replace("claude", "codex"), "done", 1),
+        // This pane belongs to the Claude Code session with the same ID.
+        (pane, "unknown", 0),
+    ] {
+        let desk = Desk::new(OWN, &panes);
+        desk.stub("tmux", NOISE);
+        let log = desk.path(&format!("home/events/{OWN}.jsonl"));
+        fs::remove_file(&log).unwrap();
+        desk.note(OWN, NEXT, HERE, "web", "needs_you", 5);
+        let line = fs::read_to_string(&log).unwrap();
+        fs::write(&log, line.replace("claude", "codex")).unwrap();
+        let answer = desk.answer(&["--from", HERE]);
+        let text = "codex · web · laptop — waiting for you · just now";
+        assert_eq!(answer["lines"][0], text);
+        assert_eq!(answer["jump"], jump);
+        assert_eq!(desk.calls().len(), calls);
+    }
+}
+
+#[test]
 fn open_moves_on_through_the_sessions_that_still_wait() {
     let desk = Desk::new(OWN, "[]");
     fs::remove_file(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();

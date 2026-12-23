@@ -1,15 +1,16 @@
 # Buddy
 
-Buddy is a triage tool for people who run several coding agents at once, and it happens to be a pet. It lives inside Claude Code, or in a pane of its own, and shows you which session is waiting for you.
+Buddy is a triage tool for people who run several coding agents at once, and it happens to be a pet. It lives inside Claude Code, or in a pane of its own, and shows you which Claude Code or Codex session is waiting for you.
 
-**Early stage.** Buddy works with Claude Code on one device. You add the hooks yourself.
+**Early stage.** Buddy works with Claude Code and Codex on one device. You add the hooks yourself.
 
 ## What works today
 
 - `buddy hook claude` records when a Claude Code session works, needs you, finishes or ends. It stores no prompts, messages, tool input or full paths.
+- `buddy hook codex` does the same for Codex sessions. It has not been tried with a live session yet.
 - `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
 - A mod shows the same pet inside Claude Code, above the prompt or in a side pane, with a line for each bottle.
-- In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex or tmux on this device, it also takes you to its pane.
+- In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex or tmux on this device, it also takes you to its pane. Codex sessions need [`codex --no-daemon`](docs/agent-integration.md#the-pane-of-a-codex-session) for that.
 
 ## Try it
 
@@ -20,7 +21,7 @@ cargo install --path .
 buddy watch
 ```
 
-Then add the [hooks to your Claude Code settings](docs/agent-integration.md#set-it-up). To see a bottle without them, send a payload yourself. Sent from Rex or tmux, its bottle leads back to the pane you sent it from. This uses a separate data directory:
+Then add the [hooks to your Claude Code settings](docs/agent-integration.md#set-it-up), the [hooks for Codex](docs/agent-integration.md#add-the-codex-hooks), or both. Codex asks you to trust them in `/hooks` before it runs them. To see a bottle without them, send a payload yourself. Sent from Rex or tmux, its bottle leads back to the pane you sent it from. This uses a separate data directory:
 
 ```sh
 export BUDDY_HOME="$(mktemp -d)"
@@ -55,13 +56,13 @@ Then set "Your own pet" to `my-pet` in `/config`. Read more about [the layout an
 
 ## What comes next
 
-Next come sync between your devices, Codex sessions, a strip that opens beside sessions in Rex and cmux, and `buddy connect` to install the hooks. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
+Next come sync between your devices, a strip that opens beside sessions in Rex and cmux, and `buddy connect` to install the hooks. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
 
 ## Design guide
 
 - [Roadmap and acceptance criteria](docs/roadmap.md)
 - [Architecture](docs/architecture.md) and [domain model](docs/domain-model.md)
-- [Claude Code hook, mod and planned integrations](docs/agent-integration.md)
+- [Claude Code and Codex hooks, mod and planned integrations](docs/agent-integration.md)
 - [Sync](docs/sync.md), planned
 - [Progression](docs/progression.md) and [skill execution](docs/skills.md), planned
 - [Contributing](CONTRIBUTING.md) and [agent instructions](AGENTS.md)

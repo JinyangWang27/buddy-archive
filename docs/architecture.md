@@ -4,7 +4,7 @@ Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `b
 
 ```mermaid
 flowchart LR
-    Host[Claude Code] -->|payload on stdin| Hook[buddy hook claude]
+    Host[Claude Code or Codex] -->|payload on stdin| Hook[buddy hook]
     Hook -->|append| Own[events/this-device.jsonl]
     Own --> Fold[Fold]
     Other[events/other-device.jsonl] --> Fold
@@ -27,9 +27,9 @@ flowchart LR
 | domain | `events` | Event types, the fold, what to open next and every time limit. Time and IDs come from outside. |
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
 | infrastructure | `store` | Data directory, device ID, log files, pane record, files of a pet, clock and host name. |
-| infrastructure | `pane` | Recognize the terminal pane and run the terminal's commands to focus it. |
+| infrastructure | `pane` | Recognize the terminal pane, check that it is the host's own and run the terminal's commands to focus it. |
 | application | `open` | Open the next bottle and find its pane, shared by `buddy watch` and `buddy open`. Also the JSON answer of `buddy open`. |
-| presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. |
+| presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. The hosts share one handler and differ in their event names and in when a pane counts. |
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
 | presentation | `frames` | The pet and the state as a stream for the mod. Clock and process end stay here. |
 | presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look and scene state. The pet without the beach is one of time, look and pose. |

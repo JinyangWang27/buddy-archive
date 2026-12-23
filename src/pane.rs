@@ -18,6 +18,9 @@ use crate::store::is_id;
 
 /// How long the terminal's commands may take together before they are given up.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// How long looking at the processes may take. Some hooks have a second in total.
+#[cfg(unix)]
+const GLANCE: Duration = Duration::from_millis(500);
 /// Longest server address or socket path worth keeping.
 const LONGEST: usize = 1024;
 
@@ -38,6 +41,12 @@ impl Pane {
     /// The pane this process runs in, if its terminal is known.
     pub fn from_env() -> Option<Self> {
         Self::from_vars(|name| env::var(name).ok().filter(|value| !value.is_empty()))
+    }
+
+    /// The same for a host that may run hooks in a background server. The server keeps the variables of
+    /// the terminal that happened to start it, so they only count if the host itself has a terminal.
+    pub fn from_env_of_terminal_host() -> Option<Self> {
+        Self::from_env().filter(|_| host_has_terminal())
     }
 
     fn from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
@@ -124,6 +133,41 @@ impl Pane {
     }
 }
 
+/// Whether the process that started this hook is attached to a terminal. The hook itself never is,
+/// because the host gives it a session of its own.
+#[cfg(unix)]
+fn host_has_terminal() -> bool {
+    let mut command = Command::new("ps");
+    command.args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "tty="]);
+    let deadline = Instant::now() + GLANCE;
+    let leader = rustix::process::getpgrp().as_raw_nonzero().get();
+    run(command, deadline, &AtomicBool::new(false))
+        .is_some_and(|table| parent_has_terminal(&String::from_utf8_lossy(&table), leader))
+}
+
+#[cfg(not(unix))]
+fn host_has_terminal() -> bool {
+    false
+}
+
+/// Looks up the parent of `leader` in lines of process ID, parent ID and terminal. Only the parent
+/// counts. A server without a terminal may itself have been started by a program that has one.
+#[cfg(unix)]
+fn parent_has_terminal(table: &str, leader: i32) -> bool {
+    let find = |wanted: i32| {
+        table.lines().find_map(|line| {
+            let mut fields = line.split_whitespace();
+            let pid: i32 = fields.next()?.parse().ok()?;
+            let parent: i32 = fields.next()?.parse().ok()?;
+            (pid == wanted).then(|| (parent, fields.next().unwrap_or_default()))
+        })
+    };
+    // Without a terminal, the column holds `?`, `??` or `-`.
+    find(leader)
+        .and_then(|(parent, _)| find(parent))
+        .is_some_and(|(_, terminal)| terminal.contains(char::is_alphanumeric))
+}
+
 fn has_id(text: &str, prefix: &str) -> bool {
     text.strip_prefix(prefix).is_some_and(is_id)
 }
@@ -141,11 +185,17 @@ fn run(mut command: Command, deadline: Instant, cancelled: &AtomicBool) -> Optio
         .ok()?;
     let stdout = child.stdout.take();
     // Read along, a full pipe would stop the command.
-    let reader = thread::spawn(move || {
+    let reader = thread::Builder::new().spawn(move || {
         let mut output = Vec::new();
         let _ = stdout?.take(1024 * 1024).read_to_end(&mut output);
         Some(output)
     });
+    // Without a thread to spare there is no answer, which must not end the caller.
+    let Ok(reader) = reader else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    };
     loop {
         match child.try_wait() {
             Ok(Some(status)) if !status.success() => return None,
@@ -239,6 +289,22 @@ mod tests {
         ];
         assert_eq!(pane(&inside), Some(tmux));
         assert_eq!(pane(&[]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_parent_of_the_hook_decides_whether_there_is_a_terminal() {
+        // A hook at 30, its host at 20 and the terminal program that started the host at 10.
+        let table = |host: &str| format!("  1 0 ??\n 10 1 ttys001\n 20 10 {host}\n 30 20 ??\n");
+        for terminal in ["ttys002", "pts/3"] {
+            assert!(parent_has_terminal(&table(terminal), 30), "{terminal}");
+        }
+        for none in ["??", "?", "-", ""] {
+            assert!(!parent_has_terminal(&table(none), 30), "{none}");
+        }
+        for broken in ["", "garbage", "30", "30 20 ttys002", "30 x ttys002"] {
+            assert!(!parent_has_terminal(broken, 30), "{broken}");
+        }
     }
 
     #[cfg(unix)]

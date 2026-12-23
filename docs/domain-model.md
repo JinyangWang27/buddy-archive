@@ -8,7 +8,7 @@
 | Event | Unique event ID and schema version | Never changes once written. Counts once, however often it is read. |
 | Session | Device, host and host session ID | All its events come from one device, in the order of that device's file. |
 | Bottle | ID of the event that left it | At most one per session, for its latest needs-you or finished state. |
-| Pane | Host and host session ID, on one device | Comes only from the environment of this device's own hook. Never syncs, and never part of an event. |
+| Pane | Host and host session ID, on one device | Comes only from the environment of this device's own hook, for Codex only if [that environment is the session's own](agent-integration.md#the-pane-of-a-codex-session). Never syncs, and never part of an event. |
 | Species | Stable catalog key | Appearance and animations never grant permissions. |
 
 ### Events
@@ -19,7 +19,7 @@
 | `id` | Unique event ID |
 | `device`, `device_label` | Device ID, and host name without domain |
 | `at` | Milliseconds since the Unix epoch by the writer's clock |
-| `host`, `session` | `claude`, and the host's session ID |
+| `host`, `session` | `claude` or `codex`, and the host's session ID |
 | `project` | Last part of the session's working directory |
 | `kind` | `working`, `needs_you`, `finished`, `ended` or `opened` |
 | `bottle` | Only for `opened`, the ID of the event whose bottle was opened |
@@ -33,7 +33,7 @@ An opened event carries the host, session and project of its bottle. Its device 
 | `working` | Works | Removed |
 | `needs_you` | Waits for the user, and the Buddy waves | Replaced by a needs-you bottle |
 | `finished` | Rests | Replaced by a finished bottle |
-| `ended` | Over | A needs-you bottle is removed, a finished one stays |
+| `ended` | Over, or its turn was interrupted in Codex | A needs-you bottle is removed, a finished one stays |
 | `opened` | Unchanged, so the Buddy keeps waving | Removed on every device |
 
 These limits live in `src/events.rs`:
