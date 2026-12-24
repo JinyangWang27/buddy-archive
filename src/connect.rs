@@ -127,6 +127,17 @@ impl Host {
         cautions
     }
 
+    /// What may still be missing although every entry is there.
+    fn reminder(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => None,
+            Self::Codex => Some(
+                "Buddy cannot see whether Codex trusts these hooks. If no events arrive, open /hooks in \
+                 Codex and trust them.",
+            ),
+        }
+    }
+
     /// What is left to the user after the change.
     fn next_steps(self, changes: &[Change]) -> Vec<&'static str> {
         match self {
@@ -184,20 +195,23 @@ pub fn connect(request: &Request) -> io::Result<()> {
     change(
         request,
         "Buddy is already connected. Nothing to change in",
+        request.host.reminder(),
         |settings| entries::connect(settings, host, entries, &command),
     )
 }
 
 pub fn disconnect(request: &Request) -> io::Result<()> {
-    change(request, "Buddy has no entries in", |settings| {
+    change(request, "Buddy has no entries in", None, |settings| {
         entries::disconnect(settings, request.host.name())
     })
 }
 
-/// Shows what `edit` would do to the settings, asks, and does it.
+/// Shows what `edit` would do to the settings, asks, and does it. If that is nothing, it says so, followed
+/// by the reminder.
 fn change(
     request: &Request,
     nothing_to_do: &str,
+    reminder: Option<&str>,
     edit: impl FnOnce(&mut Map<String, Value>) -> Result<Vec<Change>, String>,
 ) -> io::Result<()> {
     let path = match &request.file {
@@ -229,7 +243,11 @@ fn change(
 
     let mut out = io::stdout();
     if changes.is_empty() {
-        return writeln!(out, "{nothing_to_do} {}.", file.named().display());
+        writeln!(out, "{nothing_to_do} {}.", file.named().display())?;
+        if let Some(reminder) = reminder {
+            writeln!(out, "{reminder}")?;
+        }
+        return Ok(());
     }
     let new = render(&settings, old.unwrap_or("\n"))?;
     preview(&mut out, &file, &changes, is_laid_out_anew)?;

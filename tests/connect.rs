@@ -685,7 +685,10 @@ fn a_binary_with_another_name_or_an_unusual_path() {
         fs::create_dir(&directory).unwrap();
         let start = |name: &str| {
             let program = directory.join(name);
-            fs::copy(BUDDY, &program).unwrap();
+            // Only once. macOS may kill a program whose file was written again after it ran.
+            if !program.exists() {
+                fs::copy(BUDDY, &program).unwrap();
+            }
             let mut command = Command::new(program);
             let like = setup.command(&[]);
             for (name, value) in like.get_envs() {
@@ -765,4 +768,27 @@ fn disconnecting_says_which_hooks_of_others_codex_may_ask_about_again() {
     let ran = setup.run(&["disconnect", "codex"]);
     let caution = "Hooks of others move up in Stop. Codex remembers trust by place";
     assert!(!ran.ok && ran.out.contains(caution), "{}", ran.out);
+}
+
+#[test]
+fn a_repeated_connection_reminds_of_trust_only_in_codex() {
+    both(|host| {
+        let setup = Setup::new(host);
+        assert_eq!(setup.ok(&["disconnect", host.name]).lines().count(), 1);
+        setup.ok(&["connect", host.name, "--yes"]);
+        let text = setup.text();
+        let settings = setup.settings();
+        let mut expected = format!(
+            "Buddy is already connected. Nothing to change in {}.\n",
+            settings.display()
+        );
+        if host.name == "codex" {
+            expected += "Buddy cannot see whether Codex trusts these hooks. If no events arrive, open \
+                         /hooks in Codex and trust them.\n";
+        }
+        // Without a terminal, a question would fail.
+        assert_eq!(setup.ok(&["connect", host.name]), expected);
+        assert_eq!(setup.text(), text);
+        assert_eq!(setup.files(), [host.file]);
+    });
 }

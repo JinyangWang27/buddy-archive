@@ -234,7 +234,7 @@ It works like [`buddy connect claude`](#set-it-up), with the same options, the s
 - Buddy's own entries have the arguments `hook codex`.
 - You have to trust the entries in Codex, see below.
 
-**Trust.** Codex runs a hook only after you have reviewed and trusted it. Start Codex, open `/hooks`, and review and trust the entries. **Buddy cannot do this for you and never records trust.** It never opens `config.toml`, where Codex keeps it.
+**Trust.** Codex runs a hook only after you have reviewed and trusted it. Start Codex, open `/hooks`, and review and trust the entries. **Buddy cannot do this for you and never records trust.** It never opens `config.toml`, where Codex keeps it. So it cannot see whether you trusted the entries, and `connect` reminds you of `/hooks` also when they are all there already.
 
 - By the source of 0.179.0, Codex stores a hash of each trusted hook under the path of its file, its event and its place in the list. The hash covers the command, so an entry that `connect` changes, for example to another path, has to be trusted again. The preview says so before the question.
 - `connect` adds its entries at the end of an event's list, so hooks of others keep their place and their trust.
