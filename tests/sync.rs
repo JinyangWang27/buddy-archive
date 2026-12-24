@@ -715,6 +715,41 @@ fn the_ssh_command_of_the_user_runs_and_is_told_to_open_no_window() {
 
 #[cfg(unix)]
 #[test]
+fn a_login_from_the_environment_of_one_session_is_not_used() {
+    let world = World::new();
+    let a = world.device("a");
+    let (ssh, seen) = (world.dir.path().join("ssh"), world.dir.path().join("seen"));
+    // What git starts sees what a credential helper would see.
+    let names = [
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+    ];
+    let shown: Vec<String> = names
+        .iter()
+        .map(|name| format!("${{{name}:-none}}"))
+        .collect();
+    script(
+        &ssh,
+        &format!(
+            "echo \"{}\" >> '{}'\nexit 1",
+            shown.join(" "),
+            seen.display()
+        ),
+    );
+    let mut sync = a.command(&["sync", "git", "git@events.invalid:a.git"]);
+    sync.env("GIT_SSH_COMMAND", &ssh);
+    for name in names {
+        sync.env(name, "of-another-account");
+    }
+    failure(output(&mut sync));
+    let seen = fs::read_to_string(seen).unwrap();
+    assert!(seen.starts_with("none none none none\n"), "{seen}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_signal_ends_the_sync_and_what_git_started() {
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
     let world = World::new();
