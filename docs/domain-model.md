@@ -38,6 +38,8 @@ An opened event carries the host, session and project of its bottle. Its device 
 | `ended` | Over, or its turn was interrupted in Codex | A needs-you bottle is removed, a finished one stays |
 | `opened` | Unchanged, so the Buddy keeps waving | Removed on every device |
 
+**Which bottle comes first** One rule in `src/events.rs` orders every list of bottles and every choice of one. Bottles of sessions that need you come first, the longest wait before the others. Then come the finished ones, the latest first, because you want what has just finished and old ones are stale. If two events have the same time, the lower event ID goes first. The order in which logs are read plays no part.
+
 These limits live in `src/events.rs`:
 
 | Limit | Value | Effect |

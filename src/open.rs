@@ -165,7 +165,13 @@ fn answer(from: Option<&str>, after: Option<&str>) -> io::Result<Answer> {
     };
     let mut reader = store.reader();
     reader.poll();
-    let state = State::fold(reader.logs());
+    let mut state = State::fold(reader.logs());
+    // Its user has just read that reply. It would often be the latest news, and lead nowhere.
+    if let Some(session) = from
+        && let Some(device) = store.known_device()
+    {
+        state.hide_finished(&device, "claude", session);
+    }
     let now = store::now();
     let is_here = |event: &Event| {
         // Only Claude Code sessions call this. Another host's session may have the same ID.

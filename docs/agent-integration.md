@@ -110,7 +110,7 @@ Never stored: the host name, the full path, prompts, notification text, assistan
 - Hooks from several sessions may run at once. Their lines do not interleave.
 - Each session has at most one bottle, for its latest news.
 - The Buddy waves while any session needs the user. Opening a bottle does not stop the waving, the session has to move on.
-- Enter in `buddy watch` opens needs-you bottles before finished ones, then the oldest. [`buddy open`](#open-from-a-program) follows the same rule.
+- Enter in `buddy watch` opens needs-you bottles first, the longest wait before the others, and then finished ones, the latest first. Every list and [`buddy open`](#open-from-a-program) follow the [same rule](domain-model.md#state).
 - With every bottle opened, Enter shows the session that has waited longest again. Pressed while its text is on screen, it moves on to the next one that waits. This records nothing.
 
 ### Subagents
@@ -174,8 +174,8 @@ The commands follow the help text of Rex 1.0.1 and cmux 0.65.2 and the tmux manu
 
 | Option | Meaning |
 | --- | --- |
-| `--from=ID` | The Claude Code session it is called from. The bottle of that session opens without a jump. With every bottle opened, the sessions that wait after it come first. |
-| `--after=ID` | The `id` of the last answer. With every bottle opened, the next session that waits follows. |
+| `--from=ID` | The Claude Code session it is called from. Its own finished bottle is left out, as in [the stream](#the-stream), and one that waits opens without a jump. With every bottle opened, the sessions that wait after it come first. |
+| `--after=ID` | The `id` of the last answer. With every bottle opened, the next session that waits follows. While there are bottles, it changes nothing. |
 
 Both take a UUID and nothing else. They are only compared with what the logs hold.
 
@@ -372,7 +372,7 @@ Then type `/reload-plugins` in sessions that are open, or start them again. Upda
 
 | Where | What it shows |
 | --- | --- |
-| Band above the prompt | The pet and one line per unopened bottle, waiting ones first and in bold. What does not fit is counted as `+2 more`. The finished bottle of the session itself is left out. Without bottles, it says how many sessions wait and work. The [level](#the-level) stands beside the button. |
+| Band above the prompt | The pet and one line per unopened bottle, waiting ones first and in bold, then the latest finished ones. What does not fit is counted as `+2 more`. The finished bottle of the session itself is left out. Without bottles, it says how many sessions wait and work. The [level](#the-level) stands beside the button. |
 | Side pane, with `/pet` | The same at double size if there is room, and the level with the XP. Fullscreen terminals from 110 columns dock it beside the chat, others place it above the prompt. |
 
 - `/pet-band` hides the band or shows it again. Later sessions keep the choice, and sessions that already run follow within about three seconds.
@@ -397,7 +397,7 @@ The band shows the [level](progression.md) and a bar of the way to the next one,
 - The button is there while a bottle is unopened or a session still waits. It takes one line from the bottles.
 - In a fullscreen terminal, click it. Everywhere in the terminal, `ctrl+x tab` moves the keys to the band or the pane, then Enter or `o` presses it. Outside fullscreen, Claude Code does not read the mouse.
 - The desktop app, VS Code and mobile apps get the button too, by the types of the mod API. This has not been tried there. The jump happens on the machine that runs the session.
-- The session you are in does not show its own finished bottle, because you have just read that reply. Other sessions, `buddy watch` and `buddy open` still have it, so opening may take it although it is not listed. That goes nowhere. If the session itself waits for you, it says so like any other.
+- The session you are in does not show its own finished bottle, because you have just read that reply. Opening from that session leaves it out as well. Other sessions and `buddy watch` still have it. If the session itself waits for you, it says so like any other.
 - With every bottle opened, it goes to a session that still waits. Used again within a minute, it moves on to the next one.
 - A single bottle cannot be chosen yet.
 
@@ -434,7 +434,7 @@ The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your
 | `notice` | `text` | One line for the user, such as why a pet cannot be shown. Frames of the species follow. |
 | `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. |
 | | `working` | Sessions that work |
-| | `bottles` | Unopened bottles, most urgent first, at most 200. With `--from`, without the finished bottle of that Claude Code session on this device, which then does not change the pose either. |
+| | `bottles` | Unopened bottles, at most 200, in the [order](domain-model.md#state) in which they open: the longest wait first, then the latest finished. With `--from`, without the finished bottle of that Claude Code session on this device, which then does not change the pose either. |
 | `level` | `level`, `xp` | The [level](progression.md) and the total XP |
 | | `level_xp`, `next_level_xp` | The totals at which this level started and the next one starts |
 | | `rose` | `true` if this message brings a higher level than every one before it in this stream, also if it skips some. The first message is never a rise. A message about more XP in the same level says `false`, which does not end the moment. The reader decides how long that lasts. |

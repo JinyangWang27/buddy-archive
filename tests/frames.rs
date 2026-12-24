@@ -279,6 +279,30 @@ fn a_stream_that_starts_while_a_session_waits_waves_at_once() {
 }
 
 #[test]
+fn a_state_lists_the_longest_wait_and_then_the_latest_finish() {
+    for (one, other) in [("a", "b"), ("b", "a")] {
+        let home = tempdir().unwrap();
+        let start = now();
+        for (device, session, kind, minutes) in [
+            (one, "s1", "finished", 600),
+            (one, "s2", "finished", 1),
+            (one, "s3", "needs_you", 2),
+            (other, "s4", "finished", 30),
+            (other, "s5", "needs_you", 20),
+        ] {
+            let at = start - minutes * 60_000;
+            record(home.path(), device, session, kind, at);
+        }
+        let state = Stream::start(home.path(), &[]).state();
+        let bottles = state["bottles"].as_array().unwrap();
+        let ages = bottles
+            .iter()
+            .map(|bottle| (start - bottle["at"].as_u64().unwrap()) / 60_000);
+        assert_eq!(ages.collect::<Vec<_>>(), [20, 2, 1, 30, 600]);
+    }
+}
+
+#[test]
 fn a_state_carries_the_two_hundred_most_urgent_bottles() {
     let home = tempdir().unwrap();
     let at = now();
