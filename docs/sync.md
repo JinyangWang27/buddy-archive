@@ -21,6 +21,8 @@ This remembers the repository and syncs. From then on, Buddy [syncs by itself](#
 
 Buddy runs your own `git`, version 2.31 or later, with your credential helper and ssh setup. Git itself does not ask for a password, neither in the terminal nor in a window of an askpass program. A sync without access fails, so set it up first. Two others may still ask. A credential helper can open a window of its own. `ssh` opens none (from OpenSSH 8.4 on), but it can ask in the terminal for the passphrase of a key or whether to trust a host, until the [time limit](#the-git-transport). An ssh agent and a known host avoid that. The address may be `https://`, `ssh://`, `user@host:path`, `file://` or a local path.
 
+Sync signs in as the device, the same from every session. A login in the environment of one terminal or agent session is therefore not passed on to git: `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN`. The credential helper of `gh` prefers these, and a sync started from such a session would sign in as an account that may not see the repository, which GitHub reports as "not found". If such a variable is your only login, use an ssh address, or store a login with `gh auth login` or another credential helper.
+
 A failure of these commands is one line on stderr and exit code 1. A log that is refused is named on stderr by `buddy sync`, and the rest still syncs.
 
 ## Syncing by itself

@@ -51,6 +51,16 @@ const FOREIGN: [&str; 10] = [
     "GIT_WORK_TREE",
 ];
 
+/// Logins that belong to one terminal or one agent session, not to the device. A credential helper
+/// such as the one of `gh` prefers them, and a sync started from that session would then sign in as
+/// someone who may not see the repository.
+const OF_A_SESSION: [&str; 4] = [
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+];
+
 /// The address of a repository as it can be remembered, or why it is refused.
 pub fn parse_url(text: &str) -> Result<String, &'static str> {
     if text.is_empty() {
@@ -130,7 +140,7 @@ impl Git {
 
     fn command(&self) -> Command {
         let mut command = Command::new("git");
-        for name in FOREIGN {
+        for name in FOREIGN.iter().chain(&OF_A_SESSION) {
             command.env_remove(name);
         }
         command
