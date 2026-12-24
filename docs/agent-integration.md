@@ -134,7 +134,7 @@ With each event it records, the hook also notes the terminal pane it runs in. It
 **Only the innermost terminal counts.** A program started from a terminal inherits its variables, also if it is a terminal or an editor itself. cmux started from a Rex pane hands `REX_BLOCK` to all its tabs. But each terminal sets `TERM_PROGRAM` anew. So the variables of a terminal count only if `TERM_PROGRAM` has exactly the value in its row. With any other value, such as `vscode`, `zed`, `Apple_Terminal` or `iTerm.app`, no pane is recorded, whatever else is set. cmux says `ghostty` because it draws with Ghostty. A window of Ghostty itself has no `CMUX_SURFACE_ID` and records nothing.
 
 - tmux inside Rex or cmux says `tmux`, so the tmux pane is recorded. Without a valid `TMUX_PANE`, nothing is.
-- If `TERM_PROGRAM` is not set, the first terminal in the table whose first variable is set counts. tmux usually runs inside another terminal, and a Rex server started from a cmux terminal keeps the variables of cmux.
+- If `TERM_PROGRAM` is not set, the first terminal in the table whose first variable is set counts. Set to an empty value or to something that is not text, it names no terminal in the table, and no pane is recorded. tmux usually runs inside another terminal, and a Rex server started from a cmux terminal keeps the variables of cmux.
 - If the values of the terminal that counts do not have the expected shape, no other one is tried, because it would be the wrong pane.
 
 Elsewhere, or when a value does not have the expected shape, nothing is recorded and an older entry of the session is removed. A pane that cannot be recorded never costs the event. Codex sessions have [a condition of their own](#the-pane-of-a-codex-session).

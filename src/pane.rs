@@ -22,6 +22,8 @@ pub const PATIENCE: Duration = Duration::from_secs(5);
 /// How long looking at the processes may take. Some hooks have a second in total.
 #[cfg(unix)]
 const GLANCE: Duration = Duration::from_millis(500);
+/// Stands for a variable that is set to something that is not text.
+const NOT_TEXT: &str = "\0";
 /// Longest server address or socket path worth keeping.
 const LONGEST: usize = 1024;
 
@@ -100,7 +102,12 @@ fn read_cmux(var: Vars) -> Option<Pane> {
 impl Pane {
     /// The pane this process runs in, if its terminal is known.
     pub fn from_env() -> Option<Self> {
-        Self::from_vars(|name| env::var(name).ok().filter(|value| !value.is_empty()))
+        Self::from_vars(|name| match env::var(name) {
+            Ok(value) => Some(value),
+            Err(env::VarError::NotPresent) => None,
+            // Set, but to nothing Buddy can read. A control character never passes for a value.
+            Err(env::VarError::NotUnicode(_)) => Some(NOT_TEXT.into()),
+        })
     }
 
     /// The same for a host that may run hooks in a background server. The server keeps the variables of
@@ -110,7 +117,10 @@ impl Pane {
     }
 
     fn from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        // Set to nothing or to something unreadable is not the same as not set: it names no terminal
+        // that Buddy knows, so nothing that was inherited counts.
         let program = var("TERM_PROGRAM");
+        let var = |name: &str| var(name).filter(|value| !value.is_empty());
         // Compared as a whole and never kept, so its shape needs no other check.
         let is_innermost = |t: &&Terminal| program.as_deref().is_none_or(|name| name == t.program);
         TERMINALS
@@ -450,6 +460,10 @@ mod tests {
             ("rex ", rex.to_vec(), None),
             ("rex\n", rex.to_vec(), None),
             (&long, rex.to_vec(), None),
+            // Set, but to nothing or to something that is not text.
+            ("", rex.to_vec(), None),
+            ("", [tmux, rex, cmux].concat(), None),
+            (NOT_TEXT, cmux.to_vec(), None),
         ] {
             let found = pane(&[&[("TERM_PROGRAM", program)], &vars[..]].concat());
             let found = found.as_ref().map(Pane::terminal);
