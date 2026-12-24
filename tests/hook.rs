@@ -566,6 +566,9 @@ fn codex_stop_below(terminal: &str, vars: &[(&str, &str)], home: &TempDir) {
         format!("#!/bin/sh\necho \"1 0 ??\"\necho \"$PPID 4242 ??\"\necho \"4242 1 {terminal}\"\n");
     fs::write(&ps, script).unwrap();
     fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
+    // macOS takes up to half a second for the first start of a new script, which is all the time the
+    // hook gives `ps`. The second start takes a hundredth of a second.
+    Command::new(&ps).output().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_buddy"));
     for name in TERMINALS {
         command.env_remove(name);
