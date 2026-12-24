@@ -171,7 +171,8 @@ pub fn outcome(
     deadline: Instant,
     cancelled: &AtomicBool,
 ) -> Result<Vec<u8>, Option<i32>> {
-    if cancelled.load(Ordering::Relaxed) {
+    // Also not after the deadline: a command that is started may act before it can be stopped.
+    if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
         return Err(None);
     }
     let mut child = command
@@ -256,6 +257,25 @@ impl Drop for Jumper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_started_once_the_deadline_has_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("ran");
+        let touch = || {
+            let mut command = Command::new("/usr/bin/touch");
+            command.arg(&mark);
+            command
+        };
+        let never = AtomicBool::new(false);
+        let now = Instant::now();
+        assert_eq!(outcome(touch(), now, &never), Err(None));
+        assert!(!mark.exists());
+        // The same command runs while there is time.
+        assert!(outcome(touch(), now + Duration::from_secs(10), &never).is_ok());
+        assert!(mark.exists());
+    }
 
     const BLOCK: &str = "block:00000000-0000-7000-8000-000000000001";
 
