@@ -305,7 +305,7 @@ The model never sees the pet or the text of a bottle. After a command, its next 
 
 - Each Claude Code session that has a surface to draw on runs one child. `claude -p` runs none.
 - Without the binary on the `PATH`, the mod tries `~/.cargo/bin/buddy`.
-- If the child ends, cannot start, does not send a stream of version 1, or has not sent a picture and the state ten seconds after it started, a line of text says so. The mod tries again after one second, then after twice as long each time, up to a minute.
+- If the child ends, cannot start, does not send a stream of version 1, or has not sent a picture and the state ten seconds after it started, a line of text says so. If there is no binary, the band says it for one minute and then shows nothing until Claude Code is started again, also after `/clear` or `/resume`, while `/pet` goes on saying why. The mod tries again after one second, then after twice as long each time, up to a minute.
 - The child [ends with its session](architecture.md#the-stream), also when Claude Code is killed.
 - When `/clear`, `/resume` or a branch puts another session in place of this one, the mod starts the child again with the new ID. The previous session is then one like any other, so its finished bottle appears.
 - When repaints are refused because the drawing is off screen, the mod soon tries only one in eight. The same goes for finding out whether the terminal shows images.

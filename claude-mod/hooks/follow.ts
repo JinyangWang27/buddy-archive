@@ -15,6 +15,9 @@ const STEADY = 10_000
 /** A child that has not sent a picture and the state by then is not a buddy that works. */
 const STARTUP = 10_000
 
+/** For this long, once while Claude Code runs, the band says that the program is missing. `/clear` does not start it again. */
+const TELLING = 60_000
+
 /** After this many refused repaints in a row, a drawing is probably off screen. */
 const PATIENCE = 8
 
@@ -54,6 +57,8 @@ export type Stage = {
   isFollowing: boolean
   isBandOff: boolean
   pet: Pet
+  /** The band has said for long enough that the program is missing. */
+  isMissingTold: boolean
   /** The latest one, or `null` while no child runs. */
   picture: Picture | null
   /** The program behind the stream, or `null` while there is none. */
@@ -82,6 +87,7 @@ export async function follow($: EngineInterface, stage: Stage): Promise<void> {
     const binaries = [binary]
     if (binary === 'buddy' && home) binaries.push(`${home}/.cargo/bin/buddy`)
     let pause = FIRST_PAUSE
+    let isTelling = false
     next: for (;;) {
       let link: 'missing' | 'failing' = 'missing'
       for (const binary of binaries) {
@@ -98,6 +104,16 @@ export async function follow($: EngineInterface, stage: Stage): Promise<void> {
         break
       }
       stage.pet = { link }
+      if (link === 'missing' && !isTelling) {
+        isTelling = true
+        $.clock.sleep(TELLING).then(
+          () => {
+            stage.isMissingTold = true
+            if (stage.pet.link === 'missing') $.ui.invalidate('ui.render')
+          },
+          () => {},
+        )
+      }
       $.ui.invalidate('ui.render')
       // Rejects once the module is unloaded, which ends this loop.
       await $.clock.sleep(pause)

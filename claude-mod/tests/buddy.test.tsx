@@ -810,7 +810,7 @@ describe('the stream', () => {
 describe('the program', () => {
   test('is looked for in ~/.cargo/bin too, and told missing when it is nowhere', SLOW, async ($, on) => {
     const world = { isInstalled: false }
-    const { clock, tried, latest } = engine(on, {
+    const { clock, children, tried, latest } = engine(on, {
       installed: binary => world.isInstalled && binary === '/home/me/.cargo/bin/buddy',
     })
     await $.session.start(START)
@@ -824,14 +824,32 @@ describe('the program', () => {
     // The pauses grow: 1, 2, 4 and so on up to 60 seconds.
     await clock.advance(7_000)
     expect(tried).toHaveLength(8)
+    // The band says it for a minute, the pane for as long as it is so.
+    await clock.advance(52_999)
+    expect(await wordsOf(ui)).toHaveLength(1)
+    await clock.advance(1)
+    expect(await wordsOf(ui)).toEqual([])
+    const pane = await $.ui.mount(PANE)
+    expect((await wordsOf(pane))[0]).toMatch(/^buddy not found/)
     await clock.advance(600_000)
     expect(tried.length).toBeLessThan(50)
+    expect(await wordsOf(ui)).toEqual([])
+    expect(await wordsOf(pane)).toHaveLength(1)
+    await pane.unmount()
 
     world.isInstalled = true
-    await clock.advance(60_000)
+    for (let i = 0; i < 60 && children.length === 0; i++) await clock.advance(1_000)
     latest().write(...CALM)
     await clock.settle()
     expect(await ui.find({ type: 'Raster' })).toBeDefined()
+
+    // Gone once more in the same session, it was told already. One that stops is still news.
+    latest().exit(1)
+    await clock.settle()
+    expect((await wordsOf(ui))[0]).toMatch(/stopped, trying again/)
+    world.isInstalled = false
+    await clock.advance(60_000)
+    expect(await wordsOf(ui)).toEqual([])
     await ui.unmount()
   })
 
