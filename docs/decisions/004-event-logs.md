@@ -1,6 +1,8 @@
 # 004 — Per-device event logs
 
-**Status** Proposed
+**Status** Proposed, XP accounting settled by [010](010-xp-from-the-event-logs.md)
+
+> XP is now worked out from these logs, and duplicate event IDs count once. Nothing about awards is stored.
 
 Buddy shows someone which of their agent sessions is waiting for them, across panes and later across devices. Sync may come early, so the storage must allow it from the start.
 
@@ -23,6 +25,6 @@ Each device appends events to its own file, `events/<device-id>.jsonl`. These fi
 
 - Sync becomes a file copy, with one change: the copy that leaves carries the [current device name](../sync.md#labels) in every line. See the [sync specification](../sync.md).
 - SQLite from [decision 002](002-local-first-storage.md) becomes at most a local cache derived from the logs, added when folding them is too slow.
-- Exactly-once XP accounting is deferred. A fold that ignores duplicate IDs covers awards that are events. Awards tied to a skill execution need their own design.
+- Exactly-once XP accounting was deferred here, and [decision 010](010-xp-from-the-event-logs.md) answers it. A fold that ignores duplicate IDs covers awards that are events. Awards tied to a skill execution need their own design.
 - Logs only grow until compaction is designed.
 - A device ID must never be shared by two devices, because each file relies on having one writer.

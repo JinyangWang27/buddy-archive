@@ -105,6 +105,23 @@ pub fn work_is_news(last: Option<&Event>, now: u64) -> bool {
 /// Events by log file name without its extension, each in file order.
 pub type Logs = BTreeMap<String, Vec<Event>>;
 
+/// The union of all logs, each event once. Every fold reads it through this. Events of a session keep
+/// the order of its device's log, and nothing else about the order means anything.
+pub fn in_order(logs: &Logs) -> impl Iterator<Item = &Event> {
+    let mut seen = HashSet::new();
+    // A device's own file comes first. Copies left by sync tools can then only add
+    // what that file is still missing, which is always newer.
+    [true, false]
+        .into_iter()
+        .flat_map(move |own| {
+            logs.iter()
+                .flat_map(|(name, events)| events.iter().map(move |event| (name, event)))
+                .filter(move |(name, event)| (event.device == **name) == own)
+        })
+        .map(|(_, event)| event)
+        .filter(move |event| seen.insert(event.id.as_str()))
+}
+
 struct Session {
     last: Event,
     bottle: Option<Event>,
@@ -129,17 +146,8 @@ impl State {
     /// Folds the union of all logs. Only the position within a device's log orders events.
     pub fn fold(logs: &Logs) -> Self {
         let mut state = Self::default();
-        let mut seen = HashSet::new();
-        // A device's own file comes first. Copies left by sync tools can then only add
-        // what that file is still missing, which is always newer.
-        for own in [true, false] {
-            for (name, events) in logs {
-                for event in events.iter().filter(|e| (e.device == *name) == own) {
-                    if seen.insert(&event.id) {
-                        state.apply(event);
-                    }
-                }
-            }
+        for event in in_order(logs) {
+            state.apply(event);
         }
         state
     }

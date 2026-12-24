@@ -1,6 +1,6 @@
 # Architecture
 
-Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames` and `buddy open` read them, and no service runs in between. If [sync](sync.md) is set up, hooks and views start short background runs of `buddy sync`, which exchange copies of the logs with other devices. If the [strip](agent-integration.md#the-strip) is on, hooks also start short runs that open `buddy watch` beside a session. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`. [`buddy connect`](agent-integration.md#set-it-up) adds the hooks to the settings of a host, and takes no part after that.
+Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames`, `buddy open` and `buddy level` read them, and no service runs in between. If [sync](sync.md) is set up, hooks and views start short background runs of `buddy sync`, which exchange copies of the logs with other devices. If the [strip](agent-integration.md#the-strip) is on, hooks also start short runs that open `buddy watch` beside a session. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`. [`buddy connect`](agent-integration.md#set-it-up) adds the hooks to the settings of a host, and takes no part after that.
 
 ```mermaid
 flowchart LR
@@ -26,6 +26,7 @@ flowchart LR
     Watch -->|focus| Terminal[Rex, tmux or cmux]
     Mod -->|button or command| Open[buddy open]
     Fold --> Open
+    Fold --> Level[buddy level]
     Panes --> Open
     Open -->|opened| Own
     Open -->|focus| Terminal
@@ -33,7 +34,8 @@ flowchart LR
 
 | Layer | Module | Responsibility |
 | --- | --- | --- |
-| domain | `events` | Event types, the fold, what to open next and every time limit. Time and IDs come from outside. |
+| domain | `events` | Event types, the order in which every fold reads the logs, the fold of the state, what to open next and every time limit. Time and IDs come from outside. |
+| domain | `progression` | Count what earns [XP](progression.md) in the logs, and turn it into a level. Every number of the rule set is here. |
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
 | infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, request and record, the switch and record of strips, files of a pet and clock. |
 | infrastructure | `pane` | Recognize the terminal pane, check that it is the host's own and run the terminal's commands to focus it. |
@@ -45,6 +47,7 @@ flowchart LR
 | infrastructure | `git` | The [git transport](sync.md#the-git-transport). Run `git` with deadlines in a repository of its own. |
 | application | `sync` | The [exchange](sync.md#the-contract-of-a-transport) that every transport shares, its trait, the commands of `buddy sync`, and [when it runs by itself](sync.md#syncing-by-itself). Hooks and views ask for a sync here. |
 | application | `open` | Open the next bottle and find its pane, shared by `buddy watch` and `buddy open`. Also the JSON answer of `buddy open`. |
+| application | `level` | The command `buddy level`, as text or as one JSON object. |
 | application | `strip` | When a [strip](agent-integration.md#the-strip) opens, when it leaves and which windows go without. The commands of `buddy strip`. |
 | application | `connect` | The commands `buddy connect` and `buddy disconnect`: preview, question and result. Its `Host` holds what is particular to one agent program: the settings file, the entries and what to tell about open sessions. |
 | application | `entries` | Which hooks are Buddy's own, and how to add, update and remove them in parsed settings. No files and no terminal. |
@@ -110,7 +113,7 @@ Every round of its loop sleeps before it looks at stdout, so a closed one cannot
 
 ## Planned — skill execution
 
-Nothing in this section is implemented. It applies once [skills](skills.md) exist. The storage step needs revision, because [decision 004](decisions/004-event-logs.md) replaced the database as the source of truth.
+Nothing in this section is implemented. It applies once [skills](skills.md) exist. The storage step needs revision, because [decision 004](decisions/004-event-logs.md) replaced the database as the source of truth. So do the steps about XP, because [decision 010](decisions/010-xp-from-the-event-logs.md) stores no awards.
 
 1. The handler resolves the workspace and learned skill, checks policy and assigns a fresh execution ID per CLI or MCP invocation.
 2. Record the activity under its execution ID before starting work. If this fails, stop before execution. The executor returns a bounded result or typed failure.
@@ -132,3 +135,4 @@ An MCP process lives for its client connection. No always-on service is required
 - [007 — Sync transports](decisions/007-sync-transports.md)
 - [008 — Who runs sync](decisions/008-who-runs-sync.md)
 - [009 — The strip beside sessions](decisions/009-strip-beside-sessions.md)
+- [010 — XP from the event logs](decisions/010-xp-from-the-event-logs.md)

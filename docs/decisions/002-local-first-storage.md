@@ -2,7 +2,7 @@
 
 **Status** Proposed, storage revised by [004](004-event-logs.md)
 
-> Per-device event logs are now the source of truth. SQLite is at most a local cache derived from them, and exactly-once XP accounting is deferred.
+> Per-device event logs are now the source of truth. SQLite is at most a local cache derived from them, and [XP](010-xp-from-the-event-logs.md) is worked out from the logs too.
 
 Concurrent local processes need durable progression without a user-operated service.
 

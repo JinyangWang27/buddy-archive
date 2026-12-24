@@ -10,6 +10,7 @@
 | Session | Device, host and host session ID | All its events come from one device, in the order of that device's file. |
 | Bottle | ID of the event that left it | At most one per session, for its latest needs-you or finished state. |
 | Pane | Host and host session ID, on one device | Comes only from the environment of this device's own hook, for Codex only if [that environment is the session's own](agent-integration.md#the-pane-of-a-codex-session). Never syncs, and never part of an event. |
+| Progression | The event logs a device holds | XP and level follow from the events alone, under a numbered [rule set](progression.md). Never stored, never an event, and never a permission. |
 | Species | Stable catalog key | Appearance and animations never grant permissions. |
 
 ### Events
@@ -50,7 +51,6 @@ These limits live in `src/events.rs`:
 | Concept | Identity and scope | Invariant |
 | --- | --- | --- |
 | Buddy | Stable Buddy ID, shared by the devices that adopt it | Renaming or changing projects preserves identity. |
-| Progression | Buddy ID | Level follows awarded XP under a versioned rule set. |
 | Skill definition | Skill ID and version | Declares inputs, result shape and required capabilities. |
 | Learned skill | Buddy ID and skill ID | Learning twice is harmless. Availability depends on local installation and policy. |
 | Mastery | Buddy ID and skill ID | A successful execution contributes at most once. |

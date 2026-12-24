@@ -4,7 +4,7 @@ Someone running several coding agents cannot see which one is waiting for them. 
 
 ## v0.1
 
-Steps 1 to 5 and step 7 are implemented. Step 6 has its first transport and syncs by itself. Two real devices have synced by hand, not yet by themselves. Step 8 is implemented for Rex, tried once in a live one, and planned for cmux. Step 9 is implemented for Claude Code, not yet tried with a live session, and planned for Codex. Everything else is planned.
+Steps 1 to 5 and step 7 are implemented. Step 6 has its first transport and syncs by itself. Two real devices have synced by hand, not yet by themselves. Step 8 is implemented for Rex, tried once in a live one, and planned for cmux. Step 9 is implemented for Claude Code, not yet tried with a live session, and planned for Codex. Everything else is planned, except [XP and level](progression.md), which came early.
 
 | Step | Deliverable | Acceptance criteria |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ These stages keep their existing specifications. Their order is fixed, their det
 
 | Stage | Deliverable | Acceptance criteria |
 | --- | --- | --- |
-| Progression | [XP and mastery](progression.md) | A fixture completion updates XP and mastery once across concurrent retries and across devices. An interrupted write leaves no partial award. |
+| Progression | [XP and level](progression.md) from the event logs (implemented), shown in the views (next), and mastery (planned) | `buddy level` gives the same total on every device that holds the same logs, in any read order. An event that is read twice counts once. `buddy level` writes nothing. Next, `buddy watch` and the pet inside Claude Code show the level. Mastery follows with skills: a successful execution counts once across concurrent retries and across devices. |
 | Skills | First [useful skill](skills.md) | Prefer structured test-failure extraction over `git-summary`. Benchmark direct agent use against delegated execution before claiming savings. A failed run returns a clear error with no award. |
 | MCP | [Typed access](agent-integration.md#mcp-and-workspace-grants) to the same skill | Invoke it through stdio MCP and CLI with equal results. Test absent and revoked grants, a sibling path and a symlink escape. Verify denial before inspection with zero XP, a single award per execution and no terminal output on the protocol stream. |
 
