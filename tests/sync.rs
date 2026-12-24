@@ -641,6 +641,47 @@ fn the_ssh_command_of_the_user_runs_and_is_told_to_open_no_window() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_signal_ends_the_sync_and_what_git_started() {
+    use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+    use std::time::{Duration, Instant};
+    let world = World::new();
+    let a = world.device("a");
+    let (ssh, seen) = (world.dir.path().join("ssh"), world.dir.path().join("seen"));
+    // Git passes SIGTERM on, which does not help with a program that ignores it.
+    script(
+        &ssh,
+        &format!(
+            "trap '' TERM\necho $$ > '{}'\nexec /bin/sleep 60",
+            seen.display()
+        ),
+    );
+    for signal in [Signal::TERM, Signal::INT, Signal::HUP] {
+        let mut sync = a.command(&["sync", "git", "git@events.invalid:a.git"]);
+        let child = sync.env("GIT_SSH_COMMAND", &ssh).spawn().unwrap();
+        let start = Instant::now();
+        let id = loop {
+            let id = fs::read_to_string(&seen).unwrap_or_default();
+            if id.ends_with('\n') {
+                break Pid::from_raw(id.trim().parse().unwrap()).unwrap();
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "ssh never ran");
+            thread::sleep(Duration::from_millis(5));
+        };
+        kill_process(Pid::from_child(&child), signal).unwrap();
+        let errors = failure(child.wait_with_output().unwrap());
+        assert!(errors.contains("stopped by a signal"), "{errors}");
+        assert!(start.elapsed() < Duration::from_secs(20));
+        // In a terminal, what git started is not Buddy's to end.
+        if fs::File::open("/dev/tty").is_err() {
+            assert!(test_kill_process(id).is_err(), "{signal:?}: ssh still runs");
+        }
+        fs::remove_file(&seen).unwrap();
+        a.ok(&["sync", "off"]);
+    }
+}
+
 #[test]
 fn failures_are_one_line_and_cost_nothing() {
     let world = World::new();

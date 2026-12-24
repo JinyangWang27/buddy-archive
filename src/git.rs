@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{self, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -88,17 +89,23 @@ pub struct Git {
     /// A new name every time. Settings of the user for a remote, such as a second address to push to,
     /// can then never apply to this one.
     remote: String,
+    /// Whether commands run apart from Buddy, so that all they started can be ended with them.
+    is_apart: bool,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl Git {
-    /// Prepares the local repository. `url` was returned by `parse_url`.
-    pub fn open(folder: PathBuf, url: String) -> io::Result<Self> {
+    /// Prepares the local repository. `url` was returned by `parse_url`. Once `cancelled` is set, the
+    /// command that runs is ended and no other one starts.
+    pub fn open(folder: PathBuf, url: String, cancelled: Arc<AtomicBool>) -> io::Result<Self> {
         fs::create_dir_all(&folder)?;
         let remote = format!("buddy-{}", new_id());
         let git = Self {
             folder,
             url,
             remote,
+            is_apart: !has_terminal(),
+            cancelled,
         };
         // Harmless if it exists, and it completes one that was interrupted.
         let init = ["init", "--quiet", "--bare", "--template="];
@@ -139,14 +146,15 @@ impl Git {
     fn run(&self, args: &[&str], input: &[u8], limits: (Duration, u64)) -> io::Result<Vec<u8>> {
         let mut command = self.command();
         command.args(args);
-        let (patience, longest) = limits;
-        run(command, input, patience, longest).map_err(|e| {
+        let (patience, _) = limits;
+        run(command, input, limits, self.is_apart, &self.cancelled).map_err(|e| {
             let text = match e.kind() {
                 ErrorKind::NotFound => "git was not found, install it first".into(),
                 ErrorKind::TimedOut => {
                     let seconds = patience.as_secs();
                     format!("git {} was given up after {seconds} seconds", args[0])
                 }
+                ErrorKind::Interrupted => "stopped by a signal".into(),
                 _ => format!("git {} failed: {e}", args[0]),
             };
             io::Error::new(e.kind(), text)
@@ -224,9 +232,17 @@ impl Transport for Git {
 fn run(
     mut command: Command,
     input: &[u8],
-    patience: Duration,
-    longest: u64,
+    (patience, longest): (Duration, u64),
+    is_apart: bool,
+    cancelled: &AtomicBool,
 ) -> io::Result<Vec<u8>> {
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(ErrorKind::Interrupted.into());
+    }
+    #[cfg(unix)]
+    if is_apart {
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    }
     let deadline = Instant::now() + patience;
     let stdin = if input.is_empty() {
         Stdio::null()
@@ -238,14 +254,23 @@ fn run(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let result = talk(&mut child, input.to_vec(), deadline, longest);
-    if result.is_err() {
-        stop(&mut child);
+    let result = talk(&mut child, input.to_vec(), deadline, longest, cancelled);
+    if result.is_ok() {
+        child.wait()?;
+    } else {
+        stop(&mut child, is_apart);
     }
     result
 }
 
-fn talk(child: &mut Child, input: Vec<u8>, deadline: Instant, longest: u64) -> io::Result<Vec<u8>> {
+/// Leaves an ended child for the caller to collect.
+fn talk(
+    child: &mut Child,
+    input: Vec<u8>,
+    deadline: Instant,
+    longest: u64,
+    cancelled: &AtomicBool,
+) -> io::Result<Vec<u8>> {
     // A full pipe would stop the command, so all of them are served at once.
     if let Some(mut stdin) = child.stdin.take() {
         thread::Builder::new().spawn(move || {
@@ -275,8 +300,11 @@ fn talk(child: &mut Child, input: Vec<u8>, deadline: Instant, longest: u64) -> i
         }
     })?;
     loop {
-        match child.try_wait()? {
-            Some(status) if !status.success() => {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        match end_of(child)? {
+            Some(Err(status)) => {
                 // A shared ssh connection may keep stderr open for long, so do not wait for its end.
                 let moment = Instant::now() + Duration::from_millis(200);
                 while !listener.is_finished() && Instant::now() < moment {
@@ -285,11 +313,9 @@ fn talk(child: &mut Child, input: Vec<u8>, deadline: Instant, longest: u64) -> i
                 let heard = complaint.lock().unwrap_or_else(PoisonError::into_inner);
                 let is_complete = listener.is_finished() && heard.len() < COMPLAINT;
                 let reason = reason(&String::from_utf8_lossy(&heard), is_complete);
-                return Err(io::Error::other(
-                    reason.unwrap_or_else(|| status.to_string()),
-                ));
+                return Err(io::Error::other(reason.unwrap_or(status)));
             }
-            Some(_) if reader.is_finished() => {
+            Some(Ok(())) if reader.is_finished() => {
                 return reader
                     .join()
                     .unwrap_or_else(|_| Err(io::Error::other("its output was lost")));
@@ -334,17 +360,71 @@ fn without_logins(text: &str) -> String {
     clean
 }
 
-/// Ends a command that still runs. Asked first, git removes its lock files.
-fn stop(child: &mut Child) {
-    #[cfg(unix)]
-    if let Ok(None) = child.try_wait() {
-        use rustix::process::{Pid, Signal, kill_process};
-        let _ = kill_process(Pid::from_child(child), Signal::TERM);
+/// Whether this process can be asked something in a terminal. Its stdin does not tell, because `ssh`
+/// opens the terminal itself.
+fn has_terminal() -> bool {
+    cfg!(not(unix)) || fs::File::open("/dev/tty").is_ok()
+}
+
+/// How a child ended, if it did. It is not collected yet, so its ID cannot pass to another process.
+#[cfg(unix)]
+fn end_of(child: &mut Child) -> io::Result<Option<Result<(), String>>> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+    let id = Pid::from_child(child);
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    let status = rustix::io::retry_on_intr(|| waitid(WaitId::Pid(id), options))?;
+    Ok(status.map(|status| match status.exit_status() {
+        Some(0) => Ok(()),
+        Some(code) => Err(format!("exit status: {code}")),
+        None => Err("it was ended by a signal".into()),
+    }))
+}
+
+#[cfg(not(unix))]
+fn end_of(child: &mut Child) -> io::Result<Option<Result<(), String>>> {
+    let end = |status: std::process::ExitStatus| {
+        if status.success() {
+            Ok(())
+        } else {
+            Err(status.to_string())
+        }
+    };
+    Ok(child.try_wait()?.map(end))
+}
+
+/// Ends a command, and if it ran apart, also everything it started that still runs. In a terminal,
+/// those share a group with Buddy and are left alone.
+#[cfg(unix)]
+fn stop(child: &mut Child, is_apart: bool) {
+    use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process_group};
+    let id = Pid::from_child(child);
+    if matches!(end_of(child), Ok(None)) {
+        // Asked first, git removes its lock files.
+        let _ = if is_apart {
+            kill_process_group(id, Signal::TERM)
+        } else {
+            kill_process(id, Signal::TERM)
+        };
         let moment = Instant::now() + Duration::from_secs(2);
-        while matches!(child.try_wait(), Ok(None)) && Instant::now() < moment {
-            thread::sleep(Duration::from_millis(10));
+        while matches!(end_of(child), Ok(None)) && Instant::now() < moment {
+            thread::sleep(Duration::from_millis(5));
         }
     }
+    // The child was not collected, so the group still is its own.
+    if is_apart {
+        let _ = kill_process_group(id, Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    // They end by themselves now. Only then may another run start.
+    let moment = Instant::now() + Duration::from_secs(1);
+    while is_apart && test_kill_process_group(id).is_ok() && Instant::now() < moment {
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[cfg(not(unix))]
+fn stop(child: &mut Child, _is_apart: bool) {
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -430,7 +510,74 @@ mod tests {
     fn shell(script: &str, input: &[u8], patience: Duration) -> io::Result<Vec<u8>> {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script]);
-        run(command, input, patience, LARGEST_LOG)
+        let limits = (patience, LARGEST_LOG);
+        run(command, input, limits, true, &AtomicBool::new(false))
+    }
+
+    #[cfg(unix)]
+    fn is_running(id: &str) -> bool {
+        let id = rustix::process::Pid::from_raw(id.trim().parse().unwrap());
+        rustix::process::test_kill_process(id.unwrap()).is_ok()
+    }
+
+    /// Starts a program that ignores SIGTERM, keeps the output open and writes its ID to `$FILE`.
+    #[cfg(unix)]
+    const STUBBORN: &str = r#"/bin/sh -c 'trap "" TERM; echo $$ > "$FILE"; exec /bin/sleep 30' &"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn what_a_command_started_ends_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("id");
+        let written = "until [ -s \"$FILE\" ]; do /bin/sleep 0.01; done";
+        // The command still runs, ended well while its output stays open, or failed.
+        for (end, kind) in [
+            ("wait", ErrorKind::TimedOut),
+            ("exit 0", ErrorKind::TimedOut),
+            ("exit 3", ErrorKind::Other),
+        ] {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("{STUBBORN}\n{written}\n{end}")]);
+            command.env("FILE", &file);
+            let limits = (Duration::from_secs(1), ANSWER);
+            let error = run(command, b"", limits, true, &AtomicBool::new(false)).unwrap_err();
+            assert_eq!(error.kind(), kind, "{end}");
+            let id = fs::read_to_string(&file).unwrap();
+            assert!(!is_running(&id), "{end}: {id} still runs");
+            fs::remove_file(&file).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cancelled_command_may_clean_up_and_no_other_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, clean) = (dir.path().join("id"), dir.path().join("clean"));
+        for is_apart in [true, false] {
+            let cancelled = AtomicBool::new(false);
+            let script = r#"trap 'echo > "$CLEAN"; exit 1' TERM; echo $$ > "$FILE"
+                while :; do /bin/sleep 0.05; done"#;
+            let start = || {
+                let mut command = Command::new("/bin/sh");
+                command.args(["-c", script]);
+                command.env("FILE", &file).env("CLEAN", &clean);
+                run(command, b"", (LOCAL, ANSWER), is_apart, &cancelled)
+            };
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    while fs::read(&file).map_or(true, |id| id.is_empty()) {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    cancelled.store(true, Ordering::Relaxed);
+                });
+                assert_eq!(start().unwrap_err().kind(), ErrorKind::Interrupted);
+            });
+            assert!(!is_running(&fs::read_to_string(&file).unwrap()));
+            fs::remove_file(&clean).unwrap();
+            fs::remove_file(&file).unwrap();
+            assert_eq!(start().unwrap_err().kind(), ErrorKind::Interrupted);
+            assert!(!file.exists());
+        }
     }
 
     #[cfg(unix)]

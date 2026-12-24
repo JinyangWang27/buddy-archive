@@ -61,7 +61,9 @@ Each device has one branch, `device/<device-id>`. It holds one file, `events.jso
 
 - The commit has a fixed author, `Buddy <buddy@localhost>`, and a fixed date. The same log gives the same commit, and then nothing is pushed.
 - Buddy works in a bare repository of its own, `sync/git` in the data directory. It has no work tree and runs no hooks.
-- Commands on the local repository may take 30 seconds each, fetch and push 120 seconds each.
+- Commands on the local repository may take 30 seconds each, fetch and push 120 seconds each. After that, Buddy ends git: first it asks, so that git removes its lock files, and two seconds later it insists. A signal to Buddy (SIGINT, SIGTERM or SIGHUP) does the same at once.
+- Without a terminal, as in a background job, whatever git started ends with it, such as `ssh` or a credential helper. Only a program that moved into a process group of its own is not reached. This also happens when git fails.
+- With a terminal, git shares it with Buddy, so that `ssh` can ask there and Ctrl-C reaches all of them. A program that git started may then outlive the time limit, or a signal sent to Buddy alone. What counts is whether Buddy has a terminal at all, not whether its input comes from one, because `ssh` opens the terminal itself.
 - An address is refused if it starts with `-`, holds control characters or names a remote helper, as `ext::` does. It is kept in `sync.json`, which only the user may read, because it can hold a token.
 - Settings of yours for a git remote never apply, because Buddy gives its remote a new random name in every run. Neither do your push options or signing. Your credential helper and ssh setup still do. So do your address rewrites, `url.*.insteadOf` and `url.*.pushInsteadOf`, as for every other git command: if one of them sends pushes for this address elsewhere, the logs go there too.
 - Logins are removed from what git says before any of it is shown.

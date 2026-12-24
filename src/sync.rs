@@ -5,9 +5,13 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Write};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
+use signal_hook::consts::{SIGINT, SIGTERM};
+use signal_hook::flag;
 
 use crate::git::{self, Git};
 use crate::store::{Store, is_device_id};
@@ -159,9 +163,10 @@ impl Setup {
         Ok(Self::Git { url })
     }
 
-    fn open(self, store: &Store) -> io::Result<Box<dyn Transport>> {
+    fn open(self, store: &Store, cancelled: Arc<AtomicBool>) -> io::Result<Box<dyn Transport>> {
+        let folder = store.sync_folder();
         match self {
-            Self::Git { url } => Ok(Box::new(Git::open(store.sync_folder().join("git"), url)?)),
+            Self::Git { url } => Ok(Box::new(Git::open(folder.join("git"), url, cancelled)?)),
         }
     }
 }
@@ -186,8 +191,25 @@ pub fn run(store: &Store) -> io::Result<()> {
 }
 
 fn run_locked(store: &Store) -> io::Result<()> {
-    let mut transport = Setup::load(store)?.open(store)?;
+    // A signal ends the transport's command first, so that it never outlives this one.
+    let cancelled = Arc::new(AtomicBool::new(false));
+    for signal in [
+        SIGINT,
+        SIGTERM,
+        #[cfg(unix)]
+        signal_hook::consts::SIGHUP,
+    ] {
+        flag::register(signal, Arc::clone(&cancelled))?;
+    }
+    let mut transport = Setup::load(store)?.open(store, Arc::clone(&cancelled))?;
     let outcome = exchange(store, transport.as_mut())?;
+    // A log that could not be read for this reason was not refused.
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(io::Error::new(
+            ErrorKind::Interrupted,
+            "stopped by a signal",
+        ));
+    }
     for (device, reason) in &outcome.refused {
         let _ = writeln!(
             io::stderr(),
