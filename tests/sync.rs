@@ -1,0 +1,740 @@
+//! Runs the real binary with real git against repositories in temporary directories.
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+
+use serde_json::{Value, json};
+use tempfile::{TempDir, tempdir};
+
+const OTHER: &str = "00000000-0000-4000-8000-00000000000b";
+
+/// A place with an empty bare repository and room for devices.
+struct World {
+    dir: TempDir,
+}
+
+impl World {
+    fn new() -> Self {
+        let world = Self {
+            dir: tempdir().unwrap(),
+        };
+        fs::create_dir(world.dir.path().join("person")).unwrap();
+        world.repository("remote.git");
+        world
+    }
+
+    fn repository(&self, name: &str) -> PathBuf {
+        let path = self.dir.path().join(name);
+        self.git(&["init", "--quiet", "--bare", path.to_str().unwrap()], b"");
+        path
+    }
+
+    fn remote(&self) -> PathBuf {
+        self.dir.path().join("remote.git")
+    }
+
+    /// Nothing of the person who runs the tests gets in, neither their settings nor their logins.
+    fn isolated(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with("GIT_") {
+                command.env_remove(name);
+            }
+        }
+        command
+            .env("HOME", self.dir.path().join("person"))
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("SSH_AUTH_SOCK")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn git(&self, args: &[&str], input: &[u8]) -> String {
+        let mut command = self.isolated("git");
+        let mut child = command.args(args).stdin(Stdio::piped()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {errors}");
+        String::from_utf8(output.stdout).unwrap().trim_end().into()
+    }
+
+    /// Git in the remote.
+    fn on_remote(&self, args: &[&str], input: &[u8]) -> String {
+        let remote = self.remote();
+        self.git(
+            &[&["--git-dir", remote.to_str().unwrap()], args].concat(),
+            input,
+        )
+    }
+
+    /// Someone puts a log into the remote without Buddy.
+    fn plant(&self, branch: &str, file: &str, log: &[u8]) {
+        let blob = self.on_remote(&["hash-object", "-w", "--stdin"], log);
+        let entry = format!("100644 blob {blob}\t{file}\n");
+        let tree = self.on_remote(&["mktree"], entry.as_bytes());
+        let who = ["-c", "user.name=x", "-c", "user.email=x@localhost"];
+        let commit = [&who[..], &["commit-tree", "-m", "x", &tree]].concat();
+        let commit = self.on_remote(&commit, b"");
+        self.on_remote(
+            &["update-ref", &format!("refs/heads/{branch}"), &commit],
+            b"",
+        );
+    }
+
+    fn branches(&self) -> Vec<String> {
+        let format = "--format=%(refname:short)";
+        let refs = self.on_remote(&["for-each-ref", format], b"");
+        refs.lines().map(Into::into).collect()
+    }
+
+    fn device(&self, name: &str) -> Device<'_> {
+        Device {
+            world: self,
+            home: self.dir.path().join(name),
+        }
+    }
+}
+
+struct Device<'a> {
+    world: &'a World,
+    home: PathBuf,
+}
+
+impl Device<'_> {
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = self.world.isolated(env!("CARGO_BIN_EXE_buddy"));
+        for name in ["REX_BLOCK", "REX_SERVER", "TMUX_PANE", "TMUX"] {
+            command.env_remove(name);
+        }
+        command.args(args).env("BUDDY_HOME", &self.home);
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+
+    /// Runs a command that must succeed without a complaint. Returns what it printed.
+    fn ok(&self, args: &[&str]) -> String {
+        let output = self.run(args);
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{args:?}: {errors}");
+        assert_eq!(errors, "", "{args:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// Runs a command that must fail. Returns the one line it complained with.
+    fn fails(&self, args: &[&str]) -> String {
+        failure(self.run(args))
+    }
+
+    fn set_up(&self) -> String {
+        let remote = self.world.remote();
+        self.ok(&["sync", "git", remote.to_str().unwrap()])
+    }
+
+    fn ask(&self, session: &str) {
+        let payload = json!({
+            "hook_event_name": "Notification",
+            "notification_type": "permission_prompt",
+            "session_id": session,
+            "cwd": format!("/tmp/{session}"),
+        });
+        let mut command = self.command(&["hook", "claude"]);
+        let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(payload.to_string().as_bytes()).unwrap();
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+    }
+
+    /// The bottles as `buddy watch` lists them.
+    fn bottles(&self) -> String {
+        self.ok(&["watch"])
+    }
+
+    fn id(&self) -> String {
+        fs::read_to_string(self.home.join("device-id")).unwrap()
+    }
+
+    fn log_path(&self, device: &str) -> PathBuf {
+        self.home.join(format!("events/{device}.jsonl"))
+    }
+
+    fn log(&self, device: &str) -> Option<String> {
+        fs::read_to_string(self.log_path(device)).ok()
+    }
+
+    /// The lines of a log that must exist. A copy may order their fields differently.
+    fn events(&self, device: &str) -> Vec<Value> {
+        let log = self.log(device).unwrap();
+        log.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    fn branch(&self) -> String {
+        format!("device/{}", self.id())
+    }
+}
+
+fn failure(output: Output) -> String {
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    assert!(output.stdout.is_empty());
+    assert!(errors.starts_with("buddy sync: "), "{errors}");
+    assert_eq!(errors.lines().count(), 1, "{errors}");
+    errors
+}
+
+fn line(device: &str, id: &str) -> String {
+    let event = json!({
+        "v": 1, "id": id, "device": device, "device_label": "desk", "at": 1, "host": "claude",
+        "session": "s", "project": "web", "kind": "needs_you",
+    });
+    format!("{event}\n")
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_bottle_reaches_the_other_device_and_opening_it_there_clears_it_here() {
+    let world = World::new();
+    let (a, b) = (world.device("a"), world.device("b"));
+    a.ask("web");
+    let said = a.set_up();
+    let sent = "Received the logs of 0 other devices, 0 changed. This device's log was sent.\n";
+    assert_eq!(said, sent);
+    let said = b.set_up();
+    assert!(said.starts_with("Received the log of 1 other device, 1 changed."));
+    assert!(said.contains("no events to send"), "{said}");
+    let name = format!("device-{}", &a.id()[..4]);
+    let bottles = b.bottles();
+    assert!(
+        bottles.contains("web") && bottles.contains(&name),
+        "{bottles}"
+    );
+    assert_eq!(b.events(&a.id()), a.events(&a.id()));
+
+    let answer: Value = serde_json::from_str(&b.ok(&["open"])).unwrap();
+    assert_eq!(answer["type"], "opened");
+    assert_eq!(answer["jump"], "elsewhere");
+    assert!(a.bottles().contains("web"));
+    b.ok(&["sync"]);
+    a.ok(&["sync"]);
+    assert!(!a.bottles().contains("web"));
+    assert_eq!(files(&a.home.join("events")).len(), 2);
+}
+
+#[test]
+fn what_leaves_has_the_current_name_a_fixed_identity_and_one_file() {
+    let world = World::new();
+    let a = world.device("a");
+    a.ask("web");
+    let id = a.id();
+    #[cfg(unix)]
+    let host = rustix::system::uname()
+        .nodename()
+        .to_string_lossy()
+        .into_owned();
+    #[cfg(not(unix))]
+    let host = "old-host".to_string();
+    // A line from before devices had names, with a field of a later version.
+    let mut old: Value = serde_json::from_str(&line(&id, "old")).unwrap();
+    old["device_label"] = json!(host);
+    old["later"] = json!({"kept": true});
+    let before = format!("{old}\n{}", a.log(&id).unwrap());
+    fs::write(a.log_path(&id), &before).unwrap();
+    a.ok(&["device-name", "desk"]);
+    a.set_up();
+    // The log on the device stays as it was.
+    assert_eq!(a.log(&id).unwrap(), before);
+
+    let branch = a.branch();
+    assert_eq!(world.branches(), [branch.as_str()]);
+    let sent = world.on_remote(&["show", &format!("{branch}:events.jsonl")], b"");
+    let sent: Vec<Value> = sent
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert!(sent.iter().all(|event| event["device_label"] == "desk"));
+    assert_eq!(sent[0]["later"], old["later"]);
+    let tree = world.on_remote(&["ls-tree", "-r", "--name-only", &branch], b"");
+    assert_eq!(tree, "events.jsonl");
+    let format = "--format=%an <%ae> %at %cn <%ce> %ct [%P]";
+    let commit = world.on_remote(&["log", format, &branch], b"");
+    let who = "Buddy <buddy@localhost> 946684800";
+    assert_eq!(commit, format!("{who} {who} []"));
+
+    // Every object the remote holds, reachable or not.
+    let list = "--batch-check=%(objecttype) %(objectname)";
+    let objects = world.on_remote(&["cat-file", "--batch-all-objects", list], b"");
+    assert_eq!(objects.lines().count(), 3, "{objects}");
+    for object in objects.lines() {
+        let (kind, name) = object.split_once(' ').unwrap();
+        if kind != "tree" {
+            let content = world.on_remote(&["cat-file", kind, name], b"");
+            assert!(!content.contains(&host), "{kind} holds the host name");
+        }
+    }
+}
+
+#[test]
+fn an_unchanged_log_is_not_pushed_and_a_changed_one_replaces_the_commit() {
+    let world = World::new();
+    let a = world.device("a");
+    a.ask("web");
+    a.set_up();
+    let commit = || world.on_remote(&["rev-parse", &a.branch()], b"");
+    let first = commit();
+    // A push would fail now.
+    let reference = world.remote().join("refs/heads").join(a.branch());
+    let lock = reference.with_extension("lock");
+    fs::write(&lock, "").unwrap();
+    assert!(a.ok(&["sync"]).contains("log was unchanged"));
+    assert_eq!(commit(), first);
+    a.ask("api");
+    assert!(a.fails(&["sync"]).contains("git push failed"));
+    fs::remove_file(&lock).unwrap();
+    assert!(a.ok(&["sync"]).contains("log was sent"));
+    assert_ne!(commit(), first);
+    let count = world.on_remote(&["rev-list", "--count", &a.branch()], b"");
+    assert_eq!(count, "1");
+    // A branch that disappeared is sent again.
+    world.on_remote(
+        &["update-ref", "-d", &format!("refs/heads/{}", a.branch())],
+        b"",
+    );
+    assert!(a.ok(&["sync"]).contains("log was sent"));
+}
+
+#[test]
+fn received_logs_are_checked_and_never_replace_the_own_one() {
+    let world = World::new();
+    let a = world.device("a");
+    a.ask("web");
+    a.set_up();
+    let (id, own) = (a.id(), a.log(&a.id()));
+    let good = line(OTHER, "1");
+    let mixed = format!(
+        "{good}{}nonsense\n{}",
+        line(&id, "2"),
+        line(OTHER, "3").trim_end()
+    );
+    world.plant(&format!("device/{OTHER}"), "events.jsonl", mixed.as_bytes());
+    world.plant(&a.branch(), "events.jsonl", line(&id, "forged").as_bytes());
+    world.plant("device/not-an-id", "events.jsonl", good.as_bytes());
+    world.plant("main", "events.jsonl", good.as_bytes());
+    assert!(
+        a.ok(&["sync"])
+            .starts_with("Received the log of 1 other device, 1 changed.")
+    );
+    assert_eq!(a.log(&id), own);
+    assert_eq!(a.log(OTHER), Some(good.clone()));
+    assert_eq!(files(&a.home.join("events")).len(), 2);
+
+    // The device is gone from the remote, its log stays.
+    world.on_remote(
+        &["update-ref", "-d", &format!("refs/heads/device/{OTHER}")],
+        b"",
+    );
+    assert!(
+        a.ok(&["sync"])
+            .starts_with("Received the logs of 0 other devices")
+    );
+    assert_eq!(a.log(OTHER), Some(good));
+}
+
+#[test]
+fn a_log_that_is_too_large_or_missing_is_refused_without_stopping_the_rest() {
+    let world = World::new();
+    let a = world.device("a");
+    a.ask("web");
+    let large = "00000000-0000-4000-8000-00000000000c";
+    let missing = "00000000-0000-4000-8000-00000000000d";
+    let mut log = line(large, "1").into_bytes();
+    log.resize(32 * 1024 * 1024 + 1, b'\n');
+    world.plant(&format!("device/{large}"), "events.jsonl", &log);
+    world.plant(&format!("device/{missing}"), "other.txt", b"x");
+    let good = line(OTHER, "1");
+    world.plant(&format!("device/{OTHER}"), "events.jsonl", good.as_bytes());
+    let remote = world.remote();
+    let output = a.run(&["sync", "git", remote.to_str().unwrap()]);
+    assert!(output.status.success());
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(errors.lines().count(), 2, "{errors}");
+    assert!(errors.contains(&format!("{large}: it is too large")));
+    assert!(errors.contains(&format!("{missing}: its branch has no events.jsonl")));
+    assert_eq!(a.log(OTHER), Some(good));
+    assert_eq!(files(&a.home.join("events")).len(), 2);
+}
+
+#[test]
+fn a_refused_address_writes_nothing() {
+    let world = World::new();
+    let a = world.device("a");
+    for url in [
+        "-x",
+        "--upload-pack=x",
+        "ext::sh -c true",
+        "http://t0ken@h/a",
+        "",
+    ] {
+        let errors = a.fails(&["sync", "git", url]);
+        assert!(!errors.contains("t0ken"), "{errors}");
+        assert!(!a.home.exists(), "{url}");
+    }
+    a.set_up();
+    let setup = fs::read(a.home.join("sync.json")).unwrap();
+    a.fails(&["sync", "git", "ext::sh -c true"]);
+    assert_eq!(fs::read(a.home.join("sync.json")).unwrap(), setup);
+}
+
+#[test]
+fn sync_needs_a_transport_and_off_forgets_it() {
+    let world = World::new();
+    let (a, b) = (world.device("a"), world.device("b"));
+    assert!(a.fails(&["sync"]).contains("buddy sync git <URL>"));
+    a.ok(&["sync", "off"]);
+    assert!(!a.home.exists());
+
+    b.ask("web");
+    b.set_up();
+    a.set_up();
+    let setup = a.home.join("sync.json");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&setup).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    a.ok(&["sync", "off"]);
+    assert_eq!(files(&a.home), ["device-id", "events", "sync.lock"]);
+    assert_eq!(a.events(&b.id()), b.events(&b.id()));
+    assert_eq!(world.branches(), [b.branch()]);
+    assert!(a.fails(&["sync"]).contains("buddy sync git <URL>"));
+
+    for damaged in ["{", r#"{"transport":"git","url":"ext::sh -c true"}"#] {
+        fs::write(&setup, damaged).unwrap();
+        assert!(a.fails(&["sync"]).contains("damaged"));
+    }
+}
+
+#[test]
+fn another_address_forgets_what_the_first_repository_held() {
+    let world = World::new();
+    let (a, b) = (world.device("a"), world.device("b"));
+    b.ask("web");
+    b.set_up();
+    a.ask("api");
+    a.set_up();
+    world.repository("second.git");
+    // A relative path is remembered for runs that start elsewhere.
+    let mut switch = a.command(&["sync", "git", "second.git"]);
+    let output = switch.current_dir(world.dir.path()).output().unwrap();
+    assert!(output.status.success());
+    let said = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        said.contains("0 other devices") && said.contains("was sent"),
+        "{said}"
+    );
+    assert!(a.ok(&["sync"]).contains("log was unchanged"));
+    let refs = a.home.join("sync/git");
+    let args = ["--git-dir", refs.to_str().unwrap(), "for-each-ref"];
+    assert!(!world.git(&args, b"").contains(&b.id()));
+    assert_eq!(a.events(&b.id()), b.events(&b.id()));
+}
+
+#[test]
+fn remotes_and_push_settings_of_the_user_send_nothing_elsewhere() {
+    let world = World::new();
+    let (a, b) = (world.device("a"), world.device("b"));
+    let second = world.repository("second.git");
+    let second = second.to_str().unwrap();
+    // The second repository holds a log that must not arrive.
+    let args = ["push", "--quiet", second, "refs/heads/*:refs/heads/*"];
+    let good = line(OTHER, "1");
+    world.plant(&format!("device/{OTHER}"), "events.jsonl", good.as_bytes());
+    world.on_remote(&args, b"");
+    world.on_remote(
+        &["update-ref", "-d", &format!("refs/heads/device/{OTHER}")],
+        b"",
+    );
+    let refs = || world.git(&["--git-dir", second, "for-each-ref"], b"");
+    let before = refs();
+
+    let config = world.dir.path().join("gitconfig");
+    let mut text = String::new();
+    // Names Buddy could use, and patterns that git does not know.
+    for name in ["origin", "buddy", "buddy-", "buddy-*"] {
+        text += &format!(
+            "[remote \"{name}\"]\nurl = {second}\npushurl = {second}\nvcs = ext\nmirror = true\n\
+             fetch = +refs/*:refs/*\npush = +refs/*:refs/*\n"
+        );
+    }
+    text += "[remote]\npushDefault = origin\n";
+    text += "[push]\ndefault = matching\nfollowTags = true\ngpgSign = true\npushOption = x\n";
+    // Rewriting an address is the user's choice and keeps working.
+    let remote = world.remote();
+    text += &format!("[url \"{}\"]\ninsteadOf = ssh://events\n", remote.display());
+    fs::write(&config, text).unwrap();
+    let sync = |device: &Device, args: &[&str]| {
+        let mut command = device.command(args);
+        let output = command.env("GIT_CONFIG_GLOBAL", &config).output().unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success() && errors.is_empty(), "{errors}");
+    };
+    a.ask("web");
+    b.ask("api");
+    sync(&a, &["sync", "git", "ssh://events"]);
+    sync(&b, &["sync", "git", remote.to_str().unwrap()]);
+    sync(&a, &["sync"]);
+    let mut branches = [a.branch(), b.branch()];
+    branches.sort();
+    assert_eq!(world.branches(), branches);
+    assert_eq!(a.events(&b.id()), b.events(&b.id()));
+    assert_eq!(b.events(&a.id()), a.events(&a.id()));
+    assert_eq!((a.log(OTHER), b.log(OTHER)), (None, None));
+    assert_eq!(refs(), before);
+    // Not even an object without a branch.
+    let count = ["--git-dir", second, "count-objects", "-v"];
+    let objects = world.git(&count, b"");
+    assert!(
+        objects.contains("count: 3") || objects.contains("in-pack: 3"),
+        "{objects}"
+    );
+}
+
+/// A web server on this machine that lets nobody in. Returns its address and the logins it is sent.
+fn closed_server() -> (String, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+    let (sender, logins) = channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            for line in lines
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+            {
+                if let Some(login) = line.strip_prefix("Authorization: ") {
+                    let _ = sender.send(login.into());
+                }
+            }
+            let answer = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
+                          Content-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    (address, logins)
+}
+
+#[cfg(unix)]
+fn script(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn git_opens_no_window_for_a_password_but_uses_credential_helpers() {
+    let world = World::new();
+    let a = world.device("a");
+    let (address, logins) = closed_server();
+    let path = |name: &str| world.dir.path().join(name);
+    let (ask, marker, config) = (path("ask"), path("asked"), path("gitconfig"));
+    script(
+        &ask,
+        &format!("echo asked >> '{}'\necho secret", marker.display()),
+    );
+    // Buddy refuses http, and a rewrite by the user's own settings leads there.
+    let rewrite = format!("[url \"{address}\"]\ninsteadOf = ssh://events/\n");
+    let core = format!("[core]\naskPass = {}\n", ask.display());
+    let isolate = |command: &mut Command, variable: Option<&str>| {
+        for name in ["GIT_ASKPASS", "SSH_ASKPASS"] {
+            command.env_remove(name);
+        }
+        if let Some(name) = variable {
+            command.env(name, &ask);
+        }
+        command
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("no_proxy", "127.0.0.1");
+    };
+    for (variable, setting) in [
+        (Some("GIT_ASKPASS"), ""),
+        (Some("SSH_ASKPASS"), ""),
+        (None, core.as_str()),
+    ] {
+        fs::write(&config, format!("{rewrite}{setting}")).unwrap();
+        // Git alone would run the program, so this setup does make it ask.
+        let mut git = world.isolated("git");
+        isolate(&mut git, variable);
+        git.args(["ls-remote", "ssh://events/a"])
+            .env("GIT_TERMINAL_PROMPT", "0");
+        assert!(!git.output().unwrap().status.success());
+        assert!(marker.exists(), "{variable:?}: git did not ask");
+        fs::remove_file(&marker).unwrap();
+        while logins.try_recv().is_ok() {}
+
+        let mut sync = a.command(&["sync", "git", "ssh://events/a"]);
+        isolate(&mut sync, variable);
+        let errors = failure(sync.output().unwrap());
+        assert!(errors.contains("could not read Username"), "{errors}");
+        assert!(!marker.exists(), "{variable:?}: a program was asked");
+        assert!(logins.try_recv().is_err());
+    }
+    script(
+        &path("helper"),
+        "test \"$1\" = get && echo username=me && echo password=pw",
+    );
+    let helper = format!("[credential]\nhelper = {}\n", path("helper").display());
+    fs::write(&config, format!("{rewrite}{core}{helper}")).unwrap();
+    let mut sync = a.command(&["sync"]);
+    isolate(&mut sync, Some("GIT_ASKPASS"));
+    failure(sync.output().unwrap());
+    assert!(!marker.exists());
+    // `me:pw`
+    assert_eq!(logins.try_recv().unwrap(), "Basic bWU6cHc=");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_ssh_command_of_the_user_runs_and_is_told_to_open_no_window() {
+    let world = World::new();
+    let a = world.device("a");
+    let (ssh, seen) = (world.dir.path().join("ssh"), world.dir.path().join("seen"));
+    script(
+        &ssh,
+        &format!(
+            "echo \"$SSH_ASKPASS_REQUIRE $*\" >> '{}'\nexit 1",
+            seen.display()
+        ),
+    );
+    let mut sync = a.command(&["sync", "git", "git@events.invalid:a.git"]);
+    failure(sync.env("GIT_SSH_COMMAND", &ssh).output().unwrap());
+    let seen = fs::read_to_string(seen).unwrap();
+    assert!(
+        seen.starts_with("never ") && seen.contains("git@events.invalid"),
+        "{seen}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_signal_ends_the_sync_and_what_git_started() {
+    use rustix::process::{Pid, Signal, kill_process, test_kill_process};
+    use std::time::{Duration, Instant};
+    let world = World::new();
+    let a = world.device("a");
+    let (ssh, seen) = (world.dir.path().join("ssh"), world.dir.path().join("seen"));
+    // Git passes SIGTERM on, which does not help with a program that ignores it.
+    script(
+        &ssh,
+        &format!(
+            "trap '' TERM\necho $$ > '{}'\nexec /bin/sleep 60",
+            seen.display()
+        ),
+    );
+    for signal in [Signal::TERM, Signal::INT, Signal::HUP] {
+        let mut sync = a.command(&["sync", "git", "git@events.invalid:a.git"]);
+        let child = sync.env("GIT_SSH_COMMAND", &ssh).spawn().unwrap();
+        let start = Instant::now();
+        let id = loop {
+            let id = fs::read_to_string(&seen).unwrap_or_default();
+            if id.ends_with('\n') {
+                break Pid::from_raw(id.trim().parse().unwrap()).unwrap();
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "ssh never ran");
+            thread::sleep(Duration::from_millis(5));
+        };
+        kill_process(Pid::from_child(&child), signal).unwrap();
+        let errors = failure(child.wait_with_output().unwrap());
+        assert!(errors.contains("stopped by a signal"), "{errors}");
+        assert!(start.elapsed() < Duration::from_secs(20));
+        // In a terminal, what git started is not Buddy's to end.
+        if fs::File::open("/dev/tty").is_err() {
+            assert!(test_kill_process(id).is_err(), "{signal:?}: ssh still runs");
+        }
+        fs::remove_file(&seen).unwrap();
+        a.ok(&["sync", "off"]);
+    }
+}
+
+#[test]
+fn failures_are_one_line_and_cost_nothing() {
+    let world = World::new();
+    let a = world.device("a");
+    a.ask("web");
+    let own = a.log(&a.id());
+    let nowhere = world.dir.path().join("nowhere.git");
+    let errors = a.fails(&["sync", "git", nowhere.to_str().unwrap()]);
+    assert!(errors.contains("git fetch failed"), "{errors}");
+    // It is remembered, so the next run tries again.
+    assert!(a.fails(&["sync"]).contains("git fetch failed"));
+    world.repository("nowhere.git");
+    assert!(a.ok(&["sync"]).contains("log was sent"));
+
+    let mut without_git = a.command(&["sync"]);
+    without_git.env("PATH", world.dir.path().join("person"));
+    let errors = failure(without_git.output().unwrap());
+    assert!(errors.contains("git was not found"), "{errors}");
+    assert_eq!(a.log(&a.id()), own);
+}
+
+#[test]
+fn a_second_run_does_not_mix_with_the_first() {
+    let world = World::new();
+    let a = world.device("a");
+    a.ask("web");
+    a.set_up();
+    let lock = fs::File::create(a.home.join("sync.lock")).unwrap();
+    lock.lock().unwrap();
+    for args in [&["sync"][..], &["sync", "off"]] {
+        assert!(a.fails(args).contains("another `buddy sync` is running"));
+    }
+    drop(lock);
+    a.ok(&["sync"]);
+}
+
+#[test]
+fn the_settings_of_a_surrounding_git_command_do_not_matter() {
+    let world = World::new();
+    let a = world.device("a");
+    a.ask("web");
+    a.set_up();
+    // As in a hook of another repository, by a person with a name of their own.
+    let other = world.repository("other.git");
+    a.ask("api");
+    let mut sync = a.command(&["sync"]);
+    sync.env("GIT_DIR", &other)
+        .env("GIT_OBJECT_DIRECTORY", other.join("objects"))
+        .env("GIT_AUTHOR_NAME", "Someone Real")
+        .env("GIT_COMMITTER_EMAIL", "someone@example.com");
+    let output = sync.output().unwrap();
+    assert!(output.status.success());
+    let format = "--format=%an %ae %cn %ce";
+    let who = world.on_remote(&["log", format, &a.branch()], b"");
+    assert_eq!(who, "Buddy buddy@localhost Buddy buddy@localhost");
+}

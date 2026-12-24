@@ -1,12 +1,14 @@
 mod beach;
 mod events;
 mod frames;
+mod git;
 mod hook;
 mod open;
 mod pane;
 mod pet;
 mod species;
 mod store;
+mod sync;
 mod watch;
 
 use std::io::{self, ErrorKind, Write};
@@ -59,6 +61,11 @@ enum Command {
         #[arg(value_name = "NAME", value_parser = store::parse_name)]
         name: Option<String>,
     },
+    /// Exchange event logs with your other devices once, over the transport that was set up.
+    Sync {
+        #[command(subcommand)]
+        action: Option<SyncAction>,
+    },
     /// Record one agent hook payload from stdin. The host is `claude` or `codex`.
     Hook {
         // Accept anything. A usage error exits with 2, which tells the host to block.
@@ -69,6 +76,19 @@ enum Command {
         )]
         args: Vec<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum SyncAction {
+    /// Use a git repository, and sync once. Keep it private, it shows the folder name of each session.
+    Git {
+        /// https://, ssh://, file://, user@host:path or a local path.
+        // Checked later, because a usage error would repeat an address that may hold a token.
+        #[arg(value_name = "URL", allow_hyphen_values = true)]
+        url: String,
+    },
+    /// Forget the transport. Logs that arrived stay, and so does the remote.
+    Off,
 }
 
 /// IDs are only compared, and yet nothing but an ID gets in.
@@ -94,6 +114,15 @@ fn device_name(name: Option<String>) -> io::Result<()> {
     }
 }
 
+fn sync(action: Option<SyncAction>) -> io::Result<()> {
+    let store = Store::from_env().ok_or_else(|| io::Error::other("no home directory"))?;
+    match action {
+        None => sync::run(&store),
+        Some(SyncAction::Git { url }) => sync::use_git(&store, &url),
+        Some(SyncAction::Off) => sync::off(&store),
+    }
+}
+
 fn main() -> io::Result<()> {
     match Cli::parse().command {
         Command::Watch { species } => watch::run(species),
@@ -107,6 +136,13 @@ fn main() -> io::Result<()> {
         Command::DeviceName { name } => {
             if let Err(e) = device_name(name) {
                 let _ = writeln!(io::stderr(), "buddy device-name: {e}");
+                process::exit(1);
+            }
+            Ok(())
+        }
+        Command::Sync { action } => {
+            if let Err(e) = sync(action) {
+                let _ = writeln!(io::stderr(), "buddy sync: {e}");
                 process::exit(1);
             }
             Ok(())

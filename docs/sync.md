@@ -1,12 +1,32 @@
 # Sync
 
-**No transport is implemented or tested yet.** The storage format is ready for one. Tests cover reading a second device's file that appears in the directory. They do not cover a real sync tool.
+**One transport exists: a git repository, synced by hand with `buddy sync`.** Tests cover two devices and one repository on the same disk. It has not been tried with GitHub, over a network or with two real devices yet.
+
+## Use a git repository
+
+Create an empty private repository, for example on GitHub. Then run this on every device:
+
+```sh
+buddy sync git git@github.com:you/buddy-events.git
+```
+
+This remembers the repository and syncs once. After that:
+
+| Command | What it does |
+| --- | --- |
+| `buddy sync` | Receives the logs of the other devices, sends this device's log and says so in one line |
+| `buddy sync git <URL>` | Uses another repository, and forgets what was fetched from the old one. With the same address, it builds the local repository again. |
+| `buddy sync off` | Forgets the repository. Logs that arrived stay on the device, and the repository stays as it is. |
+
+Buddy runs your own `git`, version 2.31 or later, with your credential helper and ssh setup. Git itself does not ask for a password, neither in the terminal nor in a window of an askpass program. A sync without access fails, so set it up first. Two others may still ask. A credential helper can open a window of its own. `ssh` opens none (from OpenSSH 8.4 on), but it can ask in the terminal for the passphrase of a key or whether to trust a host, until the [time limit](#the-git-transport). An ssh agent and a known host avoid that. The address may be `https://`, `ssh://`, `user@host:path`, `file://` or a local path.
+
+A failure is one line on stderr and exit code 1. A log that is refused is named on stderr, and the rest still syncs.
 
 ## What syncs
 
-Only `events/` in the [data directory](architecture.md#data-directory). Each device writes one file there, named after its device ID. Never sync the whole data directory. It holds the device ID, and two devices with the same ID would write to the same file. It also holds the device name, which reaches other devices only [inside events](#labels), and the terminal panes of this device's sessions, which mean nothing elsewhere.
+Only copies of the logs in `events/` in the [data directory](architecture.md#data-directory). Each device writes one file there, named after its device ID. Never sync the whole data directory. It holds the device ID, and two devices with the same ID would write to the same file. It also holds the device name, which reaches other devices only [inside events](#labels), the address of the repository, and the terminal panes of this device's sessions, which mean nothing elsewhere.
 
-## Why any file transport is safe
+## Why copying files is safe
 
 - Each file has a single writer, so there are no conflicting edits.
 - State is the union of all files, in any order.
@@ -19,23 +39,54 @@ The [merge rules](decisions/004-event-logs.md#merge-rules) are the contract ever
 
 Buddy never records the host name. Each device has a name instead, which its events carry as `device_label`. By default it is `device-` and the first four characters of the device ID. `buddy device-name <NAME>` sets another one, and `buddy device-name` prints it.
 
-Logs from before this rule still hold the host name. Buddy does not rewrite them on the device. **Every transport must therefore follow one rule: what leaves the device carries the current device name in every line, also in lines written earlier.** So a transport sends a copy of this device's log with the label replaced, never the log itself. No transport exists yet, so nothing does this today.
+Logs from before this rule still hold the host name. Buddy does not rewrite them on the device. **Every transport must therefore follow one rule: what leaves the device carries the current device name in every line, also in lines written earlier.** So a transport sends a copy of this device's log with the label replaced, never the log itself. `exchange` in `sync` makes this copy for every transport.
 
 The name of each session's working directory still travels with the log. Every device that receives the log can see it, and so can the provider of the transport. That is accepted for a private repository of the user's own.
 
+## The contract of a transport
+
+A transport does three things. It **lists** the devices whose logs the other side holds, **reads one** of these logs, and **sends** a copy of this device's log. Everything else is the same for all of them and happens in `exchange`, in this order:
+
+1. List the devices. One counts only if its ID is a UUID in lowercase and not this device's own. This device's log is never taken from a transport. With more than 64 other devices, stop before any log is read.
+2. Read the logs one at a time, so that only one is in memory. Refuse one above 32 MiB.
+3. Keep only complete lines that are JSON objects written by that device. A log without any such line is refused.
+4. Replace `events/<device-id>.jsonl` as a whole, and only if it differs. A log the transport no longer has stays on the device.
+5. Send a copy of this device's log. It holds only its own complete lines, each under the [current name](#labels). All other fields keep their values exactly as written, also those this version does not know. Only their order may change, and of a field that appears twice the last one counts. The same log and name always give the same bytes. A copy above 32 MiB is not sent, and the command fails.
+
+Nothing received becomes a command or a file path, except for a device ID that passed step 1. `sync.lock` is held for the whole run. A second run gives up after about 0.2 seconds.
+
+## The git transport
+
+Each device has one branch, `device/<device-id>`. It holds one file, `events.jsonl`, in a single commit without a parent. Every send replaces that commit with a forced push. [Decision 007](decisions/007-sync-transports.md) gives the reasons.
+
+- The commit has a fixed author, `Buddy <buddy@localhost>`, and a fixed date. The same log gives the same commit, and then nothing is pushed.
+- Buddy works in a bare repository of its own, `sync/git` in the data directory. It has no work tree and runs no hooks.
+- Commands on the local repository may take 30 seconds each, fetch and push 120 seconds each. After that, Buddy ends git: first it asks, so that git removes its lock files, and two seconds later it insists. A signal to Buddy (SIGINT, SIGTERM or SIGHUP) does the same at once.
+- Without a terminal, as in a background job, whatever git started ends with it, such as `ssh` or a credential helper. Only a program that moved into a process group of its own is not reached. This also happens when git fails. After a command that succeeded, what it left running stays, such as a shared ssh connection or a cache for logins.
+- With a terminal, git shares it with Buddy, so that `ssh` can ask there and Ctrl-C reaches all of them. A program that git started may then outlive the time limit, or a signal sent to Buddy alone. What counts is whether Buddy has a terminal at all, not whether its input comes from one, because `ssh` opens the terminal itself.
+- An address is refused if it starts with `-`, holds control characters or names a remote helper, as `ext::` does. It is kept in `sync.json`, which only the user may read, because it can hold a token.
+- Settings of yours for a git remote never apply, because Buddy gives its remote a new random name in every run. Neither do your push options or signing. Your credential helper and ssh setup still do. So do your address rewrites, `url.*.insteadOf` and `url.*.pushInsteadOf`, as for every other git command: if one of them sends pushes for this address elsewhere, the logs go there too. Both must lead to the same repository: Buddy pushes only when the log differs from what it fetched.
+- Logins are removed from what git says before any of it is shown.
+- The size of a log is checked before it is read. Other branches are ignored.
+- The repository must allow forced pushes to `device/*`.
+
 ## Planned transports
 
-1. A folder the user already syncs, such as Syncthing or iCloud Drive, holding copies of the logs.
-2. `buddy sync <ssh host>`, which copies the logs in both directions.
-3. A hosted relay, only if the first two prove too slow.
+1. A folder that OneDrive, Dropbox, iCloud Drive or Syncthing already syncs, holding copies of the logs.
+2. [iroh](https://www.iroh.computer/), directly between devices.
+3. Copying over ssh or a hosted relay, only if the others prove too slow or too hard to set up.
 
 ## Open questions
 
-- **Latency** How long does "needs you" take to reach another device through a synced folder? A signal that arrives after minutes has lost most of its value.
+- **Automatic sync** Nothing syncs by itself yet. What should start it, how often, and what does that cost in battery and requests?
+- **Latency** How long does "needs you" take to reach another device? This is unmeasured, and with a manual sync it depends on the user. A signal that arrives after minutes has lost most of its value.
 - **Clock skew** Freshness compares the writer's time with the local clock. A device that runs ahead keeps its bottles too long, and one that runs behind loses them early. How much skew is common?
-- **Growth and compaction** Logs only grow, and `buddy watch` reads them completely at start. A device may only rewrite its own file, and other devices must accept the shorter one. IDs of opened bottles must survive as long as the bottles.
+- **Growth and compaction** Logs only grow, `buddy watch` reads them completely at start, and every changed log is sent as a whole. At 32 MiB, a device can no longer send. A device may only rewrite its own file, and other devices must accept the shorter one. IDs of opened bottles must survive as long as the bottles.
+- **Growth of the local repository** Every replaced commit leaves its objects in `sync/git` until git cleans up by itself. Running `buddy sync git <URL>` again starts it afresh. Is that enough once sync is automatic? The remote keeps replaced commits for as long as its provider decides, so old events do not vanish at once.
+- **A remote that goes back** Buddy takes what the branch holds. A remote that returns to an older state, by accident or on purpose, makes the received log shorter and can bring back opened bottles until that device syncs again. Should a reader notice?
 - **Identity** How does a second device adopt an existing Buddy instead of hatching its own?
-- **Copied devices** A machine restored from a backup of another starts with the same device ID. How does Buddy notice?
-- **Forged device IDs** Device IDs are visible in synced logs, so another device could write an event that carries this device's ID. Today that can only select a [pane this device recorded](agent-integration.md#jump-to-the-pane), and only when the user opens a bottle. Should a reader reject events whose device does not match the file name? That would also drop the copies of a file that sync tools leave, which [decision 004](decisions/004-event-logs.md#merge-rules) accepts.
-- **Unreadable logs** A reader skips a log it cannot read and tries again at its next look. `buddy open` looks once, so with a log that a sync tool has not fetched yet it may answer that nothing waits, or open a less urgent bottle. Should the one-shot commands fail instead, and how does a reader tell a file that is still arriving from one that is broken?
+- **Copied devices** A machine restored from a backup of another starts with the same device ID. Both then replace each other's branch, and neither takes in the other's events. How does Buddy notice?
+- **Forged device IDs** Answered in part. A log that arrives through a transport cannot hold events of another device, and cannot replace this device's own log. But whoever may write to the repository can still write the branch of any other device, because events are not signed. They can also open any bottle, or reuse an event ID so that one of the two events is ignored. Files put into `events/` by other means are not checked. An event with this device's ID there can only select a [pane this device recorded](agent-integration.md#jump-to-the-pane), and only when the user opens a bottle.
+- **Unreadable logs** Answered for logs that arrive through a transport. They are complete before they get their name in `events/`, so a reader never sees one that is still arriving. For a file that something else puts there, a reader skips what it cannot read and tries again at its next look. `buddy open` looks once and may miss it.
+- **A hostile remote** Limits apply to logs, after git has fetched them. Nothing but the deadline limits how much a remote can make git download.
 - **Working directories** The [names of working directories](#labels) are visible to the provider of the transport. Is that also acceptable for transports other than a private repository of the user's own?

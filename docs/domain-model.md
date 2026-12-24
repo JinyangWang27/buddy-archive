@@ -4,7 +4,7 @@
 
 | Concept | Identity and scope | Invariant |
 | --- | --- | --- |
-| Device | Random device ID | Writes only its own log. The ID never syncs. |
+| Device | Random device ID | Writes only its own log. Every event carries the ID, but the file that holds it never syncs. |
 | Device name | One per device, chosen by the user | 1 to 32 characters without control characters. Only a label, never an identity. Never taken from the host name. |
 | Event | Unique event ID and schema version | Never changes once written. Counts once, however often it is read. |
 | Session | Device, host and host session ID | All its events come from one device, in the order of that device's file. |

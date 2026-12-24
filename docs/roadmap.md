@@ -4,7 +4,7 @@ Someone running several coding agents cannot see which one is waiting for them. 
 
 ## v0.1
 
-Steps 1 to 5 and step 7 are implemented. Everything else is planned.
+Steps 1 to 5 and step 7 are implemented. Step 6 has its first transport, still to be tried on two real devices. Everything else is planned.
 
 | Step | Deliverable | Acceptance criteria |
 | --- | --- | --- |
@@ -13,7 +13,7 @@ Steps 1 to 5 and step 7 are implemented. Everything else is planned.
 | 3 | The pet inside Claude Code (implemented) | A [mod](agent-integration.md#inside-claude-code) draws the pet above the prompt and, with `/pet`, in a side pane. It is the same pet as in `buddy watch` and waves within about half a second of a needs-you event. Unopened bottles are listed beside it, waiting ones first. `/pet-band` hides the band, also in other open sessions and in later ones. A missing or stopped binary leaves a line of text and is tried again. For a missing one, the band drops the line after a minute. The process ends with its session. |
 | 4 | Your own pet, shown as an image (implemented) | Buddy reads a pet in the [sprite sheet layout](agent-integration.md#your-own-pet) that Codex and ChatGPT pets use from its own data directory, detects the filled frames of each row, and maps the idle, waiting, working and review rows to session states. Where Claude Code can draw images, the mod shows it as a picture, elsewhere as a mosaic of the same size. A pet that cannot be read leaves the species and a line that says why. The pet's files stay on the device. Buddy ships no artwork it does not own. Rex shows no images, cmux still has to be tried. |
 | 5 | Open and jump from inside Claude Code (implemented) | `/pet-open` and a button in the band and the pane open the most urgent bottle and go to its session, with the same result as Enter in `buddy watch`. A bottle opened there disappears everywhere. Without a known pane, only the text appears. A terminal that hangs is given up after five seconds. |
-| 6 | Sync transport | Two devices share `events/` through a [user-chosen synced folder](sync.md#planned-transports). A bottle opened on one disappears on the other. Measure how long "needs you" takes to arrive. Verify that nothing outside `events/` leaves the device. |
+| 6 | Sync transport (first part implemented) | Two devices exchange copies of their logs through a [private git repository](sync.md#use-a-git-repository) with `buddy sync`. Tests with local repositories show that a bottle opened on one device disappears on the other, that only a copy of the device's own log leaves it, and that the copy carries the current device name instead of the host name. Still to do with two real devices and GitHub: sign in, sync both ways and measure how long "needs you" takes to arrive. Then sync automatically. [Other transports](sync.md#planned-transports) follow the same contract. |
 | 7 | Codex events (implemented) | [`buddy hook codex`](agent-integration.md#codex-hook) records when a Codex session works, needs the user, finishes or ends, under the same rules as the Claude Code hook. The pane is recorded only if Codex itself runs in the terminal, not in its shared background server. Built from the documentation and source of Codex 0.179.0, a live session still has to be tried. Codex documents no way to draw in its interface, so its sessions show up in the pet elsewhere. |
 | 8 | A strip beside sessions in Rex and cmux | `buddy watch` opens by itself in a small pane beside agent sessions, at most once per window, and closes with them. It never takes the focus. |
 | 9 | Consented install and removal | `buddy connect claude` previews the hook entries, asks before writing, preserves existing settings and can be repeated safely. Disconnecting removes only its own entries. Codex follows with the same criteria. Document supported versions and host-specific limits. |
@@ -38,4 +38,4 @@ Later still, each after its own design review:
 
 ## Decisions still open
 
-Playtest species artwork, the wave and the XP curve. Decide whether `buddy watch` should show a pet of your own too. Define supported OS and host versions from integration tests. Settle the [open questions about sync](sync.md#open-questions) before step 6.
+Playtest species artwork, the wave and the XP curve. Decide whether `buddy watch` should show a pet of your own too. Define supported OS and host versions from integration tests. Settle the [open questions about sync](sync.md#open-questions) that automatic sync depends on before adding it.

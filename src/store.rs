@@ -54,6 +54,11 @@ impl Store {
         Some(Self { home })
     }
 
+    #[cfg(test)]
+    pub fn at(home: PathBuf) -> Self {
+        Self { home }
+    }
+
     /// The only directory that may ever leave the device.
     fn events(&self) -> PathBuf {
         self.home.join("events")
@@ -172,6 +177,78 @@ impl Store {
         Ok(())
     }
 
+    /// A device's log as it is, empty if there is none.
+    pub fn read_log(&self, device: &str) -> io::Result<Vec<u8>> {
+        Ok(read_if_any(&self.log(device))?.unwrap_or_default())
+    }
+
+    /// Replaces the log of another device with a copy that arrived. Returns whether it differed. The
+    /// caller checks the ID with `is_device_id` and holds the lock from `lock_sync`.
+    pub fn replace_log(&self, device: &str, log: &[u8]) -> io::Result<bool> {
+        let path = self.log(device);
+        if read_if_any(&path)?.is_some_and(|old| old == log) {
+            return Ok(false);
+        }
+        fs::create_dir_all(self.events())?;
+        // Readers skip hidden files, and see the old log or the new one, never a part.
+        let draft = self.events().join(format!(".{device}.new"));
+        let result = fs::write(&draft, log).and_then(|()| fs::rename(&draft, path));
+        if result.is_err() {
+            let _ = fs::remove_file(&draft);
+        }
+        result.map(|()| true)
+    }
+
+    fn sync_file(&self) -> PathBuf {
+        self.home.join("sync.json")
+    }
+
+    /// What `set_sync_setup` kept, if anything.
+    pub fn sync_setup(&self) -> io::Result<Option<Vec<u8>>> {
+        read_if_any(&self.sync_file())
+    }
+
+    /// Remembers how to sync. Only the user may read it, because an address can hold a token.
+    pub fn set_sync_setup(&self, setup: &[u8]) -> io::Result<()> {
+        let draft = self.home.join("sync.json.new");
+        // One left by a run that was cut short might have other permissions.
+        remove_if_any(fs::remove_file(&draft))?;
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let result = options
+            .open(&draft)
+            .and_then(|mut file| file.write_all(setup))
+            .and_then(|()| fs::rename(&draft, self.sync_file()));
+        if result.is_err() {
+            let _ = fs::remove_file(&draft);
+        }
+        result
+    }
+
+    pub fn forget_sync_setup(&self) -> io::Result<()> {
+        remove_if_any(fs::remove_file(self.sync_file()))
+    }
+
+    /// Where transports keep what they need between runs. All of it can be fetched again.
+    pub fn sync_folder(&self) -> PathBuf {
+        self.home.join("sync")
+    }
+
+    pub fn clear_sync_folder(&self) -> io::Result<()> {
+        remove_if_any(fs::remove_dir_all(self.sync_folder()))
+    }
+
+    /// Held for a whole run, so that two never mix.
+    pub fn lock_sync(&self) -> io::Result<File> {
+        fs::create_dir_all(&self.home)?;
+        self.lock("sync.lock").map_err(|e| match e.kind() {
+            ErrorKind::TimedOut => io::Error::new(e.kind(), "another `buddy sync` is running"),
+            _ => e,
+        })
+    }
+
     fn panes(&self) -> PathBuf {
         self.home.join("panes.json")
     }
@@ -215,7 +292,7 @@ impl Store {
             return Ok(());
         }
         // Held until the end, so that hooks running at once do not undo each other.
-        let _lock = self.lock_panes()?;
+        let _lock = self.lock("panes.lock")?;
         let mut places = self.places()?;
         places.retain(|p| !is_same(p));
         places.extend(place);
@@ -227,8 +304,8 @@ impl Store {
     }
 
     /// Waits briefly. A hook must not hang because another one does.
-    fn lock_panes(&self) -> io::Result<File> {
-        let file = File::create(self.home.join("panes.lock"))?;
+    fn lock(&self, name: &str) -> io::Result<File> {
+        let file = File::create(self.home.join(name))?;
         for _ in 0..100 {
             match file.try_lock() {
                 Ok(()) => return Ok(file),
@@ -236,7 +313,8 @@ impl Store {
                 Err(TryLockError::Error(e)) => return Err(e),
             }
         }
-        Err(io::Error::new(ErrorKind::TimedOut, "panes.lock is busy"))
+        let text = format!("{name} is busy");
+        Err(io::Error::new(ErrorKind::TimedOut, text))
     }
 
     /// A file from the folder of a pet, or why there is none. The ID is checked by the caller. The name
@@ -282,6 +360,28 @@ pub fn new_id() -> String {
 /// Whether a text has the shape of the IDs Buddy makes.
 pub fn is_id(text: &str) -> bool {
     text.len() == 36 && Uuid::parse_str(text).is_ok()
+}
+
+/// Whether a text is a device ID as Buddy writes it. In capitals it would be another ID with the same
+/// file on many disks.
+pub fn is_device_id(text: &str) -> bool {
+    is_id(text) && !text.contains(|c: char| c.is_ascii_uppercase())
+}
+
+fn read_if_any(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// What was gone already is no failure.
+fn remove_if_any(removed: io::Result<()>) -> io::Result<()> {
+    removed.or_else(|e| match e.kind() {
+        ErrorKind::NotFound => Ok(()),
+        _ => Err(e),
+    })
 }
 
 /// A device name without the space around it, or what is wrong with it.
