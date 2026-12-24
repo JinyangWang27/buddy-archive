@@ -754,12 +754,90 @@ fn open_stays_when_the_bottle_is_from_the_session_it_was_called_from() {
         let desk = Desk::new(OWN, &tmux_pane("%12").replace("s1", HERE));
         desk.stub("tmux", NOISE);
         fs::remove_file(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();
-        desk.note(device, NEXT, HERE, "web", "finished", 5);
+        desk.note(device, NEXT, HERE, "web", "needs_you", 5);
         let answer = desk.answer(&["--from", HERE]);
         assert_eq!(answer["type"], "opened");
         assert_eq!(answer["jump"], jump);
         assert!(desk.calls().is_empty());
         assert_eq!(desk.opened(), 1);
+    }
+}
+
+#[test]
+fn open_leaves_out_the_finished_bottle_of_the_session_it_was_called_from() {
+    let desk = Desk::new(OWN, "[]");
+    fs::remove_file(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();
+    // The user has just read the latest one.
+    desk.note(OWN, HERE, HERE, "here", "finished", 5);
+    desk.note(OWN, NEXT, "s2", "web", "finished", 60);
+    let from = ["--from", HERE];
+    assert_eq!(desk.answer(&from)["id"], NEXT);
+    assert_eq!(desk.answer(&from)["type"], "nothing");
+    // The bottle of a copy on another device is news.
+    desk.note(ELSEWHERE, LAST, HERE, "copy", "finished", 90);
+    assert_eq!(desk.answer(&from)["id"], LAST);
+    // For everyone else, it is one like any other.
+    assert_eq!(desk.answer(&[])["id"], HERE);
+}
+
+/// Two devices with waiting and finished sessions. Files are read by name, and `one` can be either.
+fn mixed(one: &str, other: &str) -> Desk {
+    let desk = Desk::new(OWN, "[]");
+    fs::remove_file(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();
+    for (device, project, kind, minutes) in [
+        (one, "f-old", "finished", 600),
+        (one, "f-new", "finished", 1),
+        (one, "w-short", "needs_you", 2),
+        (other, "f-mid", "finished", 30),
+        (other, "w-long", "needs_you", 20),
+        (other, "f-next", "finished", 3),
+    ] {
+        desk.note(device, project, project, project, kind, minutes * 60 + 5);
+    }
+    desk
+}
+
+const MIXED: [&str; 6] = ["w-long", "w-short", "f-new", "f-next", "f-mid", "f-old"];
+
+#[test]
+fn every_way_to_open_takes_the_longest_wait_and_then_the_latest_finish() {
+    for (one, other) in [(OWN, ELSEWHERE), (ELSEWHERE, OWN)] {
+        let desk = mixed(one, other);
+        let listed = report(&desk.path("home"));
+        let projects = listed.lines().map(|line| line.split(" · ").nth(1).unwrap());
+        assert_eq!(projects.collect::<Vec<_>>(), MIXED);
+        // The two that wait, then the two latest that finished, and so on.
+        for project in MIXED {
+            let answer = desk.answer(&[]);
+            assert_eq!(answer["type"], "opened", "{project}");
+            let line = answer["lines"][3].as_str().unwrap();
+            assert!(line.starts_with(&format!("{project} —")), "{line}");
+        }
+        // Then the longest wait again.
+        let answer = desk.answer(&[]);
+        assert_eq!(answer["type"], "waiting");
+        assert!(answer["lines"][3].as_str().unwrap().starts_with("w-long"));
+
+        let desk = mixed(one, other);
+        let mut view = desk.watch();
+        for count in 1..=MIXED.len() {
+            view.press(b"\r");
+            let deadline = Instant::now() + LIMIT;
+            while desk.opened() < count && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(20));
+            }
+        }
+        view.quit();
+        let log = fs::read_to_string(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();
+        let events = log
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        // The IDs are the names of the projects.
+        let opened: Vec<Value> = events
+            .filter(|event| event["kind"] == "opened")
+            .map(|event| event["bottle"].clone())
+            .collect();
+        assert_eq!(opened, MIXED);
     }
 }
 

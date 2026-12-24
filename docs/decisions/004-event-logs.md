@@ -13,7 +13,7 @@ Each device appends events to its own file, `events/<device-id>.jsonl`. These fi
 - Duplicate event IDs count once.
 - Skip malformed lines and unknown schema versions. Ignore a final line without a line break until it is complete.
 - All events of a session come from one device. Order them by their position in that device's file.
-- Never compare clocks across devices to order events. Clocks only decide freshness and expiry, against the local clock. Choosing the oldest bottle uses that same age and changes no state.
+- Never compare clocks across devices to order events. Clocks only decide freshness and expiry, against the local clock. Choosing which bottle comes first compares the times in the events and changes no state.
 - An opened event names its bottle by ID, so it needs no ordering.
 - The result does not depend on the order in which files are read. When a sync tool leaves a second copy of a device's file, the file named after the device goes first and copies only add events it lacks.
 

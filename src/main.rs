@@ -47,10 +47,11 @@ enum Command {
         #[arg(long, hide = true)]
         strip: bool,
     },
-    /// Open the most urgent bottle and go to its session, like Enter in `buddy watch`. Answers with
-    /// one JSON object.
+    /// Open the most urgent bottle and go to its session, like Enter in `buddy watch`: the longest wait,
+    /// else what finished last. Answers with one JSON object.
     Open {
-        /// The Claude Code session this is called from. Its own bottle opens without a jump.
+        /// The Claude Code session this is called from. Its own finished bottle is left out, and one that
+        /// waits opens without a jump.
         #[arg(long, value_name = "ID", value_parser = id)]
         from: Option<String>,
         /// The `id` of the last answer. Without bottles, the next session that waits follows.

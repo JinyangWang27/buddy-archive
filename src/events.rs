@@ -2,7 +2,7 @@
 //!
 //! Everything here is deterministic. Time and identifiers come from the caller.
 
-use std::cmp::Reverse;
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
@@ -104,6 +104,20 @@ pub fn ago(age: u64) -> String {
     }
 }
 
+/// Which of two sessions the user should look at first. The only rule about this, for every list and
+/// choice. Whoever waits goes first, and the longest wait before the others. Of what has finished, the
+/// latest goes first, because old news is stale. The ID decides between equal times, so that the order in
+/// which logs are read never does.
+fn by_urgency(a: &Event, b: &Event) -> Ordering {
+    let order = match (a.needs_you(), b.needs_you()) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (true, true) => a.at.cmp(&b.at),
+        (false, false) => b.at.cmp(&a.at),
+    };
+    order.then_with(|| a.id.cmp(&b.id))
+}
+
 /// Whether a tool call says something new, given the session's last recorded state.
 pub fn work_is_news(last: Option<&Event>, now: u64) -> bool {
     last.is_none_or(|last| last.kind != Kind::Working || now.abs_diff(last.at) >= HEARTBEAT)
@@ -188,7 +202,7 @@ impl State {
         }
     }
 
-    /// Unopened bottles, most urgent first.
+    /// Unopened bottles in the order of `by_urgency`.
     pub fn bottles(&self, now: u64) -> Vec<&Event> {
         let mut bottles: Vec<&Event> = self
             .sessions
@@ -196,7 +210,7 @@ impl State {
             .filter_map(|s| s.bottle.as_ref())
             .filter(|b| b.age(now) < EXPIRY && !self.opened.contains(&b.id))
             .collect();
-        bottles.sort_by_key(|b| (!b.needs_you(), Reverse(b.age(now)), &b.id));
+        bottles.sort_by(|a, b| by_urgency(a, b));
         bottles
     }
 
@@ -208,7 +222,7 @@ impl State {
             .map(|s| &s.last)
             .filter(|last| last.needs_you() && last.age(now) < EXPIRY)
             .collect();
-        waiting.sort_by_key(|last| (Reverse(last.age(now)), &last.id));
+        waiting.sort_by(|a, b| by_urgency(a, b));
         waiting
     }
 
@@ -439,6 +453,31 @@ mod tests {
             event("b", "s3", "3", NOW - 5, Kind::NeedsYou),
         ]);
         assert_eq!(ids(&state, NOW), ["3", "2", "1"]);
+    }
+
+    #[test]
+    fn the_longest_wait_and_the_latest_finish_come_first_in_any_read_order() {
+        for (one, other) in [("a", "b"), ("b", "a")] {
+            let state = fold(vec![
+                event(one, "s1", "old", NOW - 90, Kind::Finished),
+                event(one, "s2", "new", NOW - 10, Kind::Finished),
+                event(one, "s3", "short", NOW - 20, Kind::NeedsYou),
+                event(other, "s1", "mid", NOW - 50, Kind::Finished),
+                event(other, "s2", "long", NOW - 80, Kind::NeedsYou),
+                // At the same moment, the ID decides.
+                event(other, "s3", "new-2", NOW - 10, Kind::Finished),
+                event(one, "s4", "short-2", NOW - 20, Kind::NeedsYou),
+                // From a clock that runs ahead.
+                event(other, "s5", "ahead", NOW + 5, Kind::Finished),
+            ]);
+            let expected = [
+                "long", "short", "short-2", "ahead", "new", "new-2", "mid", "old",
+            ];
+            assert_eq!(ids(&state, NOW), expected);
+            let waiting = state.waiting(NOW);
+            let waiting: Vec<&str> = waiting.iter().map(|e| e.id.as_str()).collect();
+            assert_eq!(waiting, expected[..3]);
+        }
     }
 
     #[test]
