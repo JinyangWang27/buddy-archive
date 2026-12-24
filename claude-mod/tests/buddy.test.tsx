@@ -475,7 +475,7 @@ describe('the pane', () => {
     }
   })
 
-  test('is a line of text on surfaces without pixels, as is the band', SLOW, async ($, on) => {
+  test('starts with the same line of text on every other surface, as does the band', SLOW, async ($, on) => {
     const { clock, latest } = engine(on)
     // A session that a remote app attaches to starts without a surface.
     await $.session.start({ cwd: '/', surface: null, isInteractive: false })
@@ -492,6 +492,286 @@ describe('the pane', () => {
       ] as const) {
         const ui = await $.ui.mount({ ...site, surface })
         expect((await ui.find({ type: 'Text' }))?.text).toBe(text)
+        await ui.unmount()
+      }
+    }
+  })
+})
+
+describe('the desktop app', () => {
+  const DESKTOP_BAND = { ...BAND, surface: 'desktop' } as const
+  const DESKTOP_PANE = { ...PANE, surface: 'desktop' } as const
+  const LINE = 'Buddy: 1 waiting for you · 1 finished · 1 working'
+  type Source = { rgba: string; width: number; height: number }
+  const imageIn = async (ui: Drawing) => (await ui.findAll({ type: 'Image' }))[0]
+  const sourceIn = async (ui: Drawing) => (await imageIn(ui))?.props.source as Source | undefined
+  const bytesIn = (source: Source | undefined) => atob(source?.rgba ?? '').length
+  /** Frames that all differ, of one pixel each. */
+  const pixel = (n: number) => btoa(String.fromCharCode(n, 0, 0, 255))
+  const frame = (n: number) => `${JSON.stringify({ v: 1, type: 'frame', width: 1, height: 1, pixels: pixel(n) })}\n`
+  const calm = stateLine({ waiting: 0, working: 0, bottles: [] })
+  /** Counts the redraws the mod asks for. */
+  const counted = (on: On) => {
+    const count = { redraws: 0 }
+    on('ui.invalidate', (_, e, next) => {
+      count.redraws++
+      return next(e)
+    })
+    return count
+  }
+
+  test('shows a species beside the line and above the text of the pane', SLOW, async ($, on) => {
+    const { clock, latest, blits } = engine(on)
+    await $.session.start({ ...START, surface: 'desktop' })
+    latest().write(...CALM)
+    await clock.settle()
+    const calmBand = await $.ui.mount(DESKTOP_BAND)
+    const resting = await sourceIn(calmBand)
+    expect(resting?.rgba).toBe(JSON.parse(String(framesOf(CALM).at(-1))).pixels)
+    await calmBand.unmount()
+
+    latest().write(...WAITING)
+    await clock.settle()
+    await clock.advance(250)
+    for (const [site, size, text] of [
+      [DESKTOP_BAND, { columns: 10, rows: 4 }, LINE],
+      [DESKTOP_PANE, { columns: 30, rows: 12 }, LINE.replace('Buddy: ', '')],
+    ] as const) {
+      const ui = await $.ui.mount(site)
+      expect(await ui.findAll({ type: 'Image' })).toHaveLength(1)
+      expect((await imageIn(ui))?.props).toMatchObject({ ...size, key: 'pet', alt: ' ' })
+      const source = await sourceIn(ui)
+      expect(source).toMatchObject({ width: 20, height: 16 })
+      expect(bytesIn(source)).toBe(1280)
+      // The raised arm.
+      expect(source?.rgba).toBe(JSON.parse(String(framesOf(WAITING).at(-1))).pixels)
+      expect(source?.rgba).not.toBe(resting?.rgba)
+      expect(await wordsOf(ui)).toEqual([text])
+      expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
+      await ui.unmount()
+    }
+    // Repaints are for the terminal.
+    expect(blits).toEqual([])
+  })
+
+  test('shows a pet of the user\'s own', { ...SLOW, options: { pet: 'block' } }, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start({ ...START, surface: 'desktop' })
+    latest().write(...OWN_PET)
+    await clock.settle()
+    for (const [site, size] of [
+      [DESKTOP_BAND, { columns: 6, rows: 4 }],
+      [DESKTOP_PANE, { columns: 19, rows: 12 }],
+    ] as const) {
+      const ui = await $.ui.mount(site)
+      expect((await imageIn(ui))?.props).toMatchObject(size)
+      const source = await sourceIn(ui)
+      expect(source).toMatchObject({ width: 32, height: 40 })
+      expect(bytesIn(source)).toBe(32 * 40 * 4)
+      await ui.unmount()
+    }
+  })
+
+  test('gets at most four pictures a second, the latest one last, and none that it has', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    const count = counted(on)
+    await $.session.start({ ...START, surface: 'desktop' })
+    latest().write(frame(0), calm)
+    await clock.settle()
+    const ui = await $.ui.mount(DESKTOP_BAND)
+    await clock.advance(1_000)
+    count.redraws = 0
+
+    const seen = new Set<string | undefined>()
+    for (let n = 1; n <= 20; n++) {
+      latest().write(frame(n))
+      await clock.settle()
+      seen.add((await sourceIn(ui))?.rgba)
+      await clock.advance(50)
+    }
+    expect(count.redraws).toBeGreaterThan(2)
+    // The fifth starts the next second.
+    expect(count.redraws).toBeLessThan(6)
+    expect(seen.size).toBeLessThan(5)
+    await clock.advance(250)
+    expect((await sourceIn(ui))?.rgba).toBe(pixel(20))
+
+    await clock.advance(1_000)
+    count.redraws = 0
+    for (let i = 0; i < 5; i++) {
+      latest().write(frame(20))
+      await clock.settle()
+      await clock.advance(250)
+    }
+    expect(count.redraws).toBe(0)
+    await ui.unmount()
+  })
+
+  test('sees a new pose within a quarter of a second, and other news at once', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start({ ...START, surface: 'desktop' })
+    latest().write(frame(0), calm)
+    await clock.settle()
+    const ui = await $.ui.mount(DESKTOP_BAND)
+    await clock.advance(1_000)
+    latest().write(frame(1))
+    await clock.settle()
+    expect((await sourceIn(ui))?.rgba).toBe(pixel(1))
+    // Right after a picture, a session starts to wait. The pet then stands still.
+    latest().write(frame(2), stateLine({ waiting: 1, working: 0, bottles: [] }))
+    await clock.settle()
+    expect(await wordsOf(ui)).toEqual(['Buddy: 1 waiting for you'])
+    expect((await sourceIn(ui))?.rgba).toBe(pixel(1))
+    await clock.advance(250)
+    expect((await sourceIn(ui))?.rgba).toBe(pixel(2))
+    await ui.unmount()
+  })
+
+  test('costs the terminal no redraw', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    const count = counted(on)
+    await $.session.start(START)
+    latest().write(frame(0), calm)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    count.redraws = 0
+    for (let n = 1; n <= 10; n++) {
+      latest().write(frame(n))
+      await clock.settle()
+      await clock.advance(250)
+    }
+    expect(count.redraws).toBe(0)
+    await ui.unmount()
+  })
+
+  test('leaves the level and the button their room, and the pet out where there is too little', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start({ ...START, surface: 'desktop' })
+    latest().write(...WAITING, levelLine(6, 1610))
+    await clock.settle()
+    // The pet and a gap take 12 columns, the line and the button 59, the level 13 or 4.
+    for (const [bodyColumns, levels, pets] of [
+      [84, ['Lv 6 ▰▱▱▱▱▱▱▱'], 1],
+      [83, ['Lv 6'], 1],
+      // The button, the name and 12 columns of the summary.
+      [40, [], 1],
+      [39, [], 0],
+    ] as const) {
+      const ui = await $.ui.mount({ ...DESKTOP_BAND, props: { ...BAND.props, bodyColumns } })
+      expect(await levelsOf(ui)).toEqual([...levels])
+      expect(await wordsOf(ui)).toEqual([LINE])
+      expect(await ui.findAll({ type: 'Image' })).toHaveLength(pets)
+      await ui.unmount()
+    }
+    // Without a button, its 9 columns are free.
+    latest().write(calm)
+    await clock.settle()
+    for (const [bodyColumns, pets] of [[31, 1], [30, 0]] as const) {
+      const ui = await $.ui.mount({ ...DESKTOP_BAND, props: { ...BAND.props, bodyColumns } })
+      expect(await wordsOf(ui)).toEqual(['Buddy: nothing waiting'])
+      expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
+      expect(await ui.findAll({ type: 'Image' })).toHaveLength(pets)
+      await ui.unmount()
+    }
+    const narrow = await $.ui.mount({ ...DESKTOP_PANE, props: { ...PANE.props, bodyColumns: 20 } })
+    expect((await imageIn(narrow))?.props).toMatchObject({ columns: 20, rows: 8 })
+    await narrow.unmount()
+  })
+
+  test('is not redrawn for a moving pet that has no room, unless the pane shows it', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    const count = counted(on)
+    await $.session.start({ ...START, surface: 'desktop' })
+    latest().write(frame(0), calm)
+    await clock.settle()
+    const move = async (from: number) => {
+      count.redraws = 0
+      for (let n = from; n < from + 5; n++) {
+        latest().write(frame(n))
+        await clock.settle()
+        await clock.advance(250)
+      }
+      return count.redraws
+    }
+    const band = await $.ui.mount({ ...DESKTOP_BAND, props: { ...BAND.props, bodyColumns: 20 } })
+    expect(await imageIn(band)).toBeUndefined()
+    expect(await move(1)).toBe(0)
+    const pane = await $.ui.mount(DESKTOP_PANE)
+    expect(await move(6)).toBeGreaterThan(3)
+    expect((await sourceIn(pane))?.rgba).toBe(pixel(10))
+    expect(await imageIn(band)).toBeUndefined()
+    await pane.unmount()
+    await band.unmount()
+  })
+
+  test('shows no pet that is hidden, missing or stopped', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start({ ...START, surface: 'desktop' })
+    latest().write(...WAITING)
+    await clock.settle()
+    const band = await $.ui.mount(DESKTOP_BAND)
+    const pane = await $.ui.mount(DESKTOP_PANE)
+    expect([await imageIn(band), await imageIn(pane)]).not.toContain(undefined)
+    const toggle = () =>
+      $.command.run({
+        command: 'pet-band',
+        args: '',
+        origin: { kind: 'composer' },
+        presentation: { isFullscreen: true, columns: 100 },
+      })
+    await toggle()
+    expect(await imageIn(band)).toBeUndefined()
+    expect(await wordsOf(band)).toEqual([])
+    expect(await imageIn(pane)).toBeDefined()
+    await toggle()
+    expect(await imageIn(band)).toBeDefined()
+
+    latest().exit(1)
+    await clock.settle()
+    for (const ui of [band, pane]) {
+      expect(await imageIn(ui)).toBeUndefined()
+      expect(await wordsOf(ui)).toHaveLength(1)
+      await ui.unmount()
+    }
+  })
+
+  test('shows only text while the program is missing', SLOW, async ($, on) => {
+    const { clock } = engine(on, { installed: () => false })
+    await $.session.start({ ...START, surface: 'desktop' })
+    await clock.settle()
+    for (const site of [DESKTOP_BAND, DESKTOP_PANE]) {
+      const ui = await $.ui.mount(site)
+      expect(await imageIn(ui)).toBeUndefined()
+      expect(await wordsOf(ui)).toHaveLength(1)
+      await ui.unmount()
+    }
+  })
+
+  test('shows no species for a pet that cannot be read', { ...SLOW, options: { pet: 'nobody' } }, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start({ ...START, surface: 'desktop' })
+    latest().write(...NO_PET)
+    await clock.settle()
+    for (const [site, text] of [
+      [DESKTOP_BAND, 'Buddy: nothing waiting · 2 working'],
+      [DESKTOP_PANE, 'nothing waiting · 2 working'],
+    ] as const) {
+      const ui = await $.ui.mount(site)
+      expect(await imageIn(ui)).toBeUndefined()
+      expect(await wordsOf(ui)).toEqual([text])
+      await ui.unmount()
+    }
+  })
+
+  test('is the only surface besides the terminal that gets a picture', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start({ ...START, surface: 'desktop' })
+    latest().write(...WAITING)
+    await clock.settle()
+    for (const surface of ['vscode', 'mobile'] as const) {
+      for (const site of [BAND, PANE]) {
+        const ui = await $.ui.mount({ ...site, surface })
+        expect(await imageIn(ui)).toBeUndefined()
         await ui.unmount()
       }
     }

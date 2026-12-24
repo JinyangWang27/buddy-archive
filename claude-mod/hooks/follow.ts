@@ -24,6 +24,9 @@ const MOMENT = 10_000
 /** After this many refused repaints in a row, a drawing is probably off screen. */
 const PATIENCE = 8
 
+/** The desktop app gets a new picture at most this often, in milliseconds. It replaces the whole one each time. */
+const DESKTOP_PAUSE = 250
+
 /** The key of the Raster or Image in every drawing. */
 export const KEY = 'pet'
 
@@ -41,6 +44,15 @@ export type Site = {
   /** Refused repaints in a row. */
   pet: { misses: number }
   probe: { misses: number }
+}
+
+/** What the desktop app shows. It takes no repaints, so each new picture is a redraw. */
+export type Desktop = {
+  picture: Picture | null
+  /** The picture is younger than `DESKTOP_PAUSE`. */
+  isResting: boolean
+  /** Whether it was drawn since the last redraw asked for here. If not, nobody looks. */
+  isDrawn: boolean
 }
 
 /** What there is to draw. */
@@ -94,8 +106,9 @@ export type Stage = {
   pressed: number | null
   /** The event that was shown last when opening, and when. */
   shown: { id: string; at: number } | null
-  /** The drawings on screen by requestId. Only the terminal draws pixels. */
+  /** The drawings in the terminal by requestId. */
   sites: Map<string, Site>
+  desktop: Desktop
 }
 
 /** Keeps one child running for as long as the module is loaded. */
@@ -216,7 +229,10 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
       const wanted = JSON.stringify(stage.pet)
       if (wanted !== drawn) $.ui.invalidate('ui.render')
       drawn = wanted
-      if (frame !== null) paint($, stage, frame)
+      if (frame !== null) {
+        paint($, stage, frame)
+        moveDesktop($, stage)
+      }
     }
   } catch {
     // It could not start, or what it writes is not a stream this version can read.
@@ -285,6 +301,47 @@ function paint($: EngineInterface, stage: Stage, picture: Picture): void {
       $.ui.invalidate('ui.render')
     })
   }
+}
+
+/** The picture for a drawing in the desktop app and its size, or `null` if `sizeOf` finds no room for it. */
+export function desktopPicture(
+  $: EngineInterface,
+  stage: Stage,
+  sizeOf: (picture: Picture) => Size | null,
+): { picture: Picture; size: Size } | null {
+  const { desktop } = stage
+  if (!desktop.isResting) takePicture($, stage)
+  const { picture } = desktop
+  const size = picture && sizeOf(picture)
+  if (!picture || !size) return null
+  // Only now, so that a drawing without the pet is not redrawn when the pet moves.
+  desktop.isDrawn = true
+  return { picture, size }
+}
+
+/** Redraws the desktop app if there is a new picture and the last one has been there long enough. */
+function moveDesktop($: EngineInterface, stage: Stage): void {
+  const { desktop } = stage
+  if (!desktop.isDrawn || desktop.isResting || !takePicture($, stage)) return
+  desktop.isDrawn = false
+  $.ui.invalidate('ui.render')
+}
+
+/** Moves the desktop app on to the latest picture and says whether that is another one. */
+function takePicture($: EngineInterface, stage: Stage): boolean {
+  const { desktop, picture } = stage
+  if (picture === null || picture.rgba === desktop.picture?.rgba) return false
+  desktop.picture = picture
+  desktop.isResting = true
+  $.clock.sleep(DESKTOP_PAUSE).then(
+    () => {
+      desktop.isResting = false
+      // What came in the meantime was held back.
+      moveDesktop($, stage)
+    },
+    () => (desktop.isResting = false),
+  )
+  return true
 }
 
 export const imageOf = ({ rgba, width, height }: Picture) => ({ rgba, width, height })

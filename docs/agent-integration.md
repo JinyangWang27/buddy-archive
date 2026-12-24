@@ -377,8 +377,20 @@ Then type `/reload-plugins` in sessions that are open, or start them again. Upda
 
 - `/pet-band` hides the band or shows it again. Later sessions keep the choice, and sessions that already run follow within about three seconds.
 - The band becomes one line of text when the pet and 12 columns of text beside it do not fit. For a species that is below 8 rows or 34 columns. [Your own pet](#your-own-pet) takes 10 rows if there is room, else 8, and as many columns as its shape needs at that height. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
-- The desktop app, VS Code and mobile apps get one line of text.
+- VS Code and mobile apps get one line of text.
+- The desktop app gets the same line, with [the pet as a picture](#the-desktop-app) to its left. In the pane, a larger one stands above the text.
 - Three options in `/config` set the program (`buddy`), the species (`sprout`) and the ID of [your own pet](#your-own-pet) (empty).
+
+### The desktop app
+
+The desktop app shows the same pet in the same poses as the terminal, a species or [your own pet](#your-own-pet).
+
+- The picture is up to 4 rows high in the band and up to 12 in the pane, as wide as the pet's shape needs. The sizes are constants in `claude-mod/hooks/cells.ts`. The band leaves the pet out if the button and 12 columns of text after `Buddy:` do not fit beside it. For a species that is below 40 columns, or 31 without the button.
+- It changes at most four times a second, because the app replaces the whole picture each time. A new pose appears within a quarter of a second. The text beside it changes at once.
+- Where the app cannot draw a picture, the place stays empty and the text says everything. By the types of the mod API, that is so in a cloud session and for a remote viewer.
+- If your own pet cannot be read, there is no picture. The reason is shown only in the terminal.
+
+The picture was built from the description in the types of the mod API (Claude Code 2.1.357), and the tests check only what the mod hands over. The line of text, the level and the button have been seen in the app. The picture has not been looked at there yet: its size, its sharpness, and whether it changes without flicker.
 
 ### The level
 
@@ -396,7 +408,7 @@ The band shows the [level](progression.md) and a bar of the way to the next one,
 
 - The button is there while a bottle is unopened or a session still waits. It takes one line from the bottles.
 - In a fullscreen terminal, click it. Everywhere in the terminal, `ctrl+x tab` moves the keys to the band or the pane, then Enter or `o` presses it. Outside fullscreen, Claude Code does not read the mouse.
-- The desktop app, VS Code and mobile apps get the button too, by the types of the mod API. This has not been tried there. The jump happens on the machine that runs the session.
+- The desktop app, VS Code and mobile apps get the button too. It has been seen in the desktop app, but pressing it has not been tried on any of them. The jump happens on the machine that runs the session.
 - The session you are in does not show its own finished bottle, because you have just read that reply. Opening from that session leaves it out as well. Other sessions and `buddy watch` still have it. If the session itself waits for you, it says so like any other.
 - With every bottle opened, it goes to a session that still waits. Used again within a minute, it moves on to the next one.
 - A single bottle cannot be chosen yet.

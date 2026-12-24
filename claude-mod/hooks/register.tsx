@@ -1,8 +1,8 @@
 import type { Elements, EngineInterface, Register, RenderSurface } from 'claude-code'
 
 import { readBand, toggleBand, watchBand } from './band'
-import { bandSizes, cells, paneSize } from './cells'
-import { KEY, PROBE, type Stage, follow, followSession, imageOf, repaintSoon } from './follow'
+import { bandSizes, cells, desktopBandSize, desktopPaneSize, paneSize } from './cells'
+import { KEY, PROBE, type Stage, desktopPicture, follow, followSession, imageOf, repaintSoon } from './follow'
 import type { Size } from './mosaic'
 import { openNext } from './open'
 import type { Level, Picture } from './stream'
@@ -15,6 +15,8 @@ const MIN_TEXT = 12
 const GAP = 2
 /** Columns of the button and the gap after it. */
 const BUTTON = '[ Open ] '.length
+/** Starts the one-line form of the band. */
+const NAME = 'Buddy: '
 /** Presses of the button closer together than this are one. */
 const DOUBLE_CLICK = 500
 /** Milliseconds an opened bottle's text stays, as in `buddy watch`. */
@@ -43,6 +45,7 @@ export const register: Register = (on, options) => {
     pressed: null,
     shown: null,
     sites: new Map(),
+    desktop: { picture: null, isResting: false, isDrawn: false },
   }
   const { sites } = stage
 
@@ -137,16 +140,32 @@ export const register: Register = (on, options) => {
     const ui = $.ui.resolve(e)
     const { Box, Text } = ui
     const line = summary(now)
-    const text = <Text {...look(line)}>Buddy: {line.text}</Text>
+    const text = <Text {...look(line)}>{NAME + line.text}</Text>
     if (isCollapsed) return text
-    const taken = widthOf(`Buddy: ${line.text} `) + (canOpen(now) ? BUTTON : 0)
-    const level = levelPiece(ui, stage, bodyColumns - taken)
-    if (!canOpen(now) && !level) return text
+    const buttonWidth = canOpen(now) ? BUTTON : 0
+    const sizeOf = (picture: Picture) => {
+      const size = desktopBandSize(picture, maxRows)
+      return size.columns + GAP + NAME.length + MIN_TEXT + buttonWidth <= bodyColumns ? size : null
+    }
+    const still = e.surface === 'desktop' && hasStill(stage) ? desktopPicture($, stage, sizeOf) : null
+    const room = bodyColumns - (still ? still.size.columns + GAP : 0)
+    const taken = widthOf(`${NAME}${line.text} `) + buttonWidth
+    const level = levelPiece(ui, stage, room - taken)
+    const row =
+      !canOpen(now) && !level ? (
+        text
+      ) : (
+        <Box flexDirection="row" gap={1}>
+          {text}
+          {level}
+          {canOpen(now) && <Box flexShrink={0}>{button($, stage, ui)}</Box>}
+        </Box>
+      )
+    if (!still) return row
     return (
-      <Box flexDirection="row" gap={1}>
-        {text}
-        {level}
-        {canOpen(now) && <Box flexShrink={0}>{button($, stage, ui)}</Box>}
+      <Box flexDirection="row" alignItems="center" gap={GAP}>
+        <Box flexShrink={0}>{desktopImage(ui, still)}</Box>
+        {row}
       </Box>
     )
   })
@@ -161,8 +180,11 @@ export const register: Register = (on, options) => {
       const line = summary(now)
       const level = now.link === 'live' ? now.level : null
       const isNew = isRisen(stage, level)
+      const sizeOf = (picture: Picture) => desktopPaneSize(picture, e.props.bodyColumns)
+      const still = e.surface === 'desktop' && hasStill(stage) ? desktopPicture($, stage, sizeOf) : null
       return (
         <Box flexDirection="column">
+          {still && <Box marginBottom={1}>{desktopImage(ui, still)}</Box>}
           <Text {...look(line, 'wrap')}>{line.text}</Text>
           {level && (
             <Progress
@@ -265,6 +287,14 @@ function drawing({ Image, Raster }: Terminal, picture: Picture, size: Size, isIm
   if (isImage && picture.isPainted) return <Image key={KEY} {...size} source={imageOf(picture)} alt="Buddy" />
   return <Raster key={KEY} {...size} cells={cells(picture, size)} />
 }
+
+/** Whether the desktop app shows the pet. One that cannot be read is not replaced by a species there. */
+const hasStill = ({ pet }: Stage) => pet.link === 'live' && pet.notice === null
+
+/** The pet in the desktop app. Where that cannot draw it, the text beside it is enough, so `alt` is blank. */
+const desktopImage = ({ Image }: Elements[RenderSurface], { picture, size }: { picture: Picture; size: Size }) => (
+  <Image key={KEY} {...size} source={imageOf(picture)} alt=" " />
+)
 
 /** An image nobody sees, in an empty place, to find out whether the terminal shows them. */
 const probe = ({ Image }: Terminal, picture: Picture, isImage: boolean) =>
