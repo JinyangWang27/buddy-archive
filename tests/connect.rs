@@ -730,8 +730,8 @@ fn trust_is_left_to_the_user_in_codex() {
     let key = format!("{}:stop:0:0", setup.settings().display());
     let trust = format!("# mine\n[hooks.state.{key:?}]\ntrusted_hash = \"sha256:1\"\n");
     fs::write(&config, &trust).unwrap();
-    let steps = "Codex skips new and changed hooks until you trust them. Start Codex, open /hooks, and \
-                 review and trust those of Buddy. Buddy cannot do this for you.\n";
+    let steps = "Codex skips new and changed hooks until you trust them. It asks at its next start \
+                 (\"Hooks need review\"), or open /hooks. Buddy cannot do this for you.\n";
     let again = "Codex skips a changed hook until you trust it again in /hooks.\n";
 
     let out = setup.ok(&["connect", "codex", "--yes"]);

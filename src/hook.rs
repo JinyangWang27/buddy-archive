@@ -6,6 +6,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
+use crate::codex::Processes;
 use crate::events::{Event, Kind, SCHEMA, work_is_news};
 use crate::pane::Pane;
 use crate::store::{self, Store};
@@ -49,14 +50,6 @@ impl Host {
         match self {
             Self::Claude => payload.claude_kind(),
             Self::Codex => payload.codex_kind(),
-        }
-    }
-
-    fn pane(self) -> Option<Pane> {
-        match self {
-            Self::Claude => Pane::from_env(),
-            // Its hooks may run in a server that several terminals share.
-            Self::Codex => Pane::from_env_of_terminal_host(),
         }
     }
 }
@@ -134,7 +127,13 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
     }
     // Before the event, so that nobody opens the bottle while the record still names an older pane.
     // Whatever goes wrong here must not cost the event, so the error waits until it is written.
-    let pane = host.pane();
+    let mut processes = None;
+    let mut pane = Pane::from_env().filter(|_| match host {
+        Host::Claude => true,
+        // Its hooks may run in a server that several terminals share. The server keeps the variables of
+        // the terminal that happened to start it.
+        Host::Codex => processes.insert(Processes::look()).host_has_terminal(),
+    });
     let recorded = store.record_pane(host.name(), &payload.session_id, pane.clone());
     let is_over = kind == Kind::Ended;
     store.append(&Event {
@@ -150,6 +149,15 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
     })?;
     sync::request(&store);
     recorded?;
+    // After the event, which must not wait for this. Until it is done, no pane is on record.
+    if let (Host::Codex, None, false, Some(cwd)) = (host, &pane, is_over, &payload.cwd) {
+        pane = processes
+            .unwrap_or_else(Processes::look)
+            .pane_in(Path::new(cwd));
+        if let Some(pane) = &pane {
+            store.record_inferred_pane(host.name(), &payload.session_id, pane.clone())?;
+        }
+    }
     // A strip that does not find the session on record would close again.
     if let Some(pane) = pane.filter(|_| !is_over) {
         strip::request(&store, &pane);

@@ -119,15 +119,21 @@ fn next_step(strips: &[Strip], window: &str, blocks: &[Block]) -> Step {
 }
 
 /// Makes sure that the window of this pane gets a strip, if the user wants strips. Never waits and
-/// never fails, because hooks call this. The pane has to come from this process's own environment.
+/// never fails, because hooks call this.
 pub fn request(store: &Store, pane: &Pane) {
-    if store.is_strip_on() && matches!(pane, Pane::Rex { .. }) {
-        // It inherits the variables that name the pane.
-        background::start(store, &["strip", OPEN]);
+    if let Pane::Rex { block, server } = pane
+        && store.is_strip_on()
+    {
+        // This process may have inherited those of another pane.
+        let variables = [
+            ("REX_BLOCK", Some(block.as_str())),
+            ("REX_SERVER", server.as_deref()),
+        ];
+        background::start(store, &["strip", OPEN], &variables);
     }
 }
 
-/// Opens a strip in the window of the pane this was started from, unless there is a reason not to.
+/// Opens a strip in the window of the pane that `request` named, unless there is a reason not to.
 /// Prints nothing.
 pub fn open(store: &Store) {
     if !leave_terminal() || !store.is_strip_on() {

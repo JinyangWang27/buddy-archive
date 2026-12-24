@@ -5,6 +5,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::ops::Not;
 use std::path::{self, Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -37,7 +38,18 @@ struct Place {
     host: String,
     session: String,
     #[serde(flatten)]
-    pane: Pane,
+    known: KnownPane,
+}
+
+/// A pane on record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KnownPane {
+    #[serde(flatten)]
+    pub pane: Pane,
+    /// Whether it was found by the working directory of the session and could be another one's. Older
+    /// versions ignore this field.
+    #[serde(default, skip_serializing_if = "Not::not")]
+    pub inferred: bool,
 }
 
 pub struct Store {
@@ -389,29 +401,40 @@ impl Store {
     ///
     /// The caller checks that the session belongs to this device. The names are only compared,
     /// because they may come from a synced log.
-    pub fn pane(&self, host: &str, session: &str) -> Option<Pane> {
+    pub fn pane(&self, host: &str, session: &str) -> Option<KnownPane> {
         let places = self.places().ok()?;
         let place = places
             .into_iter()
             .find(|p| p.host == host && p.session == session)?;
-        Some(place.pane).filter(Pane::is_valid)
+        Some(place.known).filter(|known| known.pane.is_valid())
     }
 
     /// The panes of those sessions of this device that `is_wanted` picks by host and session ID.
     pub fn panes_of(&self, is_wanted: impl Fn(&str, &str) -> bool) -> io::Result<Vec<Pane>> {
         let mut places = self.places()?;
         places.retain(|p| is_wanted(&p.host, &p.session));
-        Ok(places.into_iter().map(|p| p.pane).collect())
+        Ok(places.into_iter().map(|p| p.known.pane).collect())
     }
 
     /// Remembers where a session lives now, or forgets it when that is unknown.
     pub fn record_pane(&self, host: &str, session: &str, pane: Option<Pane>) -> io::Result<()> {
-        let place = pane
+        let inferred = false;
+        self.record(host, session, pane.map(|pane| KnownPane { pane, inferred }))
+    }
+
+    /// The same for a pane that was found by the session's working directory.
+    pub fn record_inferred_pane(&self, host: &str, session: &str, pane: Pane) -> io::Result<()> {
+        let inferred = true;
+        self.record(host, session, Some(KnownPane { pane, inferred }))
+    }
+
+    fn record(&self, host: &str, session: &str, known: Option<KnownPane>) -> io::Result<()> {
+        let place = known
             .filter(|_| session.len() <= LONGEST_SESSION)
-            .map(|pane| Place {
+            .map(|known| Place {
                 host: host.into(),
                 session: session.into(),
-                pane,
+                known,
             });
         let is_same = |p: &Place| p.host == host && p.session == session;
         let is_current = |places: &[Place]| match &place {
@@ -769,6 +792,27 @@ mod tests {
         })
     }
 
+    fn pane_of(store: &Store, host: &str, session: &str) -> Option<Pane> {
+        store.pane(host, session).map(|known| known.pane)
+    }
+
+    #[test]
+    fn an_inferred_pane_says_so_until_a_certain_one_replaces_it() {
+        let (_dir, store) = store();
+        fs::create_dir_all(&store.home).unwrap();
+        let is_inferred = || store.pane("codex", "s").unwrap().inferred;
+        let pane = tmux(1).unwrap();
+        store.record_inferred_pane("codex", "s", pane).unwrap();
+        assert!(is_inferred());
+        assert_eq!(pane_of(&store, "codex", "s"), tmux(1));
+        let text = fs::read_to_string(store.panes()).unwrap();
+        assert!(text.contains(r#""inferred":true"#), "{text}");
+        store.record_pane("codex", "s", tmux(1)).unwrap();
+        assert!(!is_inferred());
+        let text = fs::read_to_string(store.panes()).unwrap();
+        assert!(!text.contains("inferred"), "{text}");
+    }
+
     #[test]
     fn a_pane_follows_its_session_and_is_forgotten_when_unknown() {
         let (_dir, store) = store();
@@ -777,12 +821,12 @@ mod tests {
         assert_eq!(fs::read_dir(&store.home).unwrap().count(), 0);
         for number in [1, 2] {
             store.record_pane("claude", "s", tmux(number)).unwrap();
-            assert_eq!(store.pane("claude", "s"), tmux(number));
+            assert_eq!(pane_of(&store, "claude", "s"), tmux(number));
         }
-        assert_eq!(store.pane("codex", "s"), None);
-        assert_eq!(store.pane("claude", "../s"), None);
+        assert_eq!(pane_of(&store, "codex", "s"), None);
+        assert_eq!(pane_of(&store, "claude", "../s"), None);
         store.record_pane("claude", "s", None).unwrap();
-        assert_eq!(store.pane("claude", "s"), None);
+        assert_eq!(pane_of(&store, "claude", "s"), None);
     }
 
     #[test]
@@ -790,9 +834,9 @@ mod tests {
         let (_dir, store) = store();
         fs::create_dir_all(&store.home).unwrap();
         fs::write(store.panes(), "[{").unwrap();
-        assert_eq!(store.pane("claude", "s"), None);
+        assert_eq!(pane_of(&store, "claude", "s"), None);
         store.record_pane("claude", "s", tmux(1)).unwrap();
-        assert_eq!(store.pane("claude", "s"), tmux(1));
+        assert_eq!(pane_of(&store, "claude", "s"), tmux(1));
     }
 
     #[test]
@@ -807,12 +851,12 @@ mod tests {
         record("0", 0);
         record("new", 7);
         assert_eq!(store.places().unwrap().len(), PANES);
-        assert_eq!(store.pane("claude", "0"), tmux(0));
-        assert_eq!(store.pane("claude", "1"), None);
-        assert_eq!(store.pane("claude", "new"), tmux(7));
+        assert_eq!(pane_of(&store, "claude", "0"), tmux(0));
+        assert_eq!(pane_of(&store, "claude", "1"), None);
+        assert_eq!(pane_of(&store, "claude", "new"), tmux(7));
         let endless = "s".repeat(LONGEST_SESSION + 1);
         record(&endless, 1);
-        assert_eq!(store.pane("claude", &endless), None);
+        assert_eq!(pane_of(&store, "claude", &endless), None);
     }
 
     #[test]
@@ -830,7 +874,7 @@ mod tests {
             }
         });
         for n in 0..8 {
-            assert_eq!(store.pane("claude", &n.to_string()), tmux(n));
+            assert_eq!(pane_of(&store, "claude", &n.to_string()), tmux(n));
         }
     }
 

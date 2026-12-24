@@ -1,6 +1,7 @@
 //! Opens the next bottle and finds its session's pane. `buddy watch` and `buddy open` share this.
 
 use std::io::{self, ErrorKind, Write};
+use std::ops::Not;
 use std::process;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -32,7 +33,11 @@ pub enum Place {
     Elsewhere,
     /// The session is on this device, in a terminal Buddy does not know.
     Unknown,
-    Pane(Pane),
+    Pane {
+        pane: Pane,
+        /// Whether it was found by the session's working directory and could be another session's.
+        inferred: bool,
+    },
 }
 
 /// Opens the most urgent bottle. Without one, finds the session to return to and records nothing.
@@ -82,7 +87,10 @@ fn place(store: &Store, event: &Event) -> Place {
     }
     store
         .pane(&event.host, &event.session)
-        .map_or(Place::Unknown, Place::Pane)
+        .map_or(Place::Unknown, |known| Place::Pane {
+            pane: known.pane,
+            inferred: known.inferred,
+        })
 }
 
 fn is_local(store: &Store, event: &Event) -> bool {
@@ -119,6 +127,9 @@ struct Shown {
     /// Where the pane is, if it is known.
     #[serde(skip_serializing_if = "Option::is_none")]
     terminal: Option<&'static str>,
+    /// Whether the pane was found by the session's working directory and could be another session's.
+    #[serde(skip_serializing_if = "Not::not")]
+    inferred: bool,
 }
 
 #[derive(Serialize)]
@@ -194,7 +205,7 @@ fn answer(from: Option<&str>, after: Option<&str>) -> io::Result<Answer> {
         _ if is_here(event) => (Jump::Here, None),
         Place::Elsewhere => (Jump::Elsewhere, None),
         Place::Unknown => (Jump::Unknown, None),
-        Place::Pane(pane) => {
+        Place::Pane { pane, .. } => {
             let jump = match pane.focus(&cancelled) {
                 Some(()) => Jump::Done,
                 None => Jump::Failed,
@@ -207,6 +218,8 @@ fn answer(from: Option<&str>, after: Option<&str>) -> io::Result<Answer> {
         lines: opened.lines,
         jump,
         terminal,
+        // Without a jump, it does not matter which pane it would have been.
+        inferred: terminal.is_some() && matches!(opened.place, Place::Pane { inferred: true, .. }),
     };
     Ok(if opened.is_new {
         Answer::Opened(shown)

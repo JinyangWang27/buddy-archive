@@ -1,6 +1,7 @@
 //! The terminal pane a session lives in, and how to bring it to the front.
 //!
-//! A pane is only ever read from this device's own environment or its own record, never from an event.
+//! A pane is only ever read from the environment of this device's own processes or from its own record,
+//! never from an event.
 
 use std::env;
 use std::io::Read;
@@ -19,13 +20,20 @@ use crate::store::is_id;
 
 /// How long a terminal's commands may take together before they are given up.
 pub const PATIENCE: Duration = Duration::from_secs(5);
-/// How long looking at the processes may take. Some hooks have a second in total.
-#[cfg(unix)]
-const GLANCE: Duration = Duration::from_millis(500);
 /// Stands for a variable that is set to something that is not text.
 const NOT_TEXT: &str = "\0";
 /// Longest server address or socket path worth keeping.
 const LONGEST: usize = 1024;
+/// Every variable that decides about a pane. Nothing else is taken from the environment of another process.
+pub const VARIABLES: [&str; 7] = [
+    "TERM_PROGRAM",
+    "TMUX_PANE",
+    "TMUX",
+    "REX_BLOCK",
+    "REX_SERVER",
+    "CMUX_SURFACE_ID",
+    "CMUX_SOCKET_PATH",
+];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "terminal", rename_all = "snake_case")]
@@ -110,13 +118,8 @@ impl Pane {
         })
     }
 
-    /// The same for a host that may run hooks in a background server. The server keeps the variables of
-    /// the terminal that happened to start it, so they only count if the host itself has a terminal.
-    pub fn from_env_of_terminal_host() -> Option<Self> {
-        Self::from_env().filter(|_| host_has_terminal())
-    }
-
-    fn from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
+    /// The pane these variables name, as they are set. `var` is only asked for those in `VARIABLES`.
+    pub fn from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
         // Set to nothing or to something unreadable is not the same as not set: it names no terminal
         // that Buddy knows, so nothing that was inherited counts.
         let program = var("TERM_PROGRAM");
@@ -193,48 +196,13 @@ impl Pane {
     }
 }
 
-/// Whether the process that started this hook is attached to a terminal. The hook itself never is,
-/// because the host gives it a session of its own.
-#[cfg(unix)]
-fn host_has_terminal() -> bool {
-    let mut command = Command::new("ps");
-    command.args(["-A", "-o", "pid=", "-o", "ppid=", "-o", "tty="]);
-    let deadline = Instant::now() + GLANCE;
-    let leader = rustix::process::getpgrp().as_raw_nonzero().get();
-    run(command, deadline, &AtomicBool::new(false))
-        .is_some_and(|table| parent_has_terminal(&String::from_utf8_lossy(&table), leader))
-}
-
-#[cfg(not(unix))]
-fn host_has_terminal() -> bool {
-    false
-}
-
-/// Looks up the parent of `leader` in lines of process ID, parent ID and terminal. Only the parent
-/// counts. A server without a terminal may itself have been started by a program that has one.
-#[cfg(unix)]
-fn parent_has_terminal(table: &str, leader: i32) -> bool {
-    let find = |wanted: i32| {
-        table.lines().find_map(|line| {
-            let mut fields = line.split_whitespace();
-            let pid: i32 = fields.next()?.parse().ok()?;
-            let parent: i32 = fields.next()?.parse().ok()?;
-            (pid == wanted).then(|| (parent, fields.next().unwrap_or_default()))
-        })
-    };
-    // Without a terminal, the column holds `?`, `??` or `-`.
-    find(leader)
-        .and_then(|(parent, _)| find(parent))
-        .is_some_and(|(_, terminal)| terminal.contains(char::is_alphanumeric))
-}
-
 /// Whether a text is such a prefix and a UUID.
 pub fn has_id(text: &str, prefix: &str) -> bool {
     text.strip_prefix(prefix).is_some_and(is_id)
 }
 
 /// Returns what a successful command printed. Nothing it prints reaches this terminal.
-fn run(command: Command, deadline: Instant, cancelled: &AtomicBool) -> Option<Vec<u8>> {
+pub fn run(command: Command, deadline: Instant, cancelled: &AtomicBool) -> Option<Vec<u8>> {
     outcome(command, deadline, cancelled).ok()
 }
 
@@ -468,22 +436,6 @@ mod tests {
             let found = pane(&[&[("TERM_PROGRAM", program)], &vars[..]].concat());
             let found = found.as_ref().map(Pane::terminal);
             assert_eq!(found, terminal, "{program} {vars:?}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn only_the_parent_of_the_hook_decides_whether_there_is_a_terminal() {
-        // A hook at 30, its host at 20 and the terminal program that started the host at 10.
-        let table = |host: &str| format!("  1 0 ??\n 10 1 ttys001\n 20 10 {host}\n 30 20 ??\n");
-        for terminal in ["ttys002", "pts/3"] {
-            assert!(parent_has_terminal(&table(terminal), 30), "{terminal}");
-        }
-        for none in ["??", "?", "-", ""] {
-            assert!(!parent_has_terminal(&table(none), 30), "{none}");
-        }
-        for broken in ["", "garbage", "30", "30 20 ttys002", "30 x ttys002"] {
-            assert!(!parent_has_terminal(broken, 30), "{broken}");
         }
     }
 

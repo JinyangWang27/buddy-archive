@@ -1,6 +1,7 @@
 mod background;
 mod beach;
 mod cmux;
+mod codex;
 mod config_file;
 mod connect;
 mod entries;
