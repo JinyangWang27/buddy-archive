@@ -108,18 +108,26 @@ impl<'a> Rex<'a> {
         }
     }
 
-    /// All blocks of a window that `whereabouts` returned.
+    /// All blocks of a window that `whereabouts` returned. `None` if the answer cannot be the whole truth:
+    /// this block has to be among them, and each needs a proper ID.
     pub fn blocks(&self, window: &str) -> Option<Vec<Block>> {
         let args = ["block", "ls", "-s", self.block, "-w", window, "--json"];
         let found: Value = serde_json::from_slice(&self.run(args).ok()?).ok()?;
         let block = |block: &Value| {
-            let id = block["block_id"].as_str()?;
+            let id = block["block_id"]
+                .as_str()
+                .filter(|id| has_id(id, "block:"))?;
             Some(Block {
                 id: id.into(),
                 label: block["label"].as_str().unwrap_or_default().into(),
             })
         };
-        found["blocks"].as_array()?.iter().map(block).collect()
+        let blocks: Vec<Block> = found["blocks"]
+            .as_array()?
+            .iter()
+            .map(block)
+            .collect::<Option<_>>()?;
+        blocks.iter().any(|b| b.id == self.block).then_some(blocks)
     }
 
     /// How many rows of text the block shows.

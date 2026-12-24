@@ -32,7 +32,8 @@ fn id(kind: &str, number: u32) -> String {
 }
 
 /// Keeps a file per block with its window and label, named after its ID. `split` adds one, numbered
-/// from 101. The files `fail`, `hang` and `answer` make it misbehave.
+/// from 101. The files `fail`, `hang` and `answer` make it misbehave, and `list` only
+/// when it is asked for the blocks of a window.
 const REX: &str = r#"
 line=rex; for arg; do line="$line|$arg"; done
 echo "$line" >>"$DESK/calls"
@@ -60,6 +61,7 @@ case "$command" in
   "block inspect")
     echo "{\"session_id\":\"x\",\"block\":{\"block_id\":\"$block\",\"window_id\":\"$window\"}}";;
   "block ls")
+    if [ -e "$DESK/list" ]; then /bin/cat "$DESK/list"; exit; fi
     comma=; echo '{"blocks":['
     for file in "$DESK"/blocks/*; do
       read -r window label <"$file"
@@ -222,6 +224,14 @@ impl Desk {
         }
     }
 
+    /// Waits until the strip in this block has seen what is there now.
+    fn until_looked(&self, block: u32) {
+        let own = format!("|ls|-s|{}|", id("block", block));
+        // One may be under way.
+        let before = self.calls(&own).len();
+        until("the strip to look", || self.calls(&own).len() >= before + 2);
+    }
+
     /// A strip in window one that has seen the live session there.
     fn show_beside_session(&self) -> Strip {
         self.hook_and_settle(ONE, "s1", "UserPromptSubmit");
@@ -264,6 +274,17 @@ impl Drop for Strip {
 impl Strip {
     fn is_running(&mut self) -> bool {
         self.child.try_wait().unwrap().is_none()
+    }
+
+    /// With `q`, or by closing its terminal.
+    fn close_by_hand(&mut self, by_key: bool) {
+        if by_key {
+            let (_, keys, _) = self.terminal.as_mut().unwrap();
+            keys.write_all(b"q").unwrap();
+        } else {
+            self.terminal = None;
+        }
+        assert!(wait(&mut self.child).success());
     }
 
     /// Waits until it leaves by itself. Returns how long that took.
@@ -465,13 +486,7 @@ fn a_strip_closed_by_hand_stays_away_until_strips_are_turned_on_again() {
     for by_key in [true, false] {
         let desk = Desk::with_strips();
         let mut strip = desk.show_beside_session();
-        if by_key {
-            let (_, keys, _) = strip.terminal.as_mut().unwrap();
-            keys.write_all(b"q").unwrap();
-        } else {
-            strip.terminal = None;
-        }
-        assert!(wait(&mut strip.child).success());
+        strip.close_by_hand(by_key);
         desk.close(101);
         for event in ["Stop", "UserPromptSubmit"] {
             desk.hook_and_settle(ONE, "s1", event);
@@ -485,6 +500,65 @@ fn a_strip_closed_by_hand_stays_away_until_strips_are_turned_on_again() {
         desk.strip(&["on"]);
         desk.hook_and_settle(ONE, "s1", "Stop");
         assert_eq!(desk.splits(), 3);
+    }
+}
+
+#[test]
+fn a_strip_closed_by_hand_after_the_last_session_ended_stays_away_too() {
+    for by_key in [true, false] {
+        let desk = Desk::with_strips();
+        let mut strip = desk.show_beside_session();
+        desk.hook(ONE, "s1", "SessionEnd");
+        desk.until_looked(101);
+        assert!(strip.is_running());
+        strip.close_by_hand(by_key);
+        desk.close(101);
+        desk.hook_and_settle(ONE, "s2", "UserPromptSubmit");
+        assert_eq!(desk.splits(), 1, "{by_key}");
+        let dismissed = (id("window", ONE), "dismissed".to_string());
+        assert_eq!(desk.known(), [dismissed], "{by_key}");
+    }
+}
+
+#[test]
+fn a_list_of_blocks_that_cannot_be_true_changes_nothing() {
+    let list = |ids: &[String]| {
+        let blocks: Vec<Value> = ids.iter().map(|id| json!({"block_id": id})).collect();
+        json!({"blocks": blocks}).to_string()
+    };
+    // Each list as the opener gets it, and as the strip does.
+    let cases = [ONE, 101].map(|own| {
+        [
+            list(&[]),
+            list(&[id("block", TWO)]),
+            list(&[id("block", own), "--help".into()]),
+        ]
+    });
+    let mut desks = Vec::new();
+    for (for_opener, for_strip) in cases[0].iter().zip(&cases[1]) {
+        let desk = Desk::with_strips();
+        // Without a strip, none opens.
+        fs::write(desk.path("list"), for_opener).unwrap();
+        desk.hook_and_settle(ONE, "s1", "UserPromptSubmit");
+        assert_eq!(desk.splits(), 0, "{for_opener}");
+        assert!(desk.known().is_empty(), "{for_opener}");
+
+        fs::remove_file(desk.path("list")).unwrap();
+        let strip = desk.show_beside_session();
+        let open = desk.known();
+        assert_eq!(open, [(id("window", ONE), "open".to_string())]);
+        // With one, nobody takes it for closed.
+        fs::write(desk.path("list"), for_opener).unwrap();
+        desk.hook_and_settle(ONE, "s1", "Stop");
+        assert_eq!(desk.splits(), 1, "{for_opener}");
+        assert_eq!(desk.known(), open, "{for_opener}");
+        fs::write(desk.path("list"), for_strip).unwrap();
+        desks.push((desk, strip, open, for_strip));
+    }
+    thread::sleep(LONELY);
+    for (desk, strip, open, list) in &mut desks {
+        assert!(strip.is_running(), "{list}");
+        assert_eq!(desk.known(), *open, "{list}");
     }
 }
 
@@ -557,10 +631,8 @@ fn a_strip_stays_while_a_session_lives_beside_it_also_across_a_restart() {
     let desk = Desk::with_strips();
     let mut strip = desk.show_beside_session();
     desk.hook(ONE, "s1", "SessionEnd");
-    let state = |wanted: &str| desk.known().iter().any(|(_, state)| state == wanted);
-    until("the strip to notice the end", || state("leaving"));
+    desk.until_looked(101);
     desk.hook(ONE, "s2", "UserPromptSubmit");
-    until("the strip to notice the new session", || state("open"));
     thread::sleep(LONELY);
     assert!(strip.is_running());
     // The pane of the session closes without a word from the agent.

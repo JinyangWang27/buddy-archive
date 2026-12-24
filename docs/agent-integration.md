@@ -243,7 +243,7 @@ It is off until you turn it on. The hooks have to be in place, for [Claude Code]
 
 **It closes** by itself about ten seconds after the last session in its window ended, its pane closed or moved away, or it recorded nothing for 12 hours. The strip looks every three seconds. If Rex does not answer, the strip stays. It also stays while it cannot write down that it is leaving, for a minute at most.
 
-**If you close it**, with `q` or like any other pane, that window gets none again until `buddy strip on`. Buddy notices this at the next event, when a strip that had sessions beside it is gone. So one that crashed or was killed counts as closed by you too.
+**If you close it**, with `q` or like any other pane, that window gets none again until `buddy strip on`. This also holds in the ten seconds after the last session ended. Buddy notices it at the next event, when a strip is gone that had not decided to leave. So one that crashed or was killed counts as closed by you too.
 
 The hook only starts a process in the background and does not wait for it. That process runs these commands, without a shell and for five seconds at most in total. The strip repeats the first two to look at its window.
 
@@ -254,7 +254,7 @@ rex -S SERVER --autostart=false block call -s BLOCK -b BLOCK size
 rex -S SERVER --autostart=false split -s BLOCK -b BLOCK --split=below --focus=false --shell=none --ratio=PERCENT "--label=buddy strip" --env BUDDY_HOME=DIR --env PATH --env SSH_AUTH_SOCK --json -- /path/to/buddy watch --strip
 ```
 
-A strip is recognized by its label or by its block ID in `strips.json`, so you may rename it. What Rex answers is checked, and only an ID with the expected shape becomes an argument.
+A strip is recognized by its label or by its block ID in `strips.json`, so you may rename it. What Rex answers is checked. A list of blocks counts only if every ID in it has the expected shape and the block that was asked about is among them. Otherwise nothing changes until the next event or look. Only an ID with the expected shape becomes an argument.
 
 ### Known limits of the strip
 
@@ -265,6 +265,7 @@ A strip is recognized by its label or by its block ID in `strips.json`, so you m
 - Sessions in tmux inside Rex open no strip.
 - `rex` must be on the `PATH` of the agent.
 - While a pane is zoomed, a new strip stays hidden behind it.
+- For about three seconds after `buddy strip on`, closing a strip that was already open may not count, and the next event opens it again. Close it once more.
 - If Rex restarts and brings back a window under its old ID but without the strip, that counts as closed by you.
 - `REX_SERVER` is passed on as for the [jump](#jump-to-the-pane). A server on another machine has not been tried. It would need Buddy at the same path there.
 

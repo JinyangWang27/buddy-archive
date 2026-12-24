@@ -34,7 +34,8 @@ const LARGEST_SHARE: u64 = 40;
 
 /// How long a run waits for another one that opens a strip. That one gives up earlier.
 const OPENING: Duration = Duration::from_secs(10);
-/// How long a strip waits to write down how it is. It tries again with the next look.
+/// How long a strip waits to write down how it is. It tries again with the next look, which follows soon
+/// if it wants to leave.
 const NOTING: Duration = Duration::from_millis(100);
 /// How often a strip looks at its window.
 const LOOK: Duration = Duration::from_secs(3);
@@ -59,10 +60,11 @@ struct Strip {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Condition {
-    /// There are sessions beside it. If its block is gone nevertheless, the user closed it.
+    /// It has no reason to leave yet. If its block is gone nevertheless, the user closed it.
     Open,
-    /// No session is left, or strips were just turned on again. If its block is gone, that is no wish of
-    /// the user. A strip that has sessions beside it says so again with its next look.
+    /// It was without a session for long enough and exits now, or strips were just turned on again. If
+    /// its block is gone, that is no wish of the user. A strip that stays marks itself as open again with
+    /// its next look.
     Leaving,
     /// The user closed it and wants none in this window.
     Dismissed,
@@ -227,24 +229,41 @@ fn tend(store: &Store, cancelled: &AtomicBool) -> bool {
     let mut state = State::default();
     let mut looked: Option<Instant> = None;
     let mut grace = Grace::default();
-    // What could not be written yet.
-    let mut news: Option<Strip> = None;
+    let mut is_leaving = false;
     while !cancelled.load(Ordering::Relaxed) {
         if !store.is_strip_on() {
             return true;
         }
-        if looked.is_none_or(|looked| looked.elapsed() >= LOOK)
-            && let Some(pane) = &pane
+        let is_due = looked.is_none_or(|looked| looked.elapsed() >= LOOK);
+        if let Some(pane @ Pane::Rex { block, .. }) = &pane
+            && (is_due || is_leaving)
         {
-            let (sight, strip) = look(store, pane, &mut reader, &mut state, cancelled);
+            let sight = look(store, pane, &mut reader, &mut state, cancelled);
             looked = Some(Instant::now());
-            news = strip.or(news).filter(|strip| note(store, strip).is_err());
-            // Leaving without a word would look as if the user had closed it.
-            if sight == Sight::Gone || grace.is_over(&sight, news.is_none(), Instant::now()) {
+            let alone = grace.alone(&sight, Instant::now());
+            is_leaving = alone >= GRACE;
+            let is_noted = match sight {
+                Sight::Gone => return !cancelled.load(Ordering::Relaxed),
+                Sight::Unknown => false,
+                Sight::Sessions(window) | Sight::Nobody(window) => {
+                    // Not before the grace is over. Until then the user may still close it.
+                    let state = if is_leaving {
+                        Condition::Leaving
+                    } else {
+                        Condition::Open
+                    };
+                    let block = block.clone();
+                    let strip = Strip {
+                        window,
+                        block,
+                        state,
+                    };
+                    note(store, strip).is_ok()
+                }
+            };
+            if may_leave(alone, is_noted) {
                 return !cancelled.load(Ordering::Relaxed);
             }
-        } else {
-            news = news.filter(|strip| note(store, strip).is_err());
         }
         thread::park_timeout(GLANCE);
     }
@@ -254,69 +273,62 @@ fn tend(store: &Store, cancelled: &AtomicBool) -> bool {
 /// What a strip sees in its window.
 #[derive(Debug, PartialEq)]
 enum Sight {
-    Sessions,
-    Nobody,
+    /// With the ID of the window, like the next one.
+    Sessions(String),
+    Nobody(String),
     /// Its own block does not exist.
     Gone,
     /// Rex gave no answer, or no window shows the strip. Neither says anything about the sessions.
     Unknown,
 }
 
-/// Also returns what to write down about the strip, if its window is known.
 fn look(
     store: &Store,
     pane: &Pane,
     reader: &mut Reader,
     state: &mut State,
     cancelled: &AtomicBool,
-) -> (Sight, Option<Strip>) {
-    let (Pane::Rex { block, .. }, Some(rex)) = (pane, Rex::of(pane, cancelled)) else {
-        return (Sight::Unknown, None);
+) -> Sight {
+    let Some(rex) = Rex::of(pane, cancelled) else {
+        return Sight::Unknown;
     };
     let window = match rex.whereabouts() {
         Whereabouts::Window(window) => window,
-        Whereabouts::Gone => return (Sight::Gone, None),
-        Whereabouts::NoWindow | Whereabouts::Unknown => return (Sight::Unknown, None),
+        Whereabouts::Gone => return Sight::Gone,
+        Whereabouts::NoWindow | Whereabouts::Unknown => return Sight::Unknown,
     };
     let Some(blocks) = rex.blocks(&window) else {
-        return (Sight::Unknown, None);
+        return Sight::Unknown;
     };
     // Read after Rex answered, so that a session that just started counts.
     if reader.poll() {
         *state = State::fold(reader.logs());
     }
     let (now, Some(device)) = (store::now(), store.known_device()) else {
-        return (Sight::Unknown, None);
+        return Sight::Unknown;
     };
     let is_live = |host: &str, session: &str| state.is_live(&device, host, session, now);
     let Ok(panes) = store.panes_of(is_live) else {
-        return (Sight::Unknown, None);
+        return Sight::Unknown;
     };
     let is_here = |pane: &Pane| match pane {
         Pane::Rex { block, .. } => blocks.iter().any(|b| b.id == *block),
         Pane::Tmux { .. } => false,
     };
-    let (sight, state) = if panes.iter().any(is_here) {
-        (Sight::Sessions, Condition::Open)
+    if panes.iter().any(is_here) {
+        Sight::Sessions(window)
     } else {
-        (Sight::Nobody, Condition::Leaving)
-    };
-    let block = block.clone();
-    let strip = Strip {
-        window,
-        block,
-        state,
-    };
-    (sight, Some(strip))
+        Sight::Nobody(window)
+    }
 }
 
 /// Writes down how this strip is, if that is news.
-fn note(store: &Store, strip: &Strip) -> io::Result<()> {
-    if load(store)?.contains(strip) {
+fn note(store: &Store, strip: Strip) -> io::Result<()> {
+    if load(store)?.contains(&strip) {
         return Ok(());
     }
     let _lock = store.lock_strips(NOTING)?;
-    save(store, &with(load(store)?, strip.clone()))
+    save(store, &with(load(store)?, strip))
 }
 
 /// Since when a strip has been without a session, without a doubt in between.
@@ -324,15 +336,19 @@ fn note(store: &Store, strip: &Strip) -> io::Result<()> {
 struct Grace(Option<Instant>);
 
 impl Grace {
-    /// `is_noted` tells whether it is written down that the strip is leaving.
-    fn is_over(&mut self, sight: &Sight, is_noted: bool, now: Instant) -> bool {
-        if *sight != Sight::Nobody {
+    /// For how long there has been nobody.
+    fn alone(&mut self, sight: &Sight, now: Instant) -> Duration {
+        if !matches!(sight, Sight::Nobody(_)) {
             self.0 = None;
-            return false;
+            return Duration::ZERO;
         }
-        let alone = now.duration_since(*self.0.get_or_insert(now));
-        alone >= if is_noted { GRACE } else { LONGEST_ALONE }
+        now.duration_since(*self.0.get_or_insert(now))
     }
+}
+
+/// Leaving without a word would look as if the user had closed the strip, so it waits longer for that.
+fn may_leave(alone: Duration, is_noted: bool) -> bool {
+    alone >= if is_noted { GRACE } else { LONGEST_ALONE }
 }
 
 /// Lets strips open on this device, also where the user closed one.
@@ -421,32 +437,35 @@ mod tests {
     }
 
     #[test]
-    fn only_ten_seconds_without_a_doubt_end_the_grace() {
+    fn the_time_alone_starts_over_with_every_doubt() {
         let start = Instant::now();
         let mut grace = Grace::default();
-        let mut at =
-            |second, sight| grace.is_over(&sight, true, start + Duration::from_secs(second));
-        assert!(!at(0, Sight::Nobody));
-        assert!(!at(9, Sight::Nobody));
-        // A session came back.
-        assert!(!at(9, Sight::Sessions));
-        assert!(!at(12, Sight::Nobody));
-        // Rex did not answer.
-        assert!(!at(20, Sight::Unknown));
-        assert!(!at(23, Sight::Nobody));
-        assert!(!at(32, Sight::Nobody));
-        assert!(at(33, Sight::Nobody));
+        let nobody = || Sight::Nobody("w".into());
+        for (second, sight, alone) in [
+            (0, nobody(), 0),
+            (9, nobody(), 9),
+            // A session came back.
+            (10, Sight::Sessions("w".into()), 0),
+            (12, nobody(), 0),
+            // Rex did not answer.
+            (20, Sight::Unknown, 0),
+            (23, nobody(), 0),
+            (33, nobody(), 10),
+        ] {
+            let now = start + Duration::from_secs(second);
+            assert_eq!(grace.alone(&sight, now), Duration::from_secs(alone));
+        }
     }
 
     #[test]
     fn a_strip_that_cannot_say_that_it_leaves_stays_for_a_minute() {
-        let start = Instant::now();
-        for (second, is_noted, is_over) in [(59, false, false), (59, true, true), (60, false, true)]
-        {
-            let mut grace = Grace::default();
-            assert!(!grace.is_over(&Sight::Nobody, is_noted, start));
-            let now = start + Duration::from_secs(second);
-            assert_eq!(grace.is_over(&Sight::Nobody, is_noted, now), is_over);
+        for (seconds, is_noted, leaves) in [
+            (9, true, false),
+            (10, true, true),
+            (59, false, false),
+            (60, false, true),
+        ] {
+            assert_eq!(may_leave(Duration::from_secs(seconds), is_noted), leaves);
         }
     }
 
