@@ -1,6 +1,6 @@
 # Progression
 
-A Buddy grows with what it is for: agents that finish, and a user who comes when one waits. XP and level are implemented, and `buddy level` prints them. The pet does not show them yet. [Mastery](#planned--mastery) is planned.
+A Buddy grows with what it is for: agents that finish, and a user who comes when one waits. XP and level are implemented. `buddy level` prints them, and the [views](#where-it-shows) show the level. [Mastery](#planned--mastery) is planned.
 
 XP is not stored anywhere. It is worked out from the [event logs](domain-model.md#events) each time. [Decision 010](decisions/010-xp-from-the-event-logs.md) gives the reasons.
 
@@ -43,6 +43,24 @@ A Buddy starts at level 1 with 0 XP. Going from level n to the next one costs 10
 | 20 | 19000 |
 
 Access to skills and system permissions remains independent of level.
+
+## Where it shows
+
+| View | What it shows |
+| --- | --- |
+| `buddy watch`, also as a [strip](agent-integration.md#the-strip) | `Lv 6 ▰▱▱▱▱▱▱▱` at the right end of the sky, in panes of at least 40 columns and 10 rows. Smaller ones stay quiet. A strip asks for 8 rows, so it shows the level only if you make it higher. |
+| [Inside Claude Code](agent-integration.md#the-level), above the prompt | The same beside the button |
+| Inside Claude Code, with `/pet` | The same and the XP |
+
+The bar has eight steps. A step is filled once it is complete, so a full bar never shows.
+
+**When the level rises** while a view is open, it says `Level 7!` in the place of the level for ten seconds.
+
+- The first level a view sees is where it starts. Opening a view never celebrates.
+- Several levels at once, as after a sync, are one moment with the newest level.
+- A level that was lost, for example with a deleted log, and comes back is no news.
+- A session that needs you comes first. The Buddy waves and the bottles arrive as always, also during the moment.
+- `buddy level` has no such moment. It remembers nothing.
 
 ## The command
 

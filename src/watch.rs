@@ -15,10 +15,11 @@ use ratatui::crossterm::execute;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
-use crate::beach::{self, Bottle, Scene};
+use crate::beach::{self, Bottle, LEVEL_STEPS, Level, Scene};
 use crate::events::{Event, State};
 use crate::open::{self, Place};
 use crate::pane::Jumper;
+use crate::progression::{Progress, Rises};
 use crate::species::Species;
 use crate::store::{self, Reader, Store};
 use crate::strip::Tending;
@@ -28,6 +29,8 @@ use crate::sync::Receiving;
 const POLL: Duration = Duration::from_millis(250);
 /// Seconds an opened bottle's text stays when no key is pressed.
 const READING: f32 = 8.0;
+/// Seconds a new level is announced.
+const MOMENT: f32 = 10.0;
 /// How often the guard looks at the terminal and the stop flag.
 const TICK: Duration = Duration::from_millis(50);
 /// How long the loop may take to leave after a signal. It wakes at least every 250 ms.
@@ -201,6 +204,10 @@ struct Watch {
     last_read: Option<Instant>,
     receiving: Receiving,
     state: State,
+    progress: Progress,
+    rises: Rises,
+    /// The level that was reached last and when that stops being news.
+    risen: Option<(u64, f32)>,
     berths: Berths,
     /// The text on screen and when it goes away.
     message: Option<(Vec<String>, f32)>,
@@ -224,6 +231,9 @@ impl Watch {
             last_read: None,
             receiving: Receiving::default(),
             state: State::default(),
+            progress: Progress::default(),
+            rises: Rises::default(),
+            risen: None,
             berths: Berths::default(),
             message: None,
             shown: None,
@@ -245,6 +255,10 @@ impl Watch {
             && reader.poll()
         {
             self.state = State::fold(reader.logs());
+            self.progress = Progress::fold(reader.logs());
+        }
+        if self.rises.see(self.progress.level) {
+            self.risen = Some((self.progress.level, t + MOMENT));
         }
         self.berths
             .update(&self.state.bottles(store::now()), arrival);
@@ -259,6 +273,13 @@ impl Watch {
                 Some((lines, until)) if t < *until => lines.clone(),
                 _ => Vec::new(),
             },
+            level: Some(Level {
+                number: self.progress.level,
+                steps: self.progress.steps(LEVEL_STEPS),
+                is_new: self
+                    .risen
+                    .is_some_and(|(level, until)| level == self.progress.level && t < until),
+            }),
         }
     }
 
@@ -328,5 +349,67 @@ impl Berths {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::events::{Kind, SCHEMA};
+    use tempfile::tempdir;
+
+    fn record(watch: &Watch, session: usize, kind: Kind) {
+        let event = Event {
+            schema: SCHEMA,
+            id: store::new_id(),
+            device: "a".into(),
+            device_label: "test".into(),
+            at: store::now(),
+            host: "claude".into(),
+            session: session.to_string(),
+            project: "buddy".into(),
+            kind,
+        };
+        watch.store.as_ref().unwrap().append(&event).unwrap();
+    }
+
+    /// Looks at the logs at `t`, however soon after the last time.
+    fn look(watch: &mut Watch, t: f32) -> Scene {
+        watch.last_read = watch.last_read.and_then(|read| read.checked_sub(POLL));
+        watch.look_out(t);
+        watch.scene(t)
+    }
+
+    fn level(scene: &Scene) -> (u64, u64, bool) {
+        let level = scene.level.as_ref().unwrap();
+        (level.number, level.steps, level.is_new)
+    }
+
+    #[test]
+    fn a_new_level_is_announced_for_a_moment_beside_a_session_that_waits() {
+        let dir = tempdir().unwrap();
+        let mut watch = Watch::new(Some(Store::at(dir.path().join("home"))));
+        for session in 0..10 {
+            record(&watch, session, Kind::Finished);
+        }
+        // What was there before the view is no news.
+        assert_eq!(level(&look(&mut watch, 0.0)), (2, 0, false));
+        // Many at once, as from another device, are one moment.
+        for session in 10..60 {
+            record(&watch, session, Kind::Finished);
+        }
+        assert_eq!(level(&look(&mut watch, 1.0)), (4, 0, true));
+        record(&watch, 99, Kind::NeedsYou);
+        let scene = look(&mut watch, 2.0);
+        assert_eq!(level(&scene), (4, 0, true));
+        assert!(scene.waving);
+        assert!(scene.bottles[0].urgent);
+        assert_eq!(scene.bottles[0].arrival, Some(2.0));
+        // More XP in the same level neither ends the moment nor makes it longer.
+        for session in 60..65 {
+            record(&watch, session, Kind::Finished);
+        }
+        assert_eq!(level(&look(&mut watch, 10.9)), (4, 1, true));
+        assert_eq!(level(&look(&mut watch, 11.0)), (4, 1, false));
     }
 }

@@ -5,14 +5,16 @@ import { bandSizes, cells, paneSize } from './cells'
 import { KEY, PROBE, type Stage, follow, followSession, imageOf, repaintSoon } from './follow'
 import type { Size } from './mosaic'
 import { openNext } from './open'
-import type { Picture } from './stream'
-import { type Line, canOpen, lines, summary } from './text'
+import type { Level, Picture } from './stream'
+import { type Line, canOpen, levelText, lines, shortLevelText, summary, widthOf, xpText } from './text'
 
 const PANE = 'buddy'
 
 /** Narrower than this, the text beside the pet is not worth reading. */
 const MIN_TEXT = 12
 const GAP = 2
+/** Columns of the button and the gap after it. */
+const BUTTON = '[ Open ] '.length
 /** Presses of the button closer together than this are one. */
 const DOUBLE_CLICK = 500
 /** Milliseconds an opened bottle's text stays, as in `buddy watch`. */
@@ -33,6 +35,7 @@ export const register: Register = (on, options) => {
     pet: { link: 'starting' },
     isMissingTold: false,
     picture: null,
+    risen: null,
     program: null,
     session: null,
     restart: null,
@@ -121,7 +124,11 @@ export const register: Register = (on, options) => {
               {lines(now, room, canOpen(now) ? size.rows - 1 : size.rows).map(line => (
                 <Text {...look(line)}>{line.text}</Text>
               ))}
-              {canOpen(now) && button($, stage, ui)}
+              {/* Beside the button, or below the one line there is without bottles. It never takes a line from them. */}
+              <Box flexDirection="row" gap={1}>
+                {canOpen(now) && <Box flexShrink={0}>{button($, stage, ui)}</Box>}
+                {levelPiece(ui, stage, room - (canOpen(now) ? BUTTON : 0))}
+              </Box>
             </Box>
           </Box>
         )
@@ -131,11 +138,15 @@ export const register: Register = (on, options) => {
     const { Box, Text } = ui
     const line = summary(now)
     const text = <Text {...look(line)}>Buddy: {line.text}</Text>
-    if (isCollapsed || !canOpen(now)) return text
+    if (isCollapsed) return text
+    const taken = widthOf(`Buddy: ${line.text} `) + (canOpen(now) ? BUTTON : 0)
+    const level = levelPiece(ui, stage, bodyColumns - taken)
+    if (!canOpen(now) && !level) return text
     return (
       <Box flexDirection="row" gap={1}>
         {text}
-        <Box flexShrink={0}>{button($, stage, ui)}</Box>
+        {level}
+        {canOpen(now) && <Box flexShrink={0}>{button($, stage, ui)}</Box>}
       </Box>
     )
   })
@@ -146,11 +157,22 @@ export const register: Register = (on, options) => {
     const { pet: now, picture } = stage
     if (e.surface !== 'terminal' || now.link !== 'live' || picture === null) {
       const ui = $.ui.resolve(e)
-      const { Box, Text } = ui
+      const { Box, Text, Progress } = ui
       const line = summary(now)
+      const level = now.link === 'live' ? now.level : null
+      const isNew = isRisen(stage, level)
       return (
         <Box flexDirection="column">
           <Text {...look(line, 'wrap')}>{line.text}</Text>
+          {level && (
+            <Progress
+              label={`Level ${level.level}${isNew ? '!' : ''}`}
+              value={level.xp - level.start}
+              max={level.next - level.start}
+              valueText={xpText(level)}
+              {...(isNew && { color: NEWS })}
+            />
+          )}
           {canOpen(now) && button($, stage, ui)}
         </Box>
       )
@@ -166,15 +188,19 @@ export const register: Register = (on, options) => {
     if (size !== undefined && picture.isPainted && !isImage) repaintSoon($, stage)
     const room = Math.max(1, scroll.bodyRows - (size ? size.rows + 1 : 0))
     const hasButton = canOpen(now) && room > 1
+    const shown = lines(now, bodyColumns, hasButton ? room - 1 : room)
+    // Bottles come first, so the level gets the rows they leave.
+    const rest = room - shown.length - (hasButton ? 1 : 0)
     return (
       <Box flexDirection="column">
         {size && drawing(ui, picture, size, isImage)}
         {size && <Box height={1}>{probe(ui, picture, isImage)}</Box>}
         <Box flexDirection="column">
-          {lines(now, bodyColumns, hasButton ? room - 1 : room).map(line => (
+          {shown.map(line => (
             <Text {...look(line)}>{line.text}</Text>
           ))}
           {hasButton && button($, stage, ui)}
+          {levelRows(ui, stage, bodyColumns, rest)}
         </Box>
       </Box>
     )
@@ -193,6 +219,43 @@ function button($: EngineInterface, stage: Stage, { Button }: Elements[RenderSur
     await $.ui.toast(text, { timeoutMs: READING })
   }
   return <Button key="open" label="Open" hotkey="o" autoFocus onPress={open} />
+}
+
+/** Stands out from everything else the mod writes. */
+const NEWS = 'success'
+
+/** Whether this level was reached a moment ago. */
+const isRisen = ({ risen }: Stage, level: Level | null) => risen !== null && risen.level === level?.level
+
+const levelLook = (isNew: boolean) =>
+  ({ wrap: 'truncate-end', ...(isNew ? { color: NEWS, bold: true } : { dimColor: true }) }) as const
+
+/** The level in one short piece, or nothing if it does not fit or is not known. */
+function levelPiece({ Box, Text }: Elements[RenderSurface], stage: Stage, columns: number) {
+  const level = stage.pet.link === 'live' ? stage.pet.level : null
+  const isNew = isRisen(stage, level)
+  const text = level && shortLevelText(level, isNew, columns)
+  if (!text) return null
+  return (
+    <Box flexShrink={0}>
+      <Text {...levelLook(isNew)}>{text}</Text>
+    </Box>
+  )
+}
+
+/** The level and the XP, in one row or two. What does not fit into the rows is left out. */
+function levelRows({ Box, Text }: Terminal, stage: Stage, columns: number, rows: number) {
+  const level = stage.pet.link === 'live' ? stage.pet.level : null
+  if (level === null || rows < 1) return null
+  const isNew = isRisen(stage, level)
+  const [text, xp] = [levelText(level, isNew), xpText(level)]
+  const isOneRow = widthOf(text) + GAP + widthOf(xp) <= columns
+  return (
+    <Box flexDirection={isOneRow ? 'row' : 'column'} gap={isOneRow ? GAP : 0}>
+      <Text {...levelLook(isNew)}>{text}</Text>
+      {(isOneRow || rows > 1) && <Text {...levelLook(false)}>{xp}</Text>}
+    </Box>
+  )
 }
 
 type Terminal = Elements['terminal']

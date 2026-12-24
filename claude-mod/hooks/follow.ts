@@ -5,7 +5,7 @@ import type { EngineInterface } from 'claude-code'
 import { cells } from './cells'
 import type { Size } from './mosaic'
 import { sessionId } from './session'
-import { Lines, type News, type Picture } from './stream'
+import { type Level, Lines, type News, type Picture } from './stream'
 
 const FIRST_PAUSE = 1000
 const LONGEST_PAUSE = 60_000
@@ -17,6 +17,9 @@ const STARTUP = 10_000
 
 /** For this long, once while Claude Code runs, the band says that the program is missing. `/clear` does not start it again. */
 const TELLING = 60_000
+
+/** A new level is announced for this long, as in `buddy watch`. */
+const MOMENT = 10_000
 
 /** After this many refused repaints in a row, a drawing is probably off screen. */
 const PATIENCE = 8
@@ -43,7 +46,15 @@ export type Site = {
 /** What there is to draw. */
 export type Pet =
   | { link: 'starting' | 'missing' | 'failing' }
-  | { link: 'live'; width: number; height: number; news: News; notice: string | null }
+  | {
+      link: 'live'
+      width: number
+      height: number
+      news: News
+      notice: string | null
+      /** `null` with a program from before it had levels. */
+      level: Level | null
+    }
 
 /**
  * What the drawings are made from. It lives in the module and not in `$.state`, which `/clear` empties
@@ -69,6 +80,8 @@ export type Stage = {
   isMissingTold: boolean
   /** The latest one, or `null` while no child runs. */
   picture: Picture | null
+  /** The level that was reached last, for as long as that is news. */
+  risen: Level | null
   /** The program behind the stream, or `null` while there is none. */
   program: string | null
   /** The session whose own finished bottle the stream leaves out. */
@@ -146,6 +159,7 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
   let picture: Picture | null = null
   let news: News | null = null
   let notice: string | null = null
+  let level: Level | null = null
   let drawn = ''
   let isRunning = false
   let isMoved = false
@@ -188,14 +202,17 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
       for (const message of stream.push(text)) {
         if (message.type === 'frame') frame = message.picture
         else if (message.type === 'state') news = message.news
-        else notice = message.text
+        else if (message.type === 'level') {
+          level = message.level
+          if (message.rose) announce($, stage, level)
+        } else notice = message.text
       }
       picture = frame ?? picture
       if (picture === null || news === null) continue
       const { width, height } = picture
       stage.picture = picture
       stage.program = binary
-      stage.pet = { link: 'live', width, height, news, notice }
+      stage.pet = { link: 'live', width, height, news, notice, level }
       const wanted = JSON.stringify(stage.pet)
       if (wanted !== drawn) $.ui.invalidate('ui.render')
       drawn = wanted
@@ -216,6 +233,20 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
   // The exit code of a program that does not know one of the arguments.
   if (code === 2) return 'refused'
   return isRunning ? 'silent' : 'missing'
+}
+
+/** Lets the drawings say for a moment that a level was reached. The new level itself redraws them. */
+function announce($: EngineInterface, stage: Stage, level: Level): void {
+  stage.risen = level
+  $.clock.sleep(MOMENT).then(
+    () => {
+      // A later one has its own moment.
+      if (stage.risen !== level) return
+      stage.risen = null
+      $.ui.invalidate('ui.render')
+    },
+    () => {},
+  )
 }
 
 /** A drawing is on screen this long after it was asked for, at the latest. */

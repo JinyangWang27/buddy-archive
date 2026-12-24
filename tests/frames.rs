@@ -84,6 +84,10 @@ impl Stream {
         panic!("never saw {what}");
     }
 
+    fn level(&self) -> Value {
+        self.wait_for("a level", |m| m["type"] == "level")
+    }
+
     fn state(&self) -> Value {
         self.wait_for("a state", |m| m["type"] == "state")
     }
@@ -270,16 +274,94 @@ fn a_state_carries_the_two_hundred_most_urgent_bottles() {
 }
 
 #[test]
+fn the_level_is_sent_at_the_start_and_when_xp_changes_and_a_rise_once() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    for session in 0..9 {
+        record(home, "own", &format!("s{session}"), "finished", now());
+    }
+    let message = |level: u64, xp: u64, level_xp: u64, next_level_xp: u64, rose: bool| {
+        json!({
+            "v": 1, "type": "level", "level": level, "xp": xp, "level_xp": level_xp,
+            "next_level_xp": next_level_xp, "rose": rose,
+        })
+    };
+    let stream = Stream::start(home, &[]);
+    assert_eq!(stream.level(), message(1, 90, 0, 100, false));
+    record(home, "own", "s9", "finished", now());
+    assert_eq!(stream.level(), message(2, 100, 100, 300, true));
+
+    // An event without XP changes the state alone, and a session that waits is told as ever.
+    record(home, "own", "ask", "needs_you", now());
+    let next = stream.wait_for("news", |m| {
+        m["type"] != "frame" && m["bottles"][0]["urgent"] != false
+    });
+    assert_eq!(
+        (&next["type"], &next["waiting"]),
+        (&json!("state"), &json!(1))
+    );
+    record(home, "own", "ask", "working", now());
+    assert_eq!(stream.level(), message(2, 115, 100, 300, false));
+
+    // The log of another device arrives as a whole and skips a level.
+    let events = home.join("events");
+    let elsewhere = tempdir().unwrap();
+    for session in 0..50 {
+        record(
+            elsewhere.path(),
+            "other",
+            &format!("s{session}"),
+            "finished",
+            now(),
+        );
+    }
+    fs::copy(
+        elsewhere.path().join("events/other.jsonl"),
+        events.join(".other.new"),
+    )
+    .unwrap();
+    fs::rename(events.join(".other.new"), events.join("other.jsonl")).unwrap();
+    assert_eq!(stream.level(), message(4, 615, 600, 1000, true));
+
+    // For a new stream, that is where it starts.
+    let later = Stream::start(home, &[]);
+    assert_eq!(later.level(), message(4, 615, 600, 1000, false));
+}
+
+#[test]
+fn a_reader_that_skips_what_it_does_not_know_misses_nothing_else() {
+    let home = tempdir().unwrap();
+    record(home.path(), "own", "s", "finished", now());
+    let stream = Stream::start(home.path(), &[]);
+    let known = || {
+        stream.wait_for("a known type", |m| {
+            m["type"] == "frame" || m["type"] == "state"
+        })
+    };
+    let start: Vec<Value> = (0..5).map(|_| known()).collect();
+    assert!(start.iter().all(|m| m["v"] == 1));
+    for frame in start.iter().filter(|m| m["type"] == "frame") {
+        decode(frame);
+    }
+    let states: Vec<_> = start.iter().filter(|m| m["type"] == "state").collect();
+    assert_eq!(states.len(), 1);
+    // Nothing about the level is in the state, so its shape is the old one.
+    let keys: Vec<_> = states[0].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["v", "type", "waiting", "working", "bottles"]);
+}
+
+#[test]
 fn only_changes_are_sent() {
     let home = tempdir().unwrap();
     record(home.path(), "own", "s", "needs_you", now());
     let stream = Stream::start(home.path(), &[]);
     thread::sleep(Duration::from_secs(2));
-    let (frames, states): (Vec<_>, Vec<_>) = stream
+    let (frames, others): (Vec<_>, Vec<_>) = stream
         .messages
         .try_iter()
         .partition(|m| m["type"] == "frame");
-    assert_eq!(states.len(), 1);
+    let types: Vec<_> = others.iter().map(|m| &m["type"]).collect();
+    assert_eq!(types, ["level", "state"]);
     assert!((2..=17).contains(&frames.len()), "{}", frames.len());
     assert!(frames.windows(2).all(|f| f[0] != f[1]));
 }
@@ -465,7 +547,7 @@ fn a_pet_plays_the_row_of_the_state_and_sends_each_picture_once() {
                             columns.push(column);
                         }
                     }
-                    "state" => {}
+                    "level" | "state" => {}
                     other => panic!("{name}: unexpected {other}"),
                 }
             }
@@ -607,6 +689,7 @@ fn a_pet_that_cannot_be_read_leaves_the_species_and_a_notice() {
         assert!(text.contains(why), "{id}: {text}");
         assert!(!text.contains(['\n', '/']), "{id}: {text}");
         assert!(is_calm(&stream.next()), "{id}");
+        assert_eq!(stream.next()["type"], "level", "{id}");
         assert_eq!(stream.next()["type"], "state", "{id}");
     }
 }
