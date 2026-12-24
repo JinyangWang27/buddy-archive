@@ -125,13 +125,19 @@ The hooks reference says that a subagent's tool calls fire the same `PostToolUse
 
 With each event it records, the hook also notes the terminal pane it runs in. It reads these environment variables and no others for this:
 
-| Terminal | Variables | Recorded |
-| --- | --- | --- |
-| tmux | `TMUX_PANE`, `TMUX` | Pane ID and socket path |
-| Rex | `REX_BLOCK`, `REX_SERVER` | Block ID and server address |
-| cmux | `CMUX_SURFACE_ID`, `CMUX_SOCKET_PATH` | Surface ID and socket path, if there is one |
+| Terminal | `TERM_PROGRAM` | Variables | Recorded |
+| --- | --- | --- | --- |
+| tmux | `tmux` | `TMUX_PANE`, `TMUX` | Pane ID and socket path |
+| Rex | `rex` | `REX_BLOCK`, `REX_SERVER` | Block ID and server address |
+| cmux | `ghostty` | `CMUX_SURFACE_ID`, `CMUX_SOCKET_PATH` | Surface ID and socket path, if there is one |
 
-The first terminal in this table whose variables are set wins. tmux usually runs inside the other terminal. Rex comes before cmux, because a Rex server started from a cmux terminal keeps the variables of cmux. If the values of that terminal do not have the expected shape, the next one is not tried, because it would be the wrong pane. Elsewhere, or when a value does not have the expected shape, nothing is recorded and an older entry of the session is removed. A pane that cannot be recorded never costs the event. Codex sessions have [a condition of their own](#the-pane-of-a-codex-session).
+**Only the innermost terminal counts.** A program started from a terminal inherits its variables, also if it is a terminal or an editor itself. cmux started from a Rex pane hands `REX_BLOCK` to all its tabs. But each terminal sets `TERM_PROGRAM` anew. So the variables of a terminal count only if `TERM_PROGRAM` has exactly the value in its row. With any other value, such as `vscode`, `zed`, `Apple_Terminal` or `iTerm.app`, no pane is recorded, whatever else is set. cmux says `ghostty` because it draws with Ghostty. A window of Ghostty itself has no `CMUX_SURFACE_ID` and records nothing.
+
+- tmux inside Rex or cmux says `tmux`, so the tmux pane is recorded. Without a valid `TMUX_PANE`, nothing is.
+- If `TERM_PROGRAM` is not set, the first terminal in the table whose first variable is set counts. Set to an empty value or to something that is not text, it names no terminal in the table, and no pane is recorded. tmux usually runs inside another terminal, and a Rex server started from a cmux terminal keeps the variables of cmux.
+- If the values of the terminal that counts do not have the expected shape, no other one is tried, because it would be the wrong pane.
+
+Elsewhere, or when a value does not have the expected shape, nothing is recorded and an older entry of the session is removed. A pane that cannot be recorded never costs the event. Codex sessions have [a condition of their own](#the-pane-of-a-codex-session).
 
 The record is `panes.json` in the [data directory](architecture.md#data-directory), outside `events/`, and **never syncs**. It keeps the 200 sessions with the latest events.
 
@@ -149,22 +155,34 @@ cmux --socket SOCKET focus-panel --panel SURFACE
 
 `rex focus` moves the focus within the session that holds the block. The other two bring that session to the front of the app. `SESSION` is the ID that the second command returns.
 
-A surface is a tab in a pane of cmux, which `focus-panel` calls a panel. By the source of cmux, this one command also selects its workspace and brings its window and the app to the front. `SURFACE` is a UUID, which stays the same when the surface moves to another pane, workspace or window. Short names like `surface:4` are never recorded. Without a recorded socket, `--socket` is left out and cmux looks for its default one.
+A surface is a tab in a pane of cmux, which `focus-panel` calls a panel. This one command also selects its workspace and brings the app to the front. By the source of cmux, that includes the right window. `SURFACE` is a UUID. By the documentation of cmux, it stays the same when the surface moves to another pane, workspace or window. It changes when cmux is quit and opened again. Short names like `surface:4` are never recorded. Without a recorded socket, `--socket` is left out and cmux looks for its default one.
 
 Their output is discarded and they are stopped after five seconds. If the program is missing or fails, only the text appears. In `buddy watch` they run in the background. Pressing Enter for another session, or when it shows that nothing is waiting, stops a jump that is still running, and so does leaving the view, also by a signal or by closing its pane. Enter that only dismisses the text of the last bottle leaves its jump alone, because the user asked for it. If the bottle cannot be opened, the error appears and no jump follows.
 
-The commands follow the help text of Rex 1.0.1 and cmux 0.65.2 and the tmux manual. For cmux, its public documentation and source at that version were read too. Tests run the commands against stubs. None has been tried with a real terminal yet, **also not with a live cmux**.
+The commands follow the help text of Rex 1.0.1 and cmux 0.65.2 and the tmux manual. For cmux, its public documentation and source at that version were read too. Tests run the commands against stubs. Those of Rex and tmux have not been tried with a real terminal yet.
+
+Tried by hand in a live cmux 0.65.2:
+
+- The hook recorded the surface and the socket of an interactive Claude Code session.
+- With "Automation mode", the command above, run from a Rex pane, selected the workspace of the surface and brought cmux to the front.
+- With the default mode, the same command from outside cmux was refused.
+- For a surface that no longer exists, the command failed with exit code 1.
+
+Not tried in cmux: a surface in another window or in a minimized one, a surface that was moved, password mode, `cmux claude-teams` and `cmux ssh`.
 
 - `rex` or `tmux` must be on the `PATH` of `buddy watch`, or of Claude Code for the mod.
 - Rex refuses `session.select` unless Remote Control is on in the app's settings. It is off by default. It also needs exactly one connected app, or `REX_CLIENT` to name one. Otherwise the pane has the focus in its session, but the app may keep showing another session.
 - tmux can only switch a terminal that is attached to the same server. With several attached, tmux chooses one. If tmux runs inside Rex, the Rex pane around it does not get the focus.
 - For cmux, Buddy runs `cmux` from the `PATH`, else `/Applications/cmux.app/Contents/Resources/bin/cmux`. cmux puts its command on the `PATH` of its own terminals only.
-- **By default, cmux only accepts commands from processes started in its own terminals.** From `buddy watch` in Rex, for example, the jump then fails. To allow it, choose "Automation mode" for the Socket Control Mode in cmux's Automation settings. Every program of the same macOS user can then control cmux.
+- **By default, cmux only accepts commands from processes started in its own terminals.** Others get `Access denied - only processes started inside cmux can connect`, so a jump from `buddy watch` in Rex fails. To allow it, choose "Automation mode" for the Socket Control Mode under Settings > Automation in cmux, or set `"automation": {"socketControlMode": "automation"}` in `~/.config/cmux/cmux.json`. Every program of the same macOS user can then control cmux.
 - cmux can also ask for a password. Its command takes it from `CMUX_SOCKET_PASSWORD` or from cmux's own settings. Buddy never reads, stores or passes on one as an argument. Without the right one, the jump fails.
 - If cmux is not running or the surface is gone, its command fails and only the text appears. Buddy never starts cmux.
-- `cmux claude-teams` imitates tmux through `TMUX` and `TMUX_PANE`. Such a session is recorded as a tmux pane, and the jump fails.
+- After cmux was quit and opened again, its restored tabs have new surface IDs. The jump to a session fails until its next event records the new one.
+- A Ghostty window started from a cmux terminal inherits `CMUX_SURFACE_ID` and also says `ghostty`. Its sessions are recorded with that cmux surface, which is wrong.
+- By its source, `cmux claude-teams` imitates tmux through `TMUX` and `TMUX_PANE` and removes `TERM_PROGRAM`. Such a session is recorded as a tmux pane, and the jump fails.
 - In a `cmux ssh` session, the socket is a network address and no pane is recorded.
 - A `buddy watch` from before cmux was supported cannot read a record that holds a cmux pane, and then jumps nowhere. Start it again after an update.
+- tmux sets `TERM_PROGRAM` since version 3.2. An older one passes on the value of the terminal its server was started from. The pane of that Rex or cmux is then recorded instead of the tmux pane, or none in other terminals.
 - Pane IDs of a tmux server start again when it restarts. Until its next event, an old session may then lead to the wrong pane.
 - WezTerm, kitty and iTerm are possible later additions.
 
@@ -288,7 +306,7 @@ Of the payload, Buddy uses `hook_event_name`, `session_id`, `tool_name` and the 
 
 ### The pane of a Codex session
 
-By default, interactive Codex sessions share a background server, which also runs their hooks. The server keeps the environment of the terminal that started it, so `TMUX_PANE`, `REX_BLOCK` and `CMUX_SURFACE_ID` may name the pane of another session. Codex users have reported this in [48500](https://github.com/openai/codex/issues/48500) and [67297](https://github.com/openai/codex/issues/67297). A jump to the wrong session is worse than none.
+By default, interactive Codex sessions share a background server, which also runs their hooks. The server keeps the environment of the terminal that started it, so all [variables of the terminal](#jump-to-the-pane), also `TERM_PROGRAM`, may belong to the pane of another session. Codex users have reported this in [48500](https://github.com/openai/codex/issues/48500) and [67297](https://github.com/openai/codex/issues/67297). A jump to the wrong session is worse than none.
 
 So the hook asks `ps` whether the process that started it has a terminal. The server has none. Then no pane is recorded, an older entry of the session is removed, and opening the bottle only shows the text. The jump works for sessions with a process of their own:
 

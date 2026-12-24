@@ -9,8 +9,9 @@ use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
 const SECRET: &str = "do not store this";
-/// The variables that name a pane.
-const TERMINALS: [&str; 6] = [
+/// The variables that decide about the pane.
+const TERMINALS: [&str; 7] = [
+    "TERM_PROGRAM",
     "REX_BLOCK",
     "REX_SERVER",
     "TMUX_PANE",
@@ -477,6 +478,8 @@ const CMUX: [(&str, &str); 2] = [
     ("CMUX_SURFACE_ID", SURFACE),
     ("CMUX_SOCKET_PATH", "/tmp/cmux/cmux.sock"),
 ];
+const IN_TMUX: [(&str, &str); 1] = [("TERM_PROGRAM", "tmux")];
+const IN_CMUX: [(&str, &str); 1] = [("TERM_PROGRAM", "ghostty")];
 
 fn stop_in(terminal: &[(&str, &str)], home: &Path) -> String {
     let input = json!({"session_id": "s1", "cwd": "/tmp/buddy", "hook_event_name": "Stop"});
@@ -506,9 +509,12 @@ fn the_pane_is_recorded_outside_the_synced_log() {
     for (terminal, expected) in [
         (REX.to_vec(), rex),
         (TMUX.to_vec(), tmux.clone()),
-        ([&CMUX[..], &others].concat(), cmux),
+        ([&CMUX[..], &others].concat(), cmux.clone()),
         // tmux inside cmux.
-        ([CMUX, TMUX].concat(), tmux),
+        ([CMUX, TMUX].concat(), tmux.clone()),
+        ([&IN_TMUX[..], &CMUX, &TMUX].concat(), tmux),
+        // cmux, started from a Rex pane.
+        ([&IN_CMUX[..], &REX, &CMUX].concat(), cmux),
     ] {
         let home = tempdir().unwrap();
         assert_eq!(stop_in(&terminal, home.path()), "");
@@ -530,6 +536,8 @@ fn an_unknown_terminal_or_a_malformed_pane_records_nothing() {
     for terminal in [
         &[][..],
         &[("TERM_PROGRAM", "other")],
+        // An editor started from a Rex pane.
+        &[REX[0], REX[1], ("TERM_PROGRAM", "vscode")],
         &[("REX_BLOCK", "--help")],
         &[("CMUX_SURFACE_ID", "surface:4")],
         &[CMUX[0], ("CMUX_SOCKET_PATH", "--help")],
@@ -597,8 +605,9 @@ fn codex_stop_below(terminal: &str, vars: &[(&str, &str)], home: &TempDir) {
 #[test]
 fn a_codex_pane_counts_only_if_codex_itself_has_a_terminal() {
     let panes = |home: &TempDir| -> Value {
-        let panes = fs::read_to_string(home.path().join("panes.json")).unwrap();
-        serde_json::from_str(&panes).unwrap()
+        // Missing as long as no pane was ever recorded.
+        let panes = fs::read_to_string(home.path().join("panes.json"));
+        panes.map_or(Value::Null, |panes| serde_json::from_str(&panes).unwrap())
     };
     let rex = json!([{
         "host": "codex", "session": CODEX_SESSION,
@@ -608,14 +617,27 @@ fn a_codex_pane_counts_only_if_codex_itself_has_a_terminal() {
         "host": "codex", "session": CODEX_SESSION,
         "terminal": "cmux", "surface": SURFACE, "socket": "/tmp/cmux/cmux.sock",
     }]);
-    for (vars, expected) in [(REX, rex), (CMUX, cmux)] {
+    for (vars, expected) in [
+        (REX.to_vec(), rex),
+        (CMUX.to_vec(), cmux.clone()),
+        ([&IN_CMUX[..], &REX, &CMUX].concat(), cmux),
+        (
+            [&REX[..], &[("TERM_PROGRAM", "vscode")]].concat(),
+            json!(null),
+        ),
+    ] {
         let home = tempdir().unwrap();
         codex_stop_below("ttys001", &vars, &home);
         assert_line_of(&home, "codex", CODEX_SESSION, "finished");
-        assert_eq!(panes(&home), expected);
+        assert_eq!(panes(&home), expected, "{vars:?}");
         // Resumed through the shared server, whose variables belong to some other terminal.
         codex_stop_below("??", &vars, &home);
-        assert_eq!(panes(&home), json!([]));
+        let nothing = if expected.is_null() {
+            Value::Null
+        } else {
+            json!([])
+        };
+        assert_eq!(panes(&home), nothing);
         assert_eq!(kinds(&home), ["finished"; 2]);
     }
 }

@@ -22,6 +22,8 @@ pub const PATIENCE: Duration = Duration::from_secs(5);
 /// How long looking at the processes may take. Some hooks have a second in total.
 #[cfg(unix)]
 const GLANCE: Duration = Duration::from_millis(500);
+/// Stands for a variable that is set to something that is not text.
+const NOT_TEXT: &str = "\0";
 /// Longest server address or socket path worth keeping.
 const LONGEST: usize = 1024;
 
@@ -42,10 +44,70 @@ pub enum Pane {
     },
 }
 
+type Vars<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+/// How a terminal shows in the environment.
+struct Terminal {
+    /// What it sets `TERM_PROGRAM` to. Programs started from a terminal inherit its variables, also
+    /// other terminals and editors, but each sets this one anew. So it names the innermost.
+    program: &'static str,
+    /// The variable without which there is no pane.
+    marker: &'static str,
+    read: fn(Vars) -> Option<Pane>,
+}
+
+/// Without `TERM_PROGRAM`, the first one whose marker is set counts. tmux usually runs inside another
+/// terminal. A Rex server keeps the variables of the terminal it was started from, also those of cmux.
+const TERMINALS: [Terminal; 3] = [
+    Terminal {
+        program: "tmux",
+        marker: "TMUX_PANE",
+        read: read_tmux,
+    },
+    Terminal {
+        program: "rex",
+        marker: "REX_BLOCK",
+        read: read_rex,
+    },
+    // It draws with Ghostty and says so. A window of Ghostty itself has no surface ID.
+    Terminal {
+        program: "ghostty",
+        marker: "CMUX_SURFACE_ID",
+        read: read_cmux,
+    },
+];
+
+fn read_tmux(var: Vars) -> Option<Pane> {
+    Some(Pane::Tmux {
+        pane: var("TMUX_PANE")?,
+        // The socket path is followed by two more fields and may contain commas itself.
+        socket: var("TMUX")?.rsplitn(3, ',').last()?.to_string(),
+    })
+}
+
+fn read_rex(var: Vars) -> Option<Pane> {
+    Some(Pane::Rex {
+        block: var("REX_BLOCK")?,
+        server: var("REX_SERVER"),
+    })
+}
+
+fn read_cmux(var: Vars) -> Option<Pane> {
+    Some(Pane::Cmux {
+        surface: var("CMUX_SURFACE_ID")?,
+        socket: var("CMUX_SOCKET_PATH"),
+    })
+}
+
 impl Pane {
     /// The pane this process runs in, if its terminal is known.
     pub fn from_env() -> Option<Self> {
-        Self::from_vars(|name| env::var(name).ok().filter(|value| !value.is_empty()))
+        Self::from_vars(|name| match env::var(name) {
+            Ok(value) => Some(value),
+            Err(env::VarError::NotPresent) => None,
+            // Set, but to nothing Buddy can read. A control character never passes for a value.
+            Err(env::VarError::NotUnicode(_)) => Some(NOT_TEXT.into()),
+        })
     }
 
     /// The same for a host that may run hooks in a background server. The server keeps the variables of
@@ -55,34 +117,24 @@ impl Pane {
     }
 
     fn from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
-        // tmux comes first. It usually runs inside another terminal, whose variables it passes on.
-        let pane = if let Some(pane) = var("TMUX_PANE") {
-            // The socket path is followed by two more fields and may contain commas itself.
-            let socket = var("TMUX")?.rsplitn(3, ',').last()?.to_string();
-            Self::Tmux { pane, socket }
-        } else if var("REX_BLOCK").is_some() {
-            // A Rex server keeps the variables of the terminal it was started from, also those of cmux.
-            return Self::rex_from_vars(var);
-        } else {
-            Self::Cmux {
-                surface: var("CMUX_SURFACE_ID")?,
-                socket: var("CMUX_SOCKET_PATH"),
-            }
-        };
-        pane.is_valid().then_some(pane)
+        // Set to nothing or to something unreadable is not the same as not set: it names no terminal
+        // that Buddy knows, so nothing that was inherited counts.
+        let program = var("TERM_PROGRAM");
+        let var = |name: &str| var(name).filter(|value| !value.is_empty());
+        // Compared as a whole and never kept, so its shape needs no other check.
+        let is_innermost = |t: &&Terminal| program.as_deref().is_none_or(|name| name == t.program);
+        TERMINALS
+            .iter()
+            .filter(is_innermost)
+            .find(|terminal| var(terminal.marker).is_some())
+            .and_then(|terminal| (terminal.read)(&var))
+            .filter(Self::is_valid)
     }
 
     /// The Rex block a process belongs to that Buddy started itself, where tmux cannot be in between.
     pub fn rex_from_env() -> Option<Self> {
-        Self::rex_from_vars(|name| env::var(name).ok().filter(|value| !value.is_empty()))
-    }
-
-    fn rex_from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
-        let pane = Self::Rex {
-            block: var("REX_BLOCK")?,
-            server: var("REX_SERVER"),
-        };
-        pane.is_valid().then_some(pane)
+        read_rex(&|name| env::var(name).ok().filter(|value| !value.is_empty()))
+            .filter(Self::is_valid)
     }
 
     /// Whether every part has the expected shape. None of them can then pass for an option.
@@ -366,6 +418,56 @@ mod tests {
         ] {
             let found = pane(&[inner, vars].concat());
             assert_eq!(found.as_ref().map(Pane::terminal), terminal, "{inner:?}");
+        }
+    }
+
+    #[test]
+    fn only_the_innermost_terminal_counts() {
+        let tmux = [("TMUX_PANE", "%12"), ("TMUX", "/tmp/default,77,0")];
+        let rex = [("REX_BLOCK", BLOCK), ("REX_SERVER", "unix:///tmp/rex.sock")];
+        let cmux = [
+            ("CMUX_SURFACE_ID", SURFACE),
+            ("CMUX_SOCKET_PATH", "/tmp/cmux.sock"),
+        ];
+        let long = "rex".repeat(LONGEST);
+        for (program, vars, terminal) in [
+            ("tmux", tmux.to_vec(), Some("tmux")),
+            ("rex", rex.to_vec(), Some("rex")),
+            ("ghostty", cmux.to_vec(), Some("cmux")),
+            // Measured in cmux, started from a Rex pane.
+            ("ghostty", [rex, cmux].concat(), Some("cmux")),
+            ("rex", [rex, cmux].concat(), Some("rex")),
+            ("tmux", [tmux, rex].concat(), Some("tmux")),
+            ("tmux", [tmux, cmux].concat(), Some("tmux")),
+            // A terminal started from tmux, or a tmux before 3.2.
+            ("rex", [tmux, rex].concat(), Some("rex")),
+            ("ghostty", [tmux, rex, cmux].concat(), Some("cmux")),
+            // The innermost one names no pane, and the others are not where the user looks.
+            ("tmux", [rex, cmux].concat(), None),
+            (
+                "tmux",
+                [("TMUX_PANE", "12"), tmux[1], rex[0]].to_vec(),
+                None,
+            ),
+            ("rex", [tmux, cmux].concat(), None),
+            ("ghostty", [tmux, rex].concat(), None),
+            // Editors and other terminals, or nothing that has a pane.
+            ("vscode", rex.to_vec(), None),
+            ("zed", [rex, cmux].concat(), None),
+            ("Apple_Terminal", tmux.to_vec(), None),
+            ("iTerm.app", cmux.to_vec(), None),
+            ("Rex", rex.to_vec(), None),
+            ("rex ", rex.to_vec(), None),
+            ("rex\n", rex.to_vec(), None),
+            (&long, rex.to_vec(), None),
+            // Set, but to nothing or to something that is not text.
+            ("", rex.to_vec(), None),
+            ("", [tmux, rex, cmux].concat(), None),
+            (NOT_TEXT, cmux.to_vec(), None),
+        ] {
+            let found = pane(&[&[("TERM_PROGRAM", program)], &vars[..]].concat());
+            let found = found.as_ref().map(Pane::terminal);
+            assert_eq!(found, terminal, "{program} {vars:?}");
         }
     }
 
