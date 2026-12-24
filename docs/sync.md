@@ -43,6 +43,8 @@ A background sync is another run of the same binary with a hidden command. It ho
 
 **Without a network** An event is recorded as always and stays requested. The background process waits for the pauses after a failure and tries again, for about 15 minutes in total. Once the pause is 10 minutes long, it ends. After that, the next event or an open view tries again, but only when the pause is over. A sync by hand never waits for a pause, and the pauses start over if it fails. An event that it could not send is tried again in the background. If you interrupt it, the last result still counts.
 
+**If the background process is killed** A process that is ended at once, or a machine that restarts, forgets the request it was working on. Nothing runs then that could remember it, so nothing is kept for that case. The next event or the next open view on this device sends the whole log, and the event with it.
+
 ### What `buddy sync status` shows
 
 ```text
