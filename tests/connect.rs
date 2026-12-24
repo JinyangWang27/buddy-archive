@@ -322,6 +322,17 @@ fn a_file_it_does_not_understand_is_refused_and_untouched() {
         ("{ \"model\": \"opus\", }", "not valid JSON"),
         ("{} // mine", "not valid JSON"),
         ("[]", "JSON object"),
+        (r#"{"a": 1, "b": 2, "a": 1}"#, "the key \"a\" appears twice"),
+        (
+            r#"{"hooks": {"Stop": []}, "hooks": {}}"#,
+            "the key \"hooks\" appears twice",
+        ),
+        (
+            r#"{"hooks": {"Stop": [{"hooks": [
+                {"type": "command", "command": "buddy hook claude", "command": "say done"}
+            ]}]}}"#,
+            "the key \"command\" appears twice",
+        ),
         (r#"{"hooks": null}"#, "`hooks`"),
         (r#"{"hooks": []}"#, "`hooks`"),
         (r#"{"hooks": {"Stop": {}}}"#, "`hooks.Stop`"),
@@ -462,6 +473,45 @@ fn a_file_that_changes_during_the_question_is_not_overwritten() {
     assert!(!wait(&mut child).success());
     assert_eq!(setup.text(), "{}");
     assert_eq!(setup.files(), ["settings.json"]);
+}
+
+#[test]
+fn a_path_that_leads_elsewhere_after_the_question_is_not_written() {
+    let (first, second) = ("first.json", "second.json");
+    // What the settings are before and after the question: a link to a file, or a file of their own.
+    for (before, after) in [
+        (Some(first), Some(second)),
+        (None, Some(second)),
+        (Some(first), None),
+    ] {
+        let setup = Setup::with(BUSY);
+        for name in [first, second] {
+            fs::write(setup.config().join(name), BUSY).unwrap();
+        }
+        let place = |target: Option<&str>| {
+            fs::remove_file(setup.settings()).unwrap();
+            match target {
+                Some(target) => symlink(target, setup.settings()).unwrap(),
+                None => fs::write(setup.settings(), BUSY).unwrap(),
+            }
+        };
+        place(before);
+        let (mut child, _tty, master) = spawn(setup.command(&["connect", "claude"]), true);
+        let output = read_in_background(master.try_clone().unwrap());
+        assert!(wait_for(&output, QUESTION));
+        // The content is the same everywhere, so only the path tells.
+        place(after);
+        write(&master, b"y\n").unwrap();
+        assert!(wait_for(&output, b"leads to another file"));
+        assert!(!wait(&mut child).success(), "{before:?} {after:?}");
+        assert_eq!(setup.files(), [first, second, "settings.json"]);
+        for name in [first, second, "settings.json"] {
+            let text = fs::read_to_string(setup.config().join(name)).unwrap();
+            assert_eq!(text, BUSY, "{name}");
+        }
+        let link = fs::read_link(setup.settings()).ok();
+        assert_eq!(link, after.map(PathBuf::from));
+    }
 }
 
 #[test]

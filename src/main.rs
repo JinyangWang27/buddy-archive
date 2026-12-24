@@ -8,6 +8,7 @@ mod events;
 mod frames;
 mod git;
 mod hook;
+mod json;
 mod open;
 mod pane;
 mod pet;

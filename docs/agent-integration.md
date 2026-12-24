@@ -54,11 +54,11 @@ That end also hides Buddy's diagnostics. The path is the one the binary was star
 
 **What happens to the file**
 
-- All other settings and hooks stay, in their order. The file is written anew with one item per line, so short lists on one line are spread out. The preview says so. The indentation and the last line break stay as they were. Windows line breaks become plain ones, and characters written as `\u` codes may be written as themselves. If a key appears twice in one object, only the last one stays. Integers beyond 64 bits lose digits.
-- A file that is not valid JSON, for example one with comments, or whose `hooks` are laid out in another way, is refused and not touched.
+- All other settings and hooks stay, in their order. The file is written anew with one item per line, so short lists on one line are spread out. The preview says so. The indentation and the last line break stay as they were. Windows line breaks become plain ones, and characters written as `\u` codes may be written as themselves. Integers beyond 64 bits lose digits.
+- A file that is not valid JSON, for example one with comments, or whose `hooks` are laid out in another way, is refused and not touched. So is one in which a key appears twice in the same object, at any depth, because only one of the two would stay.
 - If the path is a symbolic link, the file it leads to changes and the link stays. The preview shows both. A link to a missing file is refused.
 - The file is replaced as a whole and keeps its permissions. The previous content goes to `settings.json.buddy-backup` beside the real file. There is one backup, so the next change replaces it.
-- If the file changes while the question is open, nothing is written.
+- If the file changes while the question is open, or its path then leads to another file, nothing is written.
 
 Sessions that are already open may need a restart, or `/hooks` opened once, before they use the change.
 

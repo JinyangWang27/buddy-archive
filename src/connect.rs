@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 
 use crate::config_file::ConfigFile;
 use crate::entries::{self, Change, Entry};
+use crate::json::Unique;
 
 /// An agent host whose settings Buddy can change. All that is particular to one is in its `impl`.
 #[derive(Clone, Copy, ValueEnum)]
@@ -148,8 +149,10 @@ fn change(
         .transpose()?;
     let mut settings: Map<String, Value> = match old {
         Some(text) => match serde_json::from_str(text) {
-            Ok(Value::Object(settings)) => settings,
+            Ok(Unique(Value::Object(settings))) => settings,
             Ok(_) => return Err(refuse("it does not hold a JSON object".into())),
+            // Valid JSON, but a repeated key would get lost.
+            Err(e) if e.is_data() => return Err(refuse(e.to_string())),
             Err(e) => return Err(refuse(format!("it is not valid JSON ({e})"))),
         },
         None => Map::new(),

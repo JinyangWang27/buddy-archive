@@ -21,17 +21,7 @@ impl ConfigFile {
     /// Reads the file. It may be missing.
     pub fn open(path: &Path) -> io::Result<Self> {
         let named = path::absolute(path)?;
-        let real = match fs::canonicalize(&named) {
-            Ok(real) if !real.is_file() => return Err(io::Error::other("it is not a file")),
-            Ok(real) => real,
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                if fs::symlink_metadata(&named).is_ok() {
-                    return Err(io::Error::other("it is a link to a file that is missing"));
-                }
-                named.clone()
-            }
-            Err(e) => return Err(e),
-        };
+        let real = resolve(&named)?;
         let content = read_if_any(&real)?;
         Ok(Self {
             named,
@@ -62,8 +52,14 @@ impl ConfigFile {
     }
 
     /// Writes new content, after a backup of the old one. Refuses if the file changed since `open`,
-    /// because the user may have thought about it for a while.
+    /// or if its
+    /// path now leads elsewhere, because the user may have thought about it for a while.
     pub fn replace(&self, content: &[u8]) -> io::Result<()> {
+        if resolve(&self.named)? != self.real {
+            return Err(io::Error::other(
+                "it leads to another file than before, so nothing was written. Run the command again",
+            ));
+        }
         if read_if_any(&self.real)? != self.content {
             return Err(io::Error::other(
                 "it changed in the meantime, so nothing was written. Run the command again",
@@ -78,6 +74,20 @@ impl ConfigFile {
         let permissions = fs::metadata(&self.real)?.permissions();
         write_whole(&self.backup(), old, Some(&permissions))?;
         write_whole(&self.real, content, Some(&permissions))
+    }
+}
+
+/// Where a path leads once all links are followed. A missing file is where its path says.
+fn resolve(named: &Path) -> io::Result<PathBuf> {
+    match fs::canonicalize(named) {
+        Ok(real) if !real.is_file() => Err(io::Error::other("it is not a file")),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            if fs::symlink_metadata(named).is_ok() {
+                return Err(io::Error::other("it is a link to a file that is missing"));
+            }
+            Ok(named.into())
+        }
+        result => result,
     }
 }
 
