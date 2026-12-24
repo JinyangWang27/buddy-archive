@@ -78,17 +78,22 @@ impl Event {
         } else {
             "finished"
         };
-        let ago = match self.age(now) / MINUTE {
-            0 => "just now".to_string(),
-            minutes @ 1..60 => format!("{minutes}m ago"),
-            minutes => format!("{}h ago", minutes / 60),
-        };
+        let ago = ago(self.age(now));
         vec![
             format!("{host} · {project} · {device} — {news} · {ago}"),
             format!("{project} · {device} — {news} · {ago}"),
             format!("{project} — {news} · {ago}"),
             format!("{project} — {news}"),
         ]
+    }
+}
+
+/// How long ago something was, from milliseconds.
+pub fn ago(age: u64) -> String {
+    match age / MINUTE {
+        0 => "just now".into(),
+        minutes @ 1..60 => format!("{minutes}m ago"),
+        minutes => format!("{}h ago", minutes / 60),
     }
 }
 

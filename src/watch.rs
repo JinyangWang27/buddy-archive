@@ -21,6 +21,7 @@ use crate::open::{self, Place};
 use crate::pane::Jumper;
 use crate::species::Species;
 use crate::store::{self, Reader, Store};
+use crate::sync::Receiving;
 
 /// How often to look for new events.
 const POLL: Duration = Duration::from_millis(250);
@@ -177,6 +178,7 @@ struct Watch {
     store: Option<Store>,
     reader: Option<Reader>,
     last_read: Option<Instant>,
+    receiving: Receiving,
     state: State,
     berths: Berths,
     /// The text on screen and when it goes away.
@@ -199,6 +201,7 @@ impl Watch {
             reader: store.as_ref().map(Store::reader),
             store,
             last_read: None,
+            receiving: Receiving::default(),
             state: State::default(),
             berths: Berths::default(),
             message: None,
@@ -214,6 +217,9 @@ impl Watch {
         // Bottles from before the view opened already lie on the sand.
         let arrival = self.last_read.map(|_| t);
         self.last_read = Some(Instant::now());
+        if let Some(store) = &self.store {
+            self.receiving.keep_up(store);
+        }
         if let Some(reader) = &mut self.reader
             && reader.poll()
         {

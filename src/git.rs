@@ -19,6 +19,8 @@ use crate::sync::{LARGEST_LOG, Transport};
 const LOCAL: Duration = Duration::from_secs(30);
 /// How long a command may take that talks to the remote.
 const NETWORK: Duration = Duration::from_secs(120);
+/// How long killed processes may take to vanish. Usually milliseconds, and longer on a busy machine.
+const VANISH: Duration = Duration::from_secs(5);
 /// Longest answer of a command that prints no log.
 const ANSWER: u64 = 1024 * 1024;
 /// How much of what a failed command says is kept.
@@ -81,6 +83,19 @@ pub fn parse_url(text: &str) -> Result<String, &'static str> {
         .ok()
         .and_then(|path| path.to_str().map(Into::into))
         .ok_or("the local path cannot be resolved")
+}
+
+/// An address without its login, to show it. Rather too short than with a part of a token.
+pub fn without_login(url: &str) -> String {
+    let after_login = |text: &str| text.rfind('@').map_or(0, |at| at + 1);
+    if let Some((scheme, rest)) = url.split_once("://") {
+        return format!("{scheme}://{}", &rest[after_login(rest)..]);
+    }
+    let host = url.split('/').next().unwrap_or_default();
+    if host.contains(':') {
+        return url[after_login(host)..].into();
+    }
+    url.into()
 }
 
 pub struct Git {
@@ -396,6 +411,7 @@ fn end_of(child: &mut Child) -> io::Result<Option<Result<(), String>>> {
 /// those share a group with Buddy and are left alone.
 #[cfg(unix)]
 fn stop(child: &mut Child, is_apart: bool) {
+    use rustix::io::Errno;
     use rustix::process::{Pid, Signal, kill_process, kill_process_group, test_kill_process_group};
     let id = Pid::from_child(child);
     if matches!(end_of(child), Ok(None)) {
@@ -416,9 +432,10 @@ fn stop(child: &mut Child, is_apart: bool) {
     }
     let _ = child.kill();
     let _ = child.wait();
-    // They end by themselves now. Only then may another run start.
-    let moment = Instant::now() + Duration::from_secs(1);
-    while is_apart && test_kill_process_group(id).is_ok() && Instant::now() < moment {
+    // They end by themselves now. Only then may another run start. On macOS, a group whose last
+    // process is still ending already refuses signals, so only "no such process" means that it is gone.
+    let moment = Instant::now() + VANISH;
+    while is_apart && test_kill_process_group(id) != Err(Errno::SRCH) && Instant::now() < moment {
         thread::sleep(Duration::from_millis(5));
     }
 }
@@ -469,6 +486,19 @@ mod tests {
             parse_url("some/a:b.git").as_deref(),
             Ok(absolute.to_str().unwrap())
         );
+    }
+
+    #[test]
+    fn an_address_is_shown_without_its_login() {
+        for (url, shown) in [
+            ("https://host/a.git", "https://host/a.git"),
+            ("https://me:t0k en/x@y@host/a.git", "https://host/a.git"),
+            ("ssh://git@[::1]:22/a.git", "ssh://[::1]:22/a.git"),
+            ("git@host:me/a@b.git", "host:me/a@b.git"),
+            ("/tmp/a@b.git", "/tmp/a@b.git"),
+        ] {
+            assert_eq!(without_login(url), shown);
+        }
     }
 
     #[test]

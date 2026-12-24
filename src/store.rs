@@ -5,9 +5,9 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::{self, Path, PathBuf};
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -25,6 +25,11 @@ const LONGEST_SESSION: usize = 256;
 const LONGEST_NAME: usize = 32;
 /// Longest file a device name is read from. Room for 32 characters of four bytes and some space.
 const LONGEST_NAME_FILE: u64 = 256;
+
+/// How long a hook waits for the pane record. It must not hang because another one does.
+const HOOK_PATIENCE: Duration = Duration::from_millis(200);
+/// How long a sync waits for another one, which may have started by itself.
+const SYNC_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Where a session of this device lives. It stays on the device.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -208,9 +213,19 @@ impl Store {
         read_if_any(&self.sync_file())
     }
 
-    /// Remembers how to sync. Only the user may read it, because an address can hold a token.
+    /// Whether `sync_setup` would find anything. Costs a hook one look at the disk.
+    pub fn has_sync_setup(&self) -> bool {
+        self.sync_file().exists()
+    }
+
+    /// Remembers how to sync. An address can hold a token.
     pub fn set_sync_setup(&self, setup: &[u8]) -> io::Result<()> {
-        let draft = self.home.join("sync.json.new");
+        self.replace_private(&self.sync_file(), setup)
+    }
+
+    /// Replaces a file that only the user may read. The caller holds the lock from `lock_sync`.
+    fn replace_private(&self, path: &Path, content: &[u8]) -> io::Result<()> {
+        let draft = path.with_extension("json.new");
         // One left by a run that was cut short might have other permissions.
         remove_if_any(fs::remove_file(&draft))?;
         let mut options = OpenOptions::new();
@@ -219,8 +234,8 @@ impl Store {
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
         let result = options
             .open(&draft)
-            .and_then(|mut file| file.write_all(setup))
-            .and_then(|()| fs::rename(&draft, self.sync_file()));
+            .and_then(|mut file| file.write_all(content))
+            .and_then(|()| fs::rename(&draft, path));
         if result.is_err() {
             let _ = fs::remove_file(&draft);
         }
@@ -229,6 +244,47 @@ impl Store {
 
     pub fn forget_sync_setup(&self) -> io::Result<()> {
         remove_if_any(fs::remove_file(self.sync_file()))
+    }
+
+    fn sync_status_file(&self) -> PathBuf {
+        self.home.join("sync-status.json")
+    }
+
+    /// What `set_sync_status` kept, if anything.
+    pub fn sync_status(&self) -> io::Result<Option<Vec<u8>>> {
+        read_if_any(&self.sync_status_file())
+    }
+
+    /// Remembers how the last syncs went.
+    pub fn set_sync_status(&self, status: &[u8]) -> io::Result<()> {
+        self.replace_private(&self.sync_status_file(), status)
+    }
+
+    pub fn forget_sync_status(&self) -> io::Result<()> {
+        remove_if_any(fs::remove_file(self.sync_status_file()))
+    }
+
+    fn sync_request(&self) -> PathBuf {
+        self.home.join("sync.wanted")
+    }
+
+    /// Leaves word that this device's log has something to send. Several requests are one.
+    pub fn request_sync(&self) -> io::Result<()> {
+        File::create(self.sync_request()).map(drop)
+    }
+
+    pub fn is_sync_requested(&self) -> bool {
+        self.sync_request().exists()
+    }
+
+    /// Takes the request away and returns whether there was one. A run does this before it reads the
+    /// log, so that whatever is recorded later asks again.
+    pub fn take_sync_request(&self) -> io::Result<bool> {
+        match fs::remove_file(self.sync_request()) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Where transports keep what they need between runs. All of it can be fetched again.
@@ -243,10 +299,26 @@ impl Store {
     /// Held for a whole run, so that two never mix.
     pub fn lock_sync(&self) -> io::Result<File> {
         fs::create_dir_all(&self.home)?;
-        self.lock("sync.lock").map_err(|e| match e.kind() {
-            ErrorKind::TimedOut => io::Error::new(e.kind(), "another `buddy sync` is running"),
-            _ => e,
-        })
+        self.lock("sync.lock", SYNC_PATIENCE)
+            .map_err(|e| match e.kind() {
+                ErrorKind::TimedOut => io::Error::new(e.kind(), "another `buddy sync` is running"),
+                _ => e,
+            })
+    }
+
+    /// Held by the one background process for as long as it runs. `None` if there is one already.
+    pub fn lock_background_sync(&self) -> io::Result<Option<File>> {
+        let file = File::create(self.home.join("sync-background.lock"))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    /// The data directory as a path that means the same in every working directory.
+    pub fn absolute_home(&self) -> io::Result<PathBuf> {
+        path::absolute(&self.home)
     }
 
     fn panes(&self) -> PathBuf {
@@ -292,7 +364,7 @@ impl Store {
             return Ok(());
         }
         // Held until the end, so that hooks running at once do not undo each other.
-        let _lock = self.lock("panes.lock")?;
+        let _lock = self.lock("panes.lock", HOOK_PATIENCE)?;
         let mut places = self.places()?;
         places.retain(|p| !is_same(p));
         places.extend(place);
@@ -303,18 +375,22 @@ impl Store {
         fs::rename(&draft, self.panes())
     }
 
-    /// Waits briefly. A hook must not hang because another one does.
-    fn lock(&self, name: &str) -> io::Result<File> {
+    fn lock(&self, name: &str, patience: Duration) -> io::Result<File> {
         let file = File::create(self.home.join(name))?;
-        for _ in 0..100 {
+        let deadline = Instant::now() + patience;
+        loop {
             match file.try_lock() {
                 Ok(()) => return Ok(file),
-                Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(2)),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    thread::sleep(Duration::from_millis(2));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    let text = format!("{name} is busy");
+                    return Err(io::Error::new(ErrorKind::TimedOut, text));
+                }
                 Err(TryLockError::Error(e)) => return Err(e),
             }
         }
-        let text = format!("{name} is busy");
-        Err(io::Error::new(ErrorKind::TimedOut, text))
     }
 
     /// A file from the folder of a pet, or why there is none. The ID is checked by the caller. The name

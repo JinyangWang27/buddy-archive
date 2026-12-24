@@ -61,7 +61,8 @@ enum Command {
         #[arg(value_name = "NAME", value_parser = store::parse_name)]
         name: Option<String>,
     },
-    /// Exchange event logs with your other devices once, over the transport that was set up.
+    /// Exchange event logs with your other devices now. Once a transport is set up, this also happens
+    /// by itself.
     Sync {
         #[command(subcommand)]
         action: Option<SyncAction>,
@@ -80,15 +81,20 @@ enum Command {
 
 #[derive(Subcommand)]
 enum SyncAction {
-    /// Use a git repository, and sync once. Keep it private, it shows the folder name of each session.
+    /// Use a git repository, now and by itself from then on. Keep it private, it shows the folder name of each session.
     Git {
         /// https://, ssh://, file://, user@host:path or a local path.
         // Checked later, because a usage error would repeat an address that may hold a token.
         #[arg(value_name = "URL", allow_hyphen_values = true)]
         url: String,
     },
+    /// Print whether sync is set up, when it last worked and why it failed. Fails if it does not work.
+    Status,
     /// Forget the transport. Logs that arrived stay, and so does the remote.
     Off,
+    /// What hooks and views start. Prints nothing.
+    #[command(name = sync::BACKGROUND, hide = true)]
+    Background,
 }
 
 /// IDs are only compared, and yet nothing but an ID gets in.
@@ -119,7 +125,17 @@ fn sync(action: Option<SyncAction>) -> io::Result<()> {
     match action {
         None => sync::run(&store),
         Some(SyncAction::Git { url }) => sync::use_git(&store, &url),
+        Some(SyncAction::Status) => {
+            if !sync::status(&store)? {
+                process::exit(1);
+            }
+            Ok(())
+        }
         Some(SyncAction::Off) => sync::off(&store),
+        Some(SyncAction::Background) => {
+            sync::background(&store);
+            Ok(())
+        }
     }
 }
 

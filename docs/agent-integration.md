@@ -19,6 +19,8 @@ Everything else is ignored.
 
 The hook never writes to stdout, because Claude Code adds the stdout of some hooks to the conversation. It always exits 0, also for malformed input, an unknown host or an unwritable data directory, because exit code 2 blocks some actions. Diagnostics go to stderr.
 
+If [sync](sync.md#syncing-by-itself) is set up, the hook also starts a sync in the background after it recorded an event. It does not wait for it and says nothing about it. The background process holds none of the hook's pipes and has no terminal. Without sync, the hook starts nothing. The same goes for the [Codex hook](#codex-hook).
+
 ### Set it up
 
 There is no `buddy connect` yet. Install the binary with `cargo install --path .` and merge this into `~/.claude/settings.json`. Every Claude Code config directory needs its own entries.
@@ -297,7 +299,7 @@ Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`
 
 ### What the mod reads
 
-The mod reads the stream, the answers of [`buddy open`](#open-from-a-program), the ID of its session, its three options, its own stored choice about the band and `HOME`. It does not read prompts, messages, tool calls, files (also not those of a pet) or the event logs, and it uses no network.
+The mod reads the stream, the answers of [`buddy open`](#open-from-a-program), the ID of its session, its three options, its own stored choice about the band and `HOME`. It does not read prompts, messages, tool calls, files (also not those of a pet) or the event logs, and it uses no network. If [sync](sync.md#syncing-by-itself) is set up, `buddy frames` and `buddy open` start syncs, which do.
 
 The model never sees the pet or the text of a bottle. After a command, its next request holds the name of the command, and for `/pet` and `/pet-band` also the answer.
 

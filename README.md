@@ -2,7 +2,7 @@
 
 Buddy is a triage tool for people who run several coding agents at once, and it happens to be a pet. It lives inside Claude Code, or in a pane of its own, and shows you which Claude Code or Codex session is waiting for you.
 
-**Early stage.** Buddy works with Claude Code and Codex. Sync between devices is new and manual. You add the hooks yourself.
+**Early stage.** Buddy works with Claude Code and Codex. Sync between devices is new. You add the hooks yourself.
 
 ## What works today
 
@@ -10,7 +10,7 @@ Buddy is a triage tool for people who run several coding agents at once, and it 
 - `buddy hook codex` does the same for Codex sessions. It has not been tried with a live session yet.
 - `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
 - `buddy device-name` prints the name of this device in a bottle's text, and `buddy device-name <NAME>` sets it. Buddy never records the host name.
-- `buddy sync` exchanges events with your other devices through a private git repository. It has been tried only with local repositories yet.
+- Buddy exchanges events with your other devices through a private git repository. Set it up once with `buddy sync git <URL>`, then it syncs by itself. It has been tried only with local repositories yet.
 - A mod shows the same pet inside Claude Code, above the prompt or in a side pane, with a line for each bottle.
 - In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex or tmux on this device, it also takes you to its pane. Codex sessions need [`codex --no-daemon`](docs/agent-integration.md#the-pane-of-a-codex-session) for that.
 
@@ -64,13 +64,13 @@ Create an empty **private** git repository, then run this on each device:
 buddy sync git git@github.com:you/buddy-events.git
 ```
 
-After that, `buddy sync` receives what the other devices recorded and sends what this one did. Nothing syncs by itself yet. `buddy sync off` forgets the repository.
+After that, it runs by itself. Each event is sent when it is recorded, and an open `buddy watch` or the pet in Claude Code fetches what the other devices recorded every 30 seconds. `buddy sync status` tells when it last worked and why it failed. `buddy sync` syncs at once, and `buddy sync off` forgets the repository.
 
 Keep the repository private. The folder name of each session travels with the log, and so does the name of the device. The host name, full paths and prompts do not. Read more about [what syncs and how](docs/sync.md).
 
 ## What comes next
 
-Next come automatic sync, a strip that opens beside sessions in Rex and cmux, and `buddy connect` to install the hooks. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
+Next come a strip that opens beside sessions in Rex and cmux, and `buddy connect` to install the hooks. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
 
 ## Design guide
 
