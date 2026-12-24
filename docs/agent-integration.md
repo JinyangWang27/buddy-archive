@@ -239,7 +239,7 @@ The repository is private. This only works for people who can read it on GitHub,
 
 | Where | What it shows |
 | --- | --- |
-| Band above the prompt | The pet and one line per unopened bottle, waiting ones first and in bold. What does not fit is counted as `+2 more`. Without bottles, it says how many sessions wait and work. |
+| Band above the prompt | The pet and one line per unopened bottle, waiting ones first and in bold. What does not fit is counted as `+2 more`. The finished bottle of the session itself is left out. Without bottles, it says how many sessions wait and work. |
 | Side pane, with `/pet` | The same at double size if there is room. Fullscreen terminals from 110 columns dock it beside the chat, others place it above the prompt. |
 
 - `/pet-band` hides the band or shows it again. Later sessions keep the choice, sessions that already run do not notice it.
@@ -254,7 +254,7 @@ The repository is private. This only works for people who can read it on GitHub,
 - The button is there while a bottle is unopened or a session still waits. It takes one line from the bottles.
 - In a fullscreen terminal, click it. Everywhere in the terminal, `ctrl+x tab` moves the keys to the band or the pane, then Enter or `o` presses it. Outside fullscreen, Claude Code does not read the mouse.
 - The desktop app, VS Code and mobile apps get the button too, by the types of the mod API. This has not been tried there. The jump happens on the machine that runs the session.
-- The session you are in may have the most urgent bottle, usually from its last turn. Opening it goes nowhere.
+- The session you are in does not show its own finished bottle, because you have just read that reply. Other sessions, `buddy watch` and `buddy open` still have it, so opening may take it although it is not listed. That goes nowhere. If the session itself waits for you, it says so like any other.
 - With every bottle opened, it goes to a session that still waits. Used again within a minute, it moves on to the next one.
 - A single bottle cannot be chosen yet.
 
@@ -278,7 +278,7 @@ Of `pet.json`, Buddy uses only `spritesheetPath`, a path inside the folder. The 
 
 ### The stream
 
-The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your own, and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A frame, `show` or state is sent only if it differs from the last one. The first line is a frame, or with `--pet` a picture or a notice.
+The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your own and `--from=ID` for the ID of its session, and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A frame, `show` or state is sent only if it differs from the last one. The first line is a frame, or with `--pet` a picture or a notice.
 
 | Type | Field | Meaning |
 | --- | --- | --- |
@@ -291,7 +291,7 @@ The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your
 | `notice` | `text` | One line for the user, such as why a pet cannot be shown. Frames of the species follow. |
 | `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. |
 | | `working` | Sessions that work |
-| | `bottles` | Unopened bottles, most urgent first, at most 200 |
+| | `bottles` | Unopened bottles, most urgent first, at most 200. With `--from`, without the finished bottle of that Claude Code session on this device, which then does not change the pose either. |
 
 Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`, its text from complete to shortest. A reader skips types it does not know and refuses another `v`.
 
@@ -307,8 +307,9 @@ The model never sees the pet or the text of a bottle. After a command, its next 
 - Without the binary on the `PATH`, the mod tries `~/.cargo/bin/buddy`.
 - If the child ends, cannot start, does not send a stream of version 1, or has not sent a picture and the state ten seconds after it started, a line of text says so. The mod tries again after one second, then after twice as long each time, up to a minute.
 - The child [ends with its session](architecture.md#the-stream), also when Claude Code is killed.
+- When `/clear`, `/resume` or a branch puts another session in place of this one, the mod starts the child again with the new ID. The previous session is then one like any other, so its finished bottle appears.
 - When repaints are refused because the drawing is off screen, the mod soon tries only one in eight. The same goes for finding out whether the terminal shows images.
-- A binary from before `--pet` exits when a pet is set, which ends in the line about being up to date. Without a pet, old and new versions of both work together. A binary from before `buddy open` still shows the pet, and opening asks whether it is up to date.
+- A binary from before `--pet` exits when a pet is set, which ends in the line about being up to date. Without a pet, old and new versions of both work together. A binary from before `--from` is started again without it and lists the session's own finished bottle. A binary from before `buddy open` still shows the pet, and opening asks whether it is up to date.
 - `buddy open` runs only when asked, once at a time, with the program that sends the stream. The mod stops it after ten seconds.
 
 ## Planned

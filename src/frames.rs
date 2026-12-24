@@ -138,7 +138,8 @@ impl Player {
     }
 }
 
-pub fn run(species: Species, pet: Option<&str>) -> io::Result<()> {
+/// `from` is the Claude Code session that shows the stream. Its own finished bottle is left out.
+pub fn run(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result<()> {
     // Nothing needs cleaning up, so end right in the handler. That also works while a write
     // blocks because the reader has stopped reading.
     let always = Arc::new(AtomicBool::new(true));
@@ -150,7 +151,7 @@ pub fn run(species: Species, pet: Option<&str>) -> io::Result<()> {
     ] {
         flag::register_conditional_shutdown(signal, 0, Arc::clone(&always))?;
     }
-    match stream(species, pet) {
+    match stream(species, pet, from) {
         // The reader is gone, which is how a stream ends.
         // A socket whose other end was closed may also say that it is not connected.
         Err(e) if matches!(e.kind(), BrokenPipe | ConnectionReset | NotConnected) => Ok(()),
@@ -158,7 +159,7 @@ pub fn run(species: Species, pet: Option<&str>) -> io::Result<()> {
     }
 }
 
-fn stream(species: Species, pet: Option<&str>) -> io::Result<()> {
+fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result<()> {
     let parent = parent();
     let store = Store::from_env();
     let mut figure = Figure::Species {
@@ -171,7 +172,7 @@ fn stream(species: Species, pet: Option<&str>) -> io::Result<()> {
         None => {}
     }
     let start = Instant::now();
-    let mut reader = store.map(|store| store.reader());
+    let mut reader = store.as_ref().map(Store::reader);
     let mut state = State::default();
     let (mut mood, mut last_news) = (Mood::Idle, None);
     for tick in 0_u32.. {
@@ -181,6 +182,12 @@ fn stream(species: Species, pet: Option<&str>) -> io::Result<()> {
             && reader.poll()
         {
             state = State::fold(reader.logs());
+            // Without an ID, this device has not written any event yet. The first hook creates it.
+            if let Some(session) = from
+                && let Some(device) = store.as_ref().and_then(Store::known_device)
+            {
+                state.hide_finished(&device, "claude", session);
+            }
         }
         let elapsed = start.elapsed();
         match &mut figure {

@@ -843,6 +843,92 @@ describe('the program', () => {
     expect(latest().argv).toEqual(['/home/me/bin/pet', 'frames', '--species', 'ember'])
   })
 
+  test('is told the session, and started again at once when another takes its place', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    const [first, second] = ['00000000-0000-4000-8000-0000000000aa', '00000000-0000-4000-8000-0000000000bb']
+    let session = first
+    on('session.id', () => ({ value: session }))
+    // The kit takes no other answer than `skip` from a test. The mod looks only at the ID it finds afterwards.
+    on('session.load', (_, e) => {
+      session = e.id ?? second
+      return { skip: 'not in a test' }
+    })
+    await $.session.start(START)
+    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout', `--from=${first}`])
+    latest().write(...WAITING)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+
+    // A rewind keeps the ID.
+    await $.session.load({ id: first })
+    await clock.settle()
+    expect(children).toHaveLength(1)
+
+    // `/clear` does not. The pet stays on screen in between.
+    await $.session.load({})
+    await clock.settle()
+    expect(children).toHaveLength(2)
+    expect(children[0]?.isKilled).toBe(true)
+    expect(latest().argv.at(-1)).toBe(`--from=${second}`)
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    expect(await wordsOf(ui)).toEqual([ASK, DONE])
+    latest().write(...CALM)
+    await clock.settle()
+    expect(await wordsOf(ui)).toEqual(['nothing waiting · 2 working'])
+    await ui.unmount()
+  })
+
+  test('has to send a picture of its own after another session took over', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on, { installed: binary => binary === 'buddy' })
+    let session = '00000000-0000-4000-8000-0000000000aa'
+    on('session.id', () => ({ value: session }))
+    on('session.load', () => {
+      session = '00000000-0000-4000-8000-0000000000bb'
+      return { skip: 'not in a test' }
+    })
+    await $.session.start(START)
+    latest().write(...WAITING)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    await $.session.load({})
+    await clock.settle()
+    expect(children).toHaveLength(2)
+
+    // A state alone does not count, although the old picture is still there.
+    latest().write(stateLine({ waiting: 0, working: 0, bottles: [] }))
+    await clock.advance(9_999)
+    expect(children[1]?.isKilled).toBe(false)
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    expect(await wordsOf(ui)).toEqual([ASK, DONE])
+    await clock.advance(1)
+    await clock.settle()
+    expect(children[1]?.isKilled).toBe(true)
+    expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+    expect((await wordsOf(ui))[0]).toMatch(/stopped, trying again/)
+
+    await clock.advance(1_000)
+    expect(children).toHaveLength(3)
+    latest().write(...CALM)
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('from before `--from` still shows the pet', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    on('session.id', () => ({ value: '00000000-0000-4000-8000-0000000000aa' }))
+    await $.session.start(START)
+    children[0]?.exit(2)
+    await clock.settle()
+    expect(children).toHaveLength(2)
+    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout'])
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    await ui.unmount()
+  })
+
   test('is started again when it dies, soon if it had run well', SLOW, async ($, on) => {
     const { clock, children, latest } = engine(on)
     await $.session.start(START)

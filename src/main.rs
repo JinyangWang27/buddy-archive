@@ -49,6 +49,9 @@ enum Command {
         /// Show the pet in this folder of `pets/` in the data directory instead of the species.
         #[arg(long, value_name = "ID")]
         pet: Option<String>,
+        /// The Claude Code session that shows the stream. Its own finished bottle is left out.
+        #[arg(long, value_name = "ID", value_parser = id)]
+        from: Option<String>,
     },
     /// Print the name this device is shown under, or set it. Other devices will see it.
     DeviceName {
@@ -98,7 +101,9 @@ fn main() -> io::Result<()> {
             open::run(from.as_deref(), after.as_deref());
             Ok(())
         }
-        Command::Frames { species, pet } => frames::run(species, pet.as_deref()),
+        Command::Frames { species, pet, from } => {
+            frames::run(species, pet.as_deref(), from.as_deref())
+        }
         Command::DeviceName { name } => {
             if let Err(e) = device_name(name) {
                 let _ = writeln!(io::stderr(), "buddy device-name: {e}");

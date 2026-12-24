@@ -482,6 +482,64 @@ fn a_pet_plays_the_row_of_the_state_and_sends_each_picture_once() {
 }
 
 #[test]
+fn a_session_does_not_see_its_own_finished_bottle() {
+    const OWN: &str = "00000000-0000-4000-8000-0000000000aa";
+    const DEVICE: &str = "00000000-0000-4000-8000-0000000000dd";
+    let home = tempdir().unwrap();
+    let home = home.path();
+    install(
+        home,
+        "own",
+        "s.png",
+        &png(&draw_sheet(&[1; 9]), sheet_size(9)),
+    );
+    fs::write(home.join("device-id"), DEVICE).unwrap();
+    record(home, DEVICE, OWN, "finished", now());
+    let from = format!("--from={OWN}");
+    let inside = Stream::start(home, &["--pet=own", &from]);
+    // The row of a frame is its red, by tens.
+    let row = |stream: &Stream| {
+        let picture = stream.wait_for("a picture", |m| m["type"] == "picture");
+        STANDARD
+            .decode(picture["pixels"].as_str().unwrap())
+            .unwrap()[0]
+            / 10
+    };
+    assert_eq!(row(&inside), 0);
+    assert_eq!(inside.state()["bottles"], json!([]));
+    let outside = Stream::start(home, &["--pet=own"]);
+    assert_eq!(outside.state()["bottles"].as_array().unwrap().len(), 1);
+
+    // The bottle of a copy resumed on another device is listed alone, and the pet looks at it.
+    record(home, "other", OWN, "finished", now());
+    assert_eq!(row(&inside), 8);
+    assert_eq!(inside.state()["bottles"].as_array().unwrap().len(), 1);
+
+    // Waiting for the user is news in the session itself too.
+    record(home, DEVICE, OWN, "needs_you", now());
+    let state = inside.state();
+    assert_eq!(state["waiting"], 1);
+    assert_eq!(state["bottles"].as_array().unwrap().len(), 2);
+
+    let refused = frames(home, &["--from=s1"]).output().unwrap();
+    assert_eq!(refused.status.code(), Some(2));
+}
+
+#[test]
+fn a_session_without_a_device_id_hides_nothing_and_creates_no_file() {
+    const OWN: &str = "--from=00000000-0000-4000-8000-0000000000aa";
+    let home = tempdir().unwrap();
+    let stream = Stream::start(home.path(), &[OWN]);
+    assert_eq!(stream.state()["bottles"], json!([]));
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+
+    // Logs of other devices alone do not make it need an ID either.
+    record(home.path(), "other", &OWN[7..], "finished", now());
+    assert_eq!(stream.state()["bottles"].as_array().unwrap().len(), 1);
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
+}
+
+#[test]
 fn a_pet_that_cannot_be_read_leaves_the_species_and_a_notice() {
     let home = tempdir().unwrap();
     let home = home.path();
