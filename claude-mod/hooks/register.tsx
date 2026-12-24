@@ -15,6 +15,8 @@ const MIN_TEXT = 12
 const GAP = 2
 /** Columns of the button and the gap after it. */
 const BUTTON = '[ Open ] '.length
+/** Starts the one-line form of the band. */
+const NAME = 'Buddy: '
 /** Presses of the button closer together than this are one. */
 const DOUBLE_CLICK = 500
 /** Milliseconds an opened bottle's text stays, as in `buddy watch`. */
@@ -138,13 +140,16 @@ export const register: Register = (on, options) => {
     const ui = $.ui.resolve(e)
     const { Box, Text } = ui
     const line = summary(now)
-    const text = <Text {...look(line)}>Buddy: {line.text}</Text>
+    const text = <Text {...look(line)}>{NAME + line.text}</Text>
     if (isCollapsed) return text
-    const still = e.surface === 'desktop' && hasStill(stage) ? desktopPicture($, stage) : null
-    const box = still && desktopBandSize(still, maxRows)
-    const size = box && box.columns + GAP + MIN_TEXT <= bodyColumns ? box : null
-    const room = bodyColumns - (size ? size.columns + GAP : 0)
-    const taken = widthOf(`Buddy: ${line.text} `) + (canOpen(now) ? BUTTON : 0)
+    const buttonWidth = canOpen(now) ? BUTTON : 0
+    const sizeOf = (picture: Picture) => {
+      const size = desktopBandSize(picture, maxRows)
+      return size.columns + GAP + NAME.length + MIN_TEXT + buttonWidth <= bodyColumns ? size : null
+    }
+    const still = e.surface === 'desktop' && hasStill(stage) ? desktopPicture($, stage, sizeOf) : null
+    const room = bodyColumns - (still ? still.size.columns + GAP : 0)
+    const taken = widthOf(`${NAME}${line.text} `) + buttonWidth
     const level = levelPiece(ui, stage, room - taken)
     const row =
       !canOpen(now) && !level ? (
@@ -156,10 +161,10 @@ export const register: Register = (on, options) => {
           {canOpen(now) && <Box flexShrink={0}>{button($, stage, ui)}</Box>}
         </Box>
       )
-    if (!still || !size) return row
+    if (!still) return row
     return (
       <Box flexDirection="row" alignItems="center" gap={GAP}>
-        <Box flexShrink={0}>{desktopImage(ui, still, size)}</Box>
+        <Box flexShrink={0}>{desktopImage(ui, still)}</Box>
         {row}
       </Box>
     )
@@ -175,12 +180,11 @@ export const register: Register = (on, options) => {
       const line = summary(now)
       const level = now.link === 'live' ? now.level : null
       const isNew = isRisen(stage, level)
-      const still = e.surface === 'desktop' && hasStill(stage) ? desktopPicture($, stage) : null
+      const sizeOf = (picture: Picture) => desktopPaneSize(picture, e.props.bodyColumns)
+      const still = e.surface === 'desktop' && hasStill(stage) ? desktopPicture($, stage, sizeOf) : null
       return (
         <Box flexDirection="column">
-          {still && (
-            <Box marginBottom={1}>{desktopImage(ui, still, desktopPaneSize(still, e.props.bodyColumns))}</Box>
-          )}
+          {still && <Box marginBottom={1}>{desktopImage(ui, still)}</Box>}
           <Text {...look(line, 'wrap')}>{line.text}</Text>
           {level && (
             <Progress
@@ -288,7 +292,7 @@ function drawing({ Image, Raster }: Terminal, picture: Picture, size: Size, isIm
 const hasStill = ({ pet }: Stage) => pet.link === 'live' && pet.notice === null
 
 /** The pet in the desktop app. Where that cannot draw it, the text beside it is enough, so `alt` is blank. */
-const desktopImage = ({ Image }: Elements[RenderSurface], picture: Picture, size: Size) => (
+const desktopImage = ({ Image }: Elements[RenderSurface], { picture, size }: { picture: Picture; size: Size }) => (
   <Image key={KEY} {...size} source={imageOf(picture)} alt=" " />
 )
 

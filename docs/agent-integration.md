@@ -385,7 +385,7 @@ Then type `/reload-plugins` in sessions that are open, or start them again. Upda
 
 The desktop app shows the same pet in the same poses as the terminal, a species or [your own pet](#your-own-pet).
 
-- The picture is up to 4 rows high in the band and up to 12 in the pane, as wide as the pet's shape needs. The sizes are constants in `claude-mod/hooks/cells.ts`. The band leaves the pet out if 12 columns of text beside it do not fit.
+- The picture is up to 4 rows high in the band and up to 12 in the pane, as wide as the pet's shape needs. The sizes are constants in `claude-mod/hooks/cells.ts`. The band leaves the pet out if the button and 12 columns of text after `Buddy:` do not fit beside it. For a species that is below 40 columns, or 31 without the button.
 - It changes at most four times a second, because the app replaces the whole picture each time. A new pose appears within a quarter of a second. The text beside it changes at once.
 - Where the app cannot draw a picture, the place stays empty and the text says everything. By the types of the mod API, that is so in a cloud session and for a remote viewer.
 - If your own pet cannot be read, there is no picture. The reason is shown only in the terminal.

@@ -653,8 +653,9 @@ describe('the desktop app', () => {
     for (const [bodyColumns, levels, pets] of [
       [84, ['Lv 6 ▰▱▱▱▱▱▱▱'], 1],
       [83, ['Lv 6'], 1],
-      [24, [], 1],
-      [23, [], 0],
+      // The button, the name and 12 columns of the summary.
+      [40, [], 1],
+      [39, [], 0],
     ] as const) {
       const ui = await $.ui.mount({ ...DESKTOP_BAND, props: { ...BAND.props, bodyColumns } })
       expect(await levelsOf(ui)).toEqual([...levels])
@@ -662,9 +663,45 @@ describe('the desktop app', () => {
       expect(await ui.findAll({ type: 'Image' })).toHaveLength(pets)
       await ui.unmount()
     }
+    // Without a button, its 9 columns are free.
+    latest().write(calm)
+    await clock.settle()
+    for (const [bodyColumns, pets] of [[31, 1], [30, 0]] as const) {
+      const ui = await $.ui.mount({ ...DESKTOP_BAND, props: { ...BAND.props, bodyColumns } })
+      expect(await wordsOf(ui)).toEqual(['Buddy: nothing waiting'])
+      expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
+      expect(await ui.findAll({ type: 'Image' })).toHaveLength(pets)
+      await ui.unmount()
+    }
     const narrow = await $.ui.mount({ ...DESKTOP_PANE, props: { ...PANE.props, bodyColumns: 20 } })
     expect((await imageIn(narrow))?.props).toMatchObject({ columns: 20, rows: 8 })
     await narrow.unmount()
+  })
+
+  test('is not redrawn for a moving pet that has no room, unless the pane shows it', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    const count = counted(on)
+    await $.session.start({ ...START, surface: 'desktop' })
+    latest().write(frame(0), calm)
+    await clock.settle()
+    const move = async (from: number) => {
+      count.redraws = 0
+      for (let n = from; n < from + 5; n++) {
+        latest().write(frame(n))
+        await clock.settle()
+        await clock.advance(250)
+      }
+      return count.redraws
+    }
+    const band = await $.ui.mount({ ...DESKTOP_BAND, props: { ...BAND.props, bodyColumns: 20 } })
+    expect(await imageIn(band)).toBeUndefined()
+    expect(await move(1)).toBe(0)
+    const pane = await $.ui.mount(DESKTOP_PANE)
+    expect(await move(6)).toBeGreaterThan(3)
+    expect((await sourceIn(pane))?.rgba).toBe(pixel(10))
+    expect(await imageIn(band)).toBeUndefined()
+    await pane.unmount()
+    await band.unmount()
   })
 
   test('shows no pet that is hidden, missing or stopped', SLOW, async ($, on) => {

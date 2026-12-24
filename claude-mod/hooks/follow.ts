@@ -303,12 +303,20 @@ function paint($: EngineInterface, stage: Stage, picture: Picture): void {
   }
 }
 
-/** The picture for a drawing in the desktop app. */
-export function desktopPicture($: EngineInterface, stage: Stage): Picture | null {
+/** The picture for a drawing in the desktop app and its size, or `null` if `sizeOf` finds no room for it. */
+export function desktopPicture(
+  $: EngineInterface,
+  stage: Stage,
+  sizeOf: (picture: Picture) => Size | null,
+): { picture: Picture; size: Size } | null {
   const { desktop } = stage
-  desktop.isDrawn = true
   if (!desktop.isResting) takePicture($, stage)
-  return desktop.picture
+  const { picture } = desktop
+  const size = picture && sizeOf(picture)
+  if (!picture || !size) return null
+  // Only now, so that a drawing without the pet is not redrawn when the pet moves.
+  desktop.isDrawn = true
+  return { picture, size }
 }
 
 /** Redraws the desktop app if there is a new picture and the last one has been there long enough. */
