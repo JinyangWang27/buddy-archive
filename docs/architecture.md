@@ -23,7 +23,7 @@ flowchart LR
     Frames -->|pixels and state| Mod[mod in Claude Code]
     Hook -->|pane| Panes[panes.json]
     Panes --> Watch
-    Watch -->|focus| Terminal[Rex or tmux]
+    Watch -->|focus| Terminal[Rex, tmux or cmux]
     Mod -->|button or command| Open[buddy open]
     Fold --> Open
     Panes --> Open
@@ -38,6 +38,7 @@ flowchart LR
 | infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, request and record, the switch and record of strips, files of a pet and clock. |
 | infrastructure | `pane` | Recognize the terminal pane, check that it is the host's own and run the terminal's commands to focus it. |
 | infrastructure | `rex` | Every command of Rex that Buddy runs, and what its answers mean. A second terminal with a strip gets a module like it. |
+| infrastructure | `cmux` | The same for cmux. So far, it only focuses a surface. |
 | infrastructure | `background` | Start a hidden command of this binary without waiting, leave the terminal, and stop on signals. Shared by `sync` and `strip`. |
 | infrastructure | `git` | The [git transport](sync.md#the-git-transport). Run `git` with deadlines in a repository of its own. |
 | application | `sync` | The [exchange](sync.md#the-contract-of-a-transport) that every transport shares, its trait, the commands of `buddy sync`, and [when it runs by itself](sync.md#syncing-by-itself). Hooks and views ask for a sync here. |

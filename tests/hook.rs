@@ -9,6 +9,15 @@ use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
 const SECRET: &str = "do not store this";
+/// The variables that name a pane.
+const TERMINALS: [&str; 6] = [
+    "REX_BLOCK",
+    "REX_SERVER",
+    "TMUX_PANE",
+    "TMUX",
+    "CMUX_SURFACE_ID",
+    "CMUX_SOCKET_PATH",
+];
 
 /// Runs one hook and checks what must hold for every input. Returns its stderr.
 fn hook(home: &Path, args: &[&str], input: &[u8]) -> String {
@@ -18,7 +27,7 @@ fn hook(home: &Path, args: &[&str], input: &[u8]) -> String {
 /// The same with the variables a terminal sets. Those of the real one are never passed on.
 fn hook_in(terminal: &[(&str, &str)], home: &Path, args: &[&str], input: &[u8]) -> String {
     let mut command = Command::new(env!("CARGO_BIN_EXE_buddy"));
-    for name in ["REX_BLOCK", "REX_SERVER", "TMUX_PANE", "TMUX"] {
+    for name in TERMINALS {
         command.env_remove(name);
     }
     let mut child = command
@@ -463,6 +472,11 @@ const REX: [(&str, &str); 2] = [
     ("REX_SERVER", "unix:///tmp/rex/server.sock"),
 ];
 const TMUX: [(&str, &str); 2] = [("TMUX_PANE", "%12"), ("TMUX", "/tmp/tmux/default,77,0")];
+const SURFACE: &str = "00000000-0000-4000-8000-0000000000AB";
+const CMUX: [(&str, &str); 2] = [
+    ("CMUX_SURFACE_ID", SURFACE),
+    ("CMUX_SOCKET_PATH", "/tmp/cmux/cmux.sock"),
+];
 
 fn stop_in(terminal: &[(&str, &str)], home: &Path) -> String {
     let input = json!({"session_id": "s1", "cwd": "/tmp/buddy", "hook_event_name": "Stop"});
@@ -479,7 +493,23 @@ fn the_pane_is_recorded_outside_the_synced_log() {
         "host": "claude", "session": "s1",
         "terminal": "tmux", "pane": "%12", "socket": "/tmp/tmux/default",
     }]);
-    for (terminal, expected) in [(REX, rex), (TMUX, tmux)] {
+    let cmux = json!([{
+        "host": "claude", "session": "s1",
+        "terminal": "cmux", "surface": SURFACE, "socket": "/tmp/cmux/cmux.sock",
+    }]);
+    // Set in cmux too, and nobody's business.
+    let others = [
+        ("CMUX_WORKSPACE_ID", "00000000-0000-4000-8000-0000000000AC"),
+        ("CMUX_SOCKET_PASSWORD", SECRET),
+        ("CMUX_SOCKET_CAPABILITY", SECRET),
+    ];
+    for (terminal, expected) in [
+        (REX.to_vec(), rex),
+        (TMUX.to_vec(), tmux.clone()),
+        ([&CMUX[..], &others].concat(), cmux),
+        // tmux inside cmux.
+        ([CMUX, TMUX].concat(), tmux),
+    ] {
         let home = tempdir().unwrap();
         assert_eq!(stop_in(&terminal, home.path()), "");
         let panes = fs::read_to_string(home.path().join("panes.json")).unwrap();
@@ -487,7 +517,9 @@ fn the_pane_is_recorded_outside_the_synced_log() {
         assert_eq!(fs::read_dir(home.path().join("events")).unwrap().count(), 1);
         assert_line(&home, "finished");
         let log = log(&home);
-        for local in ["block", "rex", "%12", "tmux", "pane"] {
+        for local in [
+            "block", "rex", "%12", "tmux", "pane", "cmux", SURFACE, SECRET,
+        ] {
             assert!(!log.contains(local), "{local} in {log}");
         }
     }
@@ -495,8 +527,15 @@ fn the_pane_is_recorded_outside_the_synced_log() {
 
 #[test]
 fn an_unknown_terminal_or_a_malformed_pane_records_nothing() {
-    let malformed = [("REX_BLOCK", "--help")];
-    for terminal in [&[][..], &[("TERM_PROGRAM", "other")], &malformed] {
+    for terminal in [
+        &[][..],
+        &[("TERM_PROGRAM", "other")],
+        &[("REX_BLOCK", "--help")],
+        &[("CMUX_SURFACE_ID", "surface:4")],
+        &[CMUX[0], ("CMUX_SOCKET_PATH", "--help")],
+        // cmux names the socket, but no surface.
+        &CMUX[1..],
+    ] {
         let home = tempdir().unwrap();
         assert_eq!(stop_in(terminal, home.path()), "");
         assert_eq!(kinds(&home), ["finished"]);
@@ -516,7 +555,7 @@ fn a_pane_that_cannot_be_recorded_does_not_cost_the_event() {
 /// Runs a Codex hook as the leader of its own process group, like Codex does, with a `ps` that
 /// reports `terminal` for the process that started it.
 #[cfg(unix)]
-fn codex_stop_below(terminal: &str, home: &TempDir) {
+fn codex_stop_below(terminal: &str, vars: &[(&str, &str)], home: &TempDir) {
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
 
@@ -527,11 +566,13 @@ fn codex_stop_below(terminal: &str, home: &TempDir) {
         format!("#!/bin/sh\necho \"1 0 ??\"\necho \"$PPID 4242 ??\"\necho \"4242 1 {terminal}\"\n");
     fs::write(&ps, script).unwrap();
     fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_buddy"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_buddy"));
+    for name in TERMINALS {
+        command.env_remove(name);
+    }
+    let mut child = command
         .args(["hook", "codex"])
-        .env_remove("TMUX_PANE")
-        .env_remove("TMUX")
-        .envs(REX)
+        .envs(vars.iter().copied())
         .env("BUDDY_HOME", home.path())
         .env("PATH", bin.path())
         .process_group(0)
@@ -556,16 +597,22 @@ fn a_codex_pane_counts_only_if_codex_itself_has_a_terminal() {
         let panes = fs::read_to_string(home.path().join("panes.json")).unwrap();
         serde_json::from_str(&panes).unwrap()
     };
-    let home = tempdir().unwrap();
-    codex_stop_below("ttys001", &home);
-    assert_line_of(&home, "codex", CODEX_SESSION, "finished");
-    let expected = json!([{
+    let rex = json!([{
         "host": "codex", "session": CODEX_SESSION,
         "terminal": "rex", "block": BLOCK, "server": "unix:///tmp/rex/server.sock",
     }]);
-    assert_eq!(panes(&home), expected);
-    // Resumed through the shared server, whose variables belong to some other terminal.
-    codex_stop_below("??", &home);
-    assert_eq!(panes(&home), json!([]));
-    assert_eq!(kinds(&home), ["finished"; 2]);
+    let cmux = json!([{
+        "host": "codex", "session": CODEX_SESSION,
+        "terminal": "cmux", "surface": SURFACE, "socket": "/tmp/cmux/cmux.sock",
+    }]);
+    for (vars, expected) in [(REX, rex), (CMUX, cmux)] {
+        let home = tempdir().unwrap();
+        codex_stop_below("ttys001", &vars, &home);
+        assert_line_of(&home, "codex", CODEX_SESSION, "finished");
+        assert_eq!(panes(&home), expected);
+        // Resumed through the shared server, whose variables belong to some other terminal.
+        codex_stop_below("??", &vars, &home);
+        assert_eq!(panes(&home), json!([]));
+        assert_eq!(kinds(&home), ["finished"; 2]);
+    }
 }

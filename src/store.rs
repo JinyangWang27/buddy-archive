@@ -365,7 +365,13 @@ impl Store {
     /// Latest last. A damaged file counts as empty, and the next events fill it again.
     fn places(&self) -> io::Result<Vec<Place>> {
         match fs::read(self.panes()) {
-            Ok(text) => Ok(serde_json::from_slice(&text).unwrap_or_default()),
+            Ok(text) => {
+                // One by one, so that a terminal only a newer version knows costs just its own panes.
+                let places: Vec<serde_json::Value> =
+                    serde_json::from_slice(&text).unwrap_or_default();
+                let known = |place| serde_json::from_value(place).ok();
+                Ok(places.into_iter().filter_map(known).collect())
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e),
         }
@@ -631,6 +637,20 @@ mod tests {
         let dir = tempdir().unwrap();
         let home = dir.path().join("home");
         (dir, Store { home })
+    }
+
+    #[test]
+    fn a_pane_of_an_unknown_terminal_does_not_cost_the_others() {
+        let (_dir, store) = store();
+        fs::create_dir_all(&store.home).unwrap();
+        let panes = r#"[
+            {"host":"claude","session":"s1","terminal":"from-the-future","anything":1},
+            {"host":"claude","session":"s2","terminal":"tmux","pane":"%3","socket":"/tmp/tmux-501/default"},
+            "not even an object"
+        ]"#;
+        fs::write(store.panes(), panes).unwrap();
+        assert!(store.pane("claude", "s1").is_none());
+        assert!(store.pane("claude", "s2").is_some());
     }
 
     fn event(device: &str, id: &str, kind: Kind) -> Event {
