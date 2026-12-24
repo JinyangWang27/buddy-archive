@@ -8,18 +8,23 @@ const BAND_OFF = 'isBandOff'
 /** Nothing tells when another session changes the store, so look this often. */
 const LOOK = 3000
 
-/** Takes over the stored choice if it changed since the last look. */
+/** Takes over the stored choice if it changed since the last look. One look at a time, and none during a save. */
 export async function readBand($: EngineInterface, stage: Stage): Promise<void> {
-  // From before the look, so that a choice saved during it is not undone by the older value.
-  const before = stage.wasBandOff
+  if (stage.isReadingBand || stage.bandSaves > 0) return
+  stage.isReadingBand = true
+  const { bandToggles } = stage
   let isOff
   try {
     isOff = (await $.store.get(BAND_OFF)) === true
   } catch {
     return
+  } finally {
+    stage.isReadingBand = false
   }
+  // The user has chosen since, so what was read is out of date.
+  if (stage.bandToggles !== bandToggles) return
   // Compared with the store and not with the band, so that a choice that could not be saved stays.
-  if (before === isOff) return
+  if (stage.wasBandOff === isOff) return
   stage.wasBandOff = isOff
   if (stage.isBandOff === isOff) return
   stage.isBandOff = isOff
@@ -36,13 +41,17 @@ export function watchBand($: EngineInterface, stage: Stage): void {
 /** Hides or shows the band, here at once and in other sessions when they look. Says what happened. */
 export async function toggleBand($: EngineInterface, stage: Stage): Promise<string> {
   const isOff = (stage.isBandOff = !stage.isBandOff)
+  stage.bandToggles++
   $.ui.invalidate('ui.render')
   const text = isOff ? 'Buddy is hidden above the prompt.' : 'Buddy is shown above the prompt.'
+  stage.bandSaves++
   try {
     await $.store.set(BAND_OFF, isOff)
+    stage.wasBandOff = isOff
   } catch {
     return `${text} This could not be saved for other sessions.`
+  } finally {
+    stage.bandSaves--
   }
-  stage.wasBandOff = isOff
   return text
 }

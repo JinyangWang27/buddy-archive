@@ -357,6 +357,43 @@ describe('the band', () => {
     await ui.unmount()
   })
 
+  test('looks at the store once at a time, and drops what it read before a newer choice', SLOW, async ($, on) => {
+    const { clock, latest, disk, saved } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    const toggle = () =>
+      $.command.run({
+        command: 'pet-band',
+        args: '',
+        origin: { kind: 'composer' },
+        presentation: { isFullscreen: true, columns: 100 },
+      })
+    // Another session has hidden the band. The look that reads this is slow to say so.
+    saved.isBandOff = true
+    let answer = () => {}
+    disk.delay = new Promise(resolve => (answer = resolve))
+    const { reads } = disk
+    await clock.advance(9_000)
+    expect(disk.reads).toBe(reads + 1)
+
+    // Meanwhile the user hides the band here and shows it again.
+    await toggle()
+    expect((await toggle()).text).toBe('Buddy is shown above the prompt.')
+    expect(saved.isBandOff).toBe(false)
+    answer()
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+
+    // Later looks go on as before.
+    saved.isBandOff = true
+    await clock.advance(3_000)
+    expect(disk.reads).toBe(reads + 2)
+    expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+    await ui.unmount()
+  })
+
   test('stays hidden in the next session', SLOW, async ($, on) => {
     const { clock, latest } = engine(on, { stored: { isBandOff: true } })
     await $.session.start(START)

@@ -59,6 +59,11 @@ export type Stage = {
   /** The stored choice as this session last read or wrote it. */
   wasBandOff: boolean
   isWatchingBand: boolean
+  isReadingBand: boolean
+  /** How often `/pet-band` was used here, to tell that a look began before the latest choice. */
+  bandToggles: number
+  /** Choices that are being saved. */
+  bandSaves: number
   pet: Pet
   /** The band has said for long enough that the program is missing. */
   isMissingTold: boolean
