@@ -63,7 +63,7 @@ Each device has one branch, `device/<device-id>`. It holds one file, `events.jso
 - Buddy works in a bare repository of its own, `sync/git` in the data directory. It has no work tree and runs no hooks.
 - Commands on the local repository may take 30 seconds each, fetch and push 120 seconds each.
 - An address is refused if it starts with `-`, holds control characters or names a remote helper, as `ext::` does. It is kept in `sync.json`, which only the user may read, because it can hold a token.
-- Settings of yours for a git remote never apply, because Buddy gives its remote a new random name in every run. Neither do your push options or signing. Your credential helper, ssh setup and `url.*.insteadOf` still do.
+- Settings of yours for a git remote never apply, because Buddy gives its remote a new random name in every run. Neither do your push options or signing. Your credential helper and ssh setup still do. So do your address rewrites, `url.*.insteadOf` and `url.*.pushInsteadOf`, as for every other git command: if one of them sends pushes for this address elsewhere, the logs go there too.
 - Logins are removed from what git says before any of it is shown.
 - The size of a log is checked before it is read. Other branches are ignored.
 - The repository must allow forced pushes to `device/*`.

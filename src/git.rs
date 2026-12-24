@@ -262,6 +262,7 @@ fn talk(child: &mut Child, input: Vec<u8>, deadline: Instant, longest: u64) -> i
     let listener = thread::Builder::new().spawn(move || {
         let mut part = [0; 4096];
         let Some(mut stderr) = stderr else { return };
+        // Ends with the pipe: a read of nothing does not match.
         while let Ok(length @ 1..) = stderr.read(&mut part) {
             let mut heard = heard.lock().unwrap_or_else(PoisonError::into_inner);
             let room = COMPLAINT - heard.len();
