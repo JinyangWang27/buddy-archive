@@ -1,6 +1,6 @@
 # Coding agent integration
 
-`buddy hook claude`, `buddy hook codex`, [`buddy connect claude`](#set-it-up), `buddy open`, the [jump to a session's pane](#jump-to-the-pane), the [strip](#the-strip) in Rex and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
+`buddy hook claude`, `buddy hook codex`, [`buddy connect`](#set-it-up), `buddy open`, the [jump to a session's pane](#jump-to-the-pane), the [strip](#the-strip) in Rex and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
 
 ## Claude Code hook
 
@@ -224,7 +224,32 @@ Everything else is ignored, also `SubagentStop`. The `notify` setting of Codex i
 
 ### Add the Codex hooks
 
-Merge this into `~/.codex/hooks.json`, or into `hooks.json` in `CODEX_HOME` if that is set.
+```sh
+buddy connect codex
+```
+
+It works like [`buddy connect claude`](#set-it-up), with the same options, the same question and the same care for the file. `buddy disconnect codex` removes the entries. What differs:
+
+- The file is `hooks.json` in `CODEX_HOME`, or in `~/.codex` if that is not set. The backup is `hooks.json.buddy-backup`.
+- Buddy's own entries have the arguments `hook codex`.
+- You have to trust the entries in Codex, see below.
+
+**Trust.** Codex runs a hook only after you have reviewed and trusted it. Start Codex, open `/hooks`, and review and trust the entries. **Buddy cannot do this for you and never records trust.** It never opens `config.toml`, where Codex keeps it. So it cannot see whether you trusted the entries, and `connect` reminds you of `/hooks` also when they are all there already.
+
+- By the source of 0.179.0, Codex stores a hash of each trusted hook under the path of its file, its event and its place in the list. The hash covers the command, so an entry that `connect` changes, for example to another path, has to be trusted again. The preview says so before the question.
+- `connect` adds its entries at the end of an event's list, so hooks of others keep their place and their trust.
+- `disconnect` closes the gap that its entries leave. If a hook of someone else comes after one of them, it moves up, and Codex may skip it until you trust it again. The preview names the events.
+- Trust for removed entries stays in `config.toml`. If the same entries come back to the same place, Codex still trusts them.
+
+**What Buddy does not look at.** Codex also reads hooks from `[hooks]` in `config.toml`, from trusted projects, from plugins and from the system. The [hooks page](https://learn.chatgpt.com/docs/hooks) lists `hooks.json` first. If you put Buddy's entries into `config.toml` yourself, remove them there before you connect, or each event runs the hook twice. Codex loads both files and warns at startup if both hold hooks. It ignores all of `hooks.json` if it has a top-level key other than `hooks` and `description`. Buddy does not check that.
+
+By the source, Codex runs hooks with your `$SHELL`. The end of the command needs one that understands `2>/dev/null || true`, as `sh`, `bash` and `zsh` do. For another shell, add the entries by hand.
+
+**Not tested:** no live Codex session has run these entries, and nobody has gone through the trust step with them. Neither page nor tests tell when open sessions notice a change, so restart them.
+
+#### Codex hooks by hand
+
+You can also merge this into the file yourself. `buddy connect codex` recognizes these entries later.
 
 ```json
 {
@@ -257,7 +282,7 @@ Merge this into `~/.codex/hooks.json`, or into `hooks.json` in `CODEX_HOME` if t
 }
 ```
 
-Then start Codex, open `/hooks`, and review and trust the entries. Codex skips them until then, and again after every change to an entry. `Interrupt` and `SessionEnd` allow three seconds at most. As with Claude Code, do not set `async`, and use the full path if Codex does not find `buddy`. To remove Buddy, delete these entries.
+Then [trust them](#add-the-codex-hooks) in `/hooks`. Codex skips them until then, and again after every change to an entry. `Interrupt` and `SessionEnd` allow three seconds at most. As with Claude Code, do not set `async`, and use the full path if Codex does not find `buddy`. To remove Buddy, delete these entries or run `buddy disconnect codex`.
 
 Of the payload, Buddy uses `hook_event_name`, `session_id`, `tool_name` and the last part of `cwd`. It only compares `tool_name` and does not store it.
 
@@ -439,13 +464,12 @@ The model never sees the pet or the text of a bottle. After a command, its next 
 
 | Surface | Planned contract |
 | --- | --- |
-| Host adapter | Install and remove the Codex hooks with consent, see the [roadmap](roadmap.md). Claude Code's are [implemented](#set-it-up). |
 | CLI | Human output by default. JSON for scripts. Diagnostics go to stderr. |
 | MCP server | Typed access to status and learned skills over stdio. Reserve stdout for protocol messages. |
 
-### Connect and disconnect
+### Commands of the mod
 
-`buddy connect codex` should follow the rules of [`buddy connect claude`](#set-it-up). Codex also asks the user to trust the hooks, which Buddy cannot do for them. Detect conflicting shortcuts and leave them intact.
+Detect conflicting shortcuts and leave them intact.
 
 The mod's commands are `/pet`, `/pet-open` and `/pet-band`. It does not register `/buddy`. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback. Test a missing host and connection loss. A broken adapter must leave standalone use available.
 

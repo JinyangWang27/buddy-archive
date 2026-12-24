@@ -118,6 +118,34 @@ fn check(settings: &Object) -> Result<(), String> {
     Ok(())
 }
 
+/// The events in which a hook of someone else is at another place than before. A host may remember a
+/// hook by its place.
+pub fn moved(before: &Object, after: &Object, host: &str) -> Vec<String> {
+    fn places<'a>(settings: &'a Object, host: &str) -> Vec<(&'a str, usize, usize)> {
+        let mut places = Vec::new();
+        let hooks = settings.get("hooks").and_then(Value::as_object);
+        for (event, groups) in hooks.into_iter().flatten() {
+            for (i, group) in groups.as_array().into_iter().flatten().enumerate() {
+                let list = group.get("hooks").and_then(Value::as_array);
+                for (j, hook) in list.into_iter().flatten().enumerate() {
+                    if own_command(hook, host).is_none() {
+                        places.push((event.as_str(), i, j));
+                    }
+                }
+            }
+        }
+        places
+    }
+    // Their order never changes, so the same hook has the same number in both.
+    let pairs = places(before, host).into_iter().zip(places(after, host));
+    let mut events: Vec<String> = pairs
+        .filter(|(old, new)| old != new)
+        .map(|((event, ..), _)| event.into())
+        .collect();
+    events.dedup();
+    events
+}
+
 /// The command of a hook if it is Buddy's.
 fn own_command<'a>(hook: &'a Value, host: &str) -> Option<&'a str> {
     if hook.get("type")? != "command" {
@@ -274,6 +302,25 @@ mod tests {
         ] {
             assert!(!is_own(command, "claude"), "{command}");
         }
+    }
+
+    #[test]
+    fn hooks_of_others_move_only_if_an_own_one_before_them_goes() {
+        let own = json!({"type": "command", "command": "buddy hook codex"});
+        let other = json!({"type": "command", "command": "say done"});
+        let settings = json!({"hooks": {
+            "Group": [{"hooks": [own]}, {"hooks": [other]}, {"hooks": [other]}],
+            "Same": [{"hooks": [own, other]}],
+            "Last": [{"hooks": [other, own]}, {"hooks": [own]}],
+            "Kept": [{"hooks": [other]}],
+        }});
+        let before = settings.as_object().unwrap();
+        let mut after = before.clone();
+        disconnect(&mut after, "codex").unwrap();
+        assert_eq!(moved(before, &after, "codex"), ["Group", "Same"]);
+        let mut after = before.clone();
+        connect(&mut after, "codex", &[], "/new/buddy hook codex").unwrap();
+        assert!(moved(before, &after, "codex").is_empty());
     }
 
     #[test]

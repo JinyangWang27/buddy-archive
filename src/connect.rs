@@ -20,6 +20,8 @@ use crate::json::Unique;
 pub enum Host {
     /// Claude Code
     Claude,
+    /// Codex
+    Codex,
 }
 
 impl Host {
@@ -27,20 +29,22 @@ impl Host {
     fn name(self) -> &'static str {
         match self {
             Self::Claude => "claude",
+            Self::Codex => "codex",
         }
     }
 
     /// The user's own settings file.
     fn settings(self) -> io::Result<PathBuf> {
-        match self {
-            Self::Claude => {
-                let set = env::var_os("CLAUDE_CONFIG_DIR").filter(|dir: &OsString| !dir.is_empty());
-                set.map(PathBuf::from)
-                    .or_else(|| Some(env::home_dir()?.join(".claude")))
-                    .map(|dir| dir.join("settings.json"))
-                    .ok_or_else(|| io::Error::other("no home directory"))
-            }
-        }
+        let (variable, directory, file) = match self {
+            Self::Claude => ("CLAUDE_CONFIG_DIR", ".claude", "settings.json"),
+            // Codex also reads hooks from its `config.toml`, which Buddy leaves alone.
+            Self::Codex => ("CODEX_HOME", ".codex", "hooks.json"),
+        };
+        let set = env::var_os(variable).filter(|dir: &OsString| !dir.is_empty());
+        set.map(PathBuf::from)
+            .or_else(|| Some(env::home_dir()?.join(directory)))
+            .map(|directory| directory.join(file))
+            .ok_or_else(|| io::Error::other("no home directory"))
     }
 
     fn entries(self) -> &'static [Entry] {
@@ -73,15 +77,87 @@ impl Host {
                     ]
                 }
             }
+            Self::Codex => {
+                const {
+                    &[
+                        entry("UserPromptSubmit"),
+                        entry("PostToolUse"),
+                        entry("PermissionRequest"),
+                        Entry {
+                            matcher: Some("^request_user_input$"),
+                            ..entry("PreToolUse")
+                        },
+                        entry("Stop"),
+                        // Codex allows these two 3 seconds at most.
+                        Entry {
+                            timeout: Some(3),
+                            ..entry("Interrupt")
+                        },
+                        Entry {
+                            timeout: Some(3),
+                            ..entry("SessionEnd")
+                        },
+                    ]
+                }
+            }
         }
     }
 
-    /// What to know about sessions that are already open.
-    fn open_sessions(self) -> &'static str {
+    /// What to know before agreeing. `moved` names the events in which hooks of others change places.
+    fn cautions(self, changes: &[Change], moved: &[String]) -> Vec<String> {
+        let mut cautions = Vec::new();
         match self {
-            Self::Claude => {
+            Self::Claude => {}
+            // Codex stores a hash of each trusted hook under its file, event and place in the list.
+            Self::Codex => {
+                if changes.iter().any(|c| matches!(c, Change::Update { .. })) {
+                    cautions.push(
+                        "Codex skips a changed hook until you trust it again in /hooks.".into(),
+                    );
+                }
+                if !moved.is_empty() {
+                    cautions.push(format!(
+                        "Hooks of others move up in {}. Codex remembers trust by place, so it may skip \
+                         them until you trust them again in /hooks.",
+                        moved.join(", ")
+                    ));
+                }
+            }
+        }
+        cautions
+    }
+
+    /// What may still be missing although every entry is there.
+    fn reminder(self) -> Option<&'static str> {
+        match self {
+            Self::Claude => None,
+            Self::Codex => Some(
+                "Buddy cannot see whether Codex trusts these hooks. If no events arrive, open /hooks in \
+                 Codex and trust them.",
+            ),
+        }
+    }
+
+    /// What is left to the user after the change.
+    fn next_steps(self, changes: &[Change]) -> Vec<&'static str> {
+        match self {
+            Self::Claude => vec![
                 "Claude Code sessions that are already open may keep their old hooks until you restart \
-                 them or open /hooks in them once."
+                 them or open /hooks in them once.",
+            ],
+            Self::Codex => {
+                let mut steps = Vec::new();
+                if !changes.iter().all(|c| matches!(c, Change::Remove { .. })) {
+                    steps.push(
+                        "Codex skips new and changed hooks until you trust them. Start Codex, open \
+                         /hooks, and review and trust those of Buddy. Buddy cannot do this for you.",
+                    );
+                }
+                steps.push(
+                    "Codex sessions that are already open may keep their old hooks until you restart \
+                     them.",
+                );
+                steps
             }
         }
     }
@@ -92,8 +168,8 @@ pub struct Request {
     /// The agent program.
     #[arg(value_name = "HOST", value_enum)]
     host: Host,
-    /// Change this settings file instead of your own one, for example `.claude/settings.json` of a
-    /// project.
+    /// Change this settings file instead of your own one, for example `.claude/settings.json` or
+    /// `.codex/hooks.json` of a project.
     #[arg(long, value_name = "PATH")]
     file: Option<PathBuf>,
     /// Agree to the changes in advance.
@@ -119,20 +195,23 @@ pub fn connect(request: &Request) -> io::Result<()> {
     change(
         request,
         "Buddy is already connected. Nothing to change in",
+        request.host.reminder(),
         |settings| entries::connect(settings, host, entries, &command),
     )
 }
 
 pub fn disconnect(request: &Request) -> io::Result<()> {
-    change(request, "Buddy has no entries in", |settings| {
+    change(request, "Buddy has no entries in", None, |settings| {
         entries::disconnect(settings, request.host.name())
     })
 }
 
-/// Shows what `edit` would do to the settings, asks, and does it.
+/// Shows what `edit` would do to the settings, asks, and does it. If that is nothing, it says so, followed
+/// by the reminder.
 fn change(
     request: &Request,
     nothing_to_do: &str,
+    reminder: Option<&str>,
     edit: impl FnOnce(&mut Map<String, Value>) -> Result<Vec<Change>, String>,
 ) -> io::Result<()> {
     let path = match &request.file {
@@ -159,14 +238,23 @@ fn change(
     };
     let is_laid_out_anew =
         old.is_some_and(|text| render(&settings, text).ok().as_deref() != Some(text.as_bytes()));
+    let before = settings.clone();
     let changes = edit(&mut settings).map_err(refuse)?;
 
     let mut out = io::stdout();
     if changes.is_empty() {
-        return writeln!(out, "{nothing_to_do} {}.", file.named().display());
+        writeln!(out, "{nothing_to_do} {}.", file.named().display())?;
+        if let Some(reminder) = reminder {
+            writeln!(out, "{reminder}")?;
+        }
+        return Ok(());
     }
     let new = render(&settings, old.unwrap_or("\n"))?;
     preview(&mut out, &file, &changes, is_laid_out_anew)?;
+    let moved = entries::moved(&before, &settings, request.host.name());
+    for caution in request.host.cautions(&changes, &moved) {
+        writeln!(out, "{caution}")?;
+    }
     if !request.yes {
         if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
             return Err(io::Error::other(
@@ -196,7 +284,9 @@ fn change(
         let backup = file.backup();
         let _ = writeln!(out, "The previous content is in {}.", backup.display());
     }
-    let _ = writeln!(out, "{}", request.host.open_sessions());
+    for step in request.host.next_steps(&changes) {
+        let _ = writeln!(out, "{step}");
+    }
     Ok(())
 }
 

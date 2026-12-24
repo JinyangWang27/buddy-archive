@@ -2,12 +2,12 @@
 
 Buddy is a triage tool for people who run several coding agents at once, and it happens to be a pet. It lives inside Claude Code, or in a pane of its own, and shows you which Claude Code or Codex session is waiting for you.
 
-**Early stage.** Buddy works with Claude Code and Codex. Sync between devices is new. `buddy connect claude` adds the hooks for Claude Code. You add those for Codex yourself.
+**Early stage.** Buddy works with Claude Code and Codex. Sync between devices is new. `buddy connect` adds the hooks for both.
 
 ## What works today
 
 - `buddy hook claude` records when a Claude Code session works, needs you, finishes or ends. It stores no prompts, messages, tool input or full paths.
-- `buddy connect claude` adds the hooks to your Claude Code settings after it showed them and asked, and `buddy disconnect claude` removes them. No live session has run entries written this way yet.
+- `buddy connect claude` and `buddy connect codex` add the hooks to the settings of Claude Code and Codex after they showed them and asked. `buddy disconnect` removes them. No live session has run entries written this way yet.
 - `buddy hook codex` does the same for Codex sessions. It has not been tried with a live session yet.
 - `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
 - `buddy level` prints the level of your Buddy. It earns [XP](docs/progression.md) when an agent finishes a turn, when you answer one that waits and when you open a bottle. `buddy watch` and the pet inside Claude Code show it too, and tell when it rises.
@@ -29,7 +29,9 @@ buddy watch
 
 `buddy connect claude` shows the hook entries and asks before it writes them. All other settings stay, and the previous file is kept as a backup. Read more about [what it changes](docs/agent-integration.md#set-it-up), or [add the entries by hand](docs/agent-integration.md#by-hand). `buddy disconnect claude` removes them. Sessions that are already open may need a restart.
 
-For Codex, add the [hooks](docs/agent-integration.md#add-the-codex-hooks) yourself. Codex asks you to trust them in `/hooks` before it runs them. To see a bottle without any hooks, send a payload yourself. Sent from Rex, tmux or cmux, its bottle leads back to the pane you sent it from. This uses a separate data directory:
+For Codex, run `buddy connect codex`. Then start Codex, open `/hooks`, and review and trust the entries. Codex skips them until you do, and Buddy cannot do it for you. Read more about [the Codex hooks](docs/agent-integration.md#add-the-codex-hooks).
+
+To see a bottle without any hooks, send a payload yourself. Sent from Rex, tmux or cmux, its bottle leads back to the pane you sent it from. This uses a separate data directory:
 
 ```sh
 export BUDDY_HOME="$(mktemp -d)"
@@ -86,7 +88,7 @@ Keep the repository private. The folder name of each session travels with the lo
 
 ## What comes next
 
-Next come the strip for cmux, and `buddy connect codex` to install the hooks for Codex. Skills, mastery of them and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
+Next comes the strip for cmux. Skills, mastery of them and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
 
 ## Design guide
 
