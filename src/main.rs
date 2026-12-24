@@ -9,9 +9,11 @@ mod frames;
 mod git;
 mod hook;
 mod json;
+mod level;
 mod open;
 mod pane;
 mod pet;
+mod progression;
 mod rex;
 mod species;
 mod store;
@@ -65,6 +67,12 @@ enum Command {
         /// The Claude Code session that shows the stream. Its own finished bottle is left out.
         #[arg(long, value_name = "ID", value_parser = id)]
         from: Option<String>,
+    },
+    /// Print the level of your Buddy and what earned it, worked out from the event logs.
+    Level {
+        /// Print one JSON object instead.
+        #[arg(long)]
+        json: bool,
     },
     /// Print the name this device is shown under, or set it. Other devices will see it.
     DeviceName {
@@ -195,6 +203,13 @@ fn main() -> io::Result<()> {
         }
         Command::Frames { species, pet, from } => {
             frames::run(species, pet.as_deref(), from.as_deref())
+        }
+        Command::Level { json } => {
+            if let Err(e) = level::run(json) {
+                let _ = writeln!(io::stderr(), "buddy level: {e}");
+                process::exit(1);
+            }
+            Ok(())
         }
         Command::DeviceName { name } => {
             if let Err(e) = device_name(name) {
