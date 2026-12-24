@@ -15,7 +15,7 @@ const STEADY = 10_000
 /** A child that has not sent a picture and the state by then is not a buddy that works. */
 const STARTUP = 10_000
 
-/** For this long, once per session, the band says that the program is missing. */
+/** For this long, once while Claude Code runs, the band says that the program is missing. `/clear` does not start it again. */
 const TELLING = 60_000
 
 /** After this many refused repaints in a row, a drawing is probably off screen. */
