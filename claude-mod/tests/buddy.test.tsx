@@ -843,6 +843,56 @@ describe('the program', () => {
     expect(latest().argv).toEqual(['/home/me/bin/pet', 'frames', '--species', 'ember'])
   })
 
+  test('is told the session, and started again at once when another takes its place', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    const [first, second] = ['00000000-0000-4000-8000-0000000000aa', '00000000-0000-4000-8000-0000000000bb']
+    let session = first
+    on('session.id', () => ({ value: session }))
+    // The kit takes no other answer than `skip` from a test. The mod looks only at the ID it finds afterwards.
+    on('session.load', (_, e) => {
+      session = e.id ?? second
+      return { skip: 'not in a test' }
+    })
+    await $.session.start(START)
+    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout', `--from=${first}`])
+    latest().write(...WAITING)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+
+    // A rewind keeps the ID.
+    await $.session.load({ id: first })
+    await clock.settle()
+    expect(children).toHaveLength(1)
+
+    // `/clear` does not. The pet stays on screen in between.
+    await $.session.load({})
+    await clock.settle()
+    expect(children).toHaveLength(2)
+    expect(children[0]?.isKilled).toBe(true)
+    expect(latest().argv.at(-1)).toBe(`--from=${second}`)
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    expect(await wordsOf(ui)).toEqual([ASK, DONE])
+    latest().write(...CALM)
+    await clock.settle()
+    expect(await wordsOf(ui)).toEqual(['nothing waiting · 2 working'])
+    await ui.unmount()
+  })
+
+  test('from before `--from` still shows the pet', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    on('session.id', () => ({ value: '00000000-0000-4000-8000-0000000000aa' }))
+    await $.session.start(START)
+    children[0]?.exit(2)
+    await clock.settle()
+    expect(children).toHaveLength(2)
+    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout'])
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    await ui.unmount()
+  })
+
   test('is started again when it dies, soon if it had run well', SLOW, async ($, on) => {
     const { clock, children, latest } = engine(on)
     await $.session.start(START)

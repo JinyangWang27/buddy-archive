@@ -3,6 +3,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import type { Stage } from './follow'
+import { ID, sessionId } from './session'
 import { summary } from './text'
 
 /** `buddy open` gives up a jump after five seconds. This is for a program that hangs elsewhere. */
@@ -11,7 +12,6 @@ const LIMIT = 10_000
 const RECENT = 60_000
 
 const VERSION = 1
-const ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
 
 type Answer =
   | { type: 'opened' | 'waiting'; id: string | null; line: string; where: string }
@@ -28,9 +28,8 @@ async function run($: EngineInterface, stage: Stage): Promise<string> {
   // Only the program that sends the stream. Trying another after a timeout could open a second bottle.
   if (stage.program === null) return `Buddy: ${summary(stage.pet).text}`
   const argv = [stage.program, 'open']
-  // The same ID that the hook gets as `session_id`, also after `/clear`.
-  const session = await $.session.id()
-  if (ID.test(session)) argv.push(`--from=${session}`)
+  const session = await sessionId($)
+  if (session !== null) argv.push(`--from=${session}`)
   const now = await $.clock.now()
   if (stage.shown !== null && now - stage.shown.at < RECENT) argv.push(`--after=${stage.shown.id}`)
 

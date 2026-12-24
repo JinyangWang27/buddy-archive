@@ -138,7 +138,8 @@ impl Player {
     }
 }
 
-pub fn run(species: Species, pet: Option<&str>) -> io::Result<()> {
+/// `from` is the Claude Code session that shows the stream. Its own finished bottle is left out.
+pub fn run(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result<()> {
     // Nothing needs cleaning up, so end right in the handler. That also works while a write
     // blocks because the reader has stopped reading.
     let always = Arc::new(AtomicBool::new(true));
@@ -150,7 +151,7 @@ pub fn run(species: Species, pet: Option<&str>) -> io::Result<()> {
     ] {
         flag::register_conditional_shutdown(signal, 0, Arc::clone(&always))?;
     }
-    match stream(species, pet) {
+    match stream(species, pet, from) {
         // The reader is gone, which is how a stream ends.
         // A socket whose other end was closed may also say that it is not connected.
         Err(e) if matches!(e.kind(), BrokenPipe | ConnectionReset | NotConnected) => Ok(()),
@@ -158,7 +159,7 @@ pub fn run(species: Species, pet: Option<&str>) -> io::Result<()> {
     }
 }
 
-fn stream(species: Species, pet: Option<&str>) -> io::Result<()> {
+fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result<()> {
     let parent = parent();
     let store = Store::from_env();
     let mut figure = Figure::Species {
@@ -181,6 +182,11 @@ fn stream(species: Species, pet: Option<&str>) -> io::Result<()> {
             && reader.poll()
         {
             state = State::fold(reader.logs());
+            if let Some(session) = from {
+                // The device is not compared: a session ID is unique, and asking for this device's
+                // could write a file.
+                state.hide_finished("claude", session);
+            }
         }
         let elapsed = start.elapsed();
         match &mut figure {

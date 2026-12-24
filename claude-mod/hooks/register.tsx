@@ -1,7 +1,7 @@
 import type { Elements, EngineInterface, Register, RenderSurface } from 'claude-code'
 
 import { bandSizes, cells, paneSize } from './cells'
-import { KEY, PROBE, type Stage, follow, imageOf, repaintSoon } from './follow'
+import { KEY, PROBE, type Stage, follow, followSession, imageOf, repaintSoon } from './follow'
 import type { Size } from './mosaic'
 import { openNext } from './open'
 import type { Picture } from './stream'
@@ -28,6 +28,8 @@ export const register: Register = (on, options) => {
     pet: { link: 'starting' },
     picture: null,
     program: null,
+    session: null,
+    restart: null,
     opening: null,
     pressed: null,
     shown: null,
@@ -57,6 +59,13 @@ export const register: Register = (on, options) => {
   on('session.attach', ($, e, next) => {
     void follow($, stage)
     return next(e)
+  })
+
+  // `/clear`, `/resume` and the like go on under another ID without a new `session.start`.
+  on('session.load', async ($, e, next) => {
+    const loaded = await next(e)
+    void followSession($, stage)
+    return loaded
   })
 
   on('command.run', { command: 'pet' }, async $ => {
