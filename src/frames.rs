@@ -1,7 +1,7 @@
 //! The Buddy alone and the state of the sessions as a stream, for a program that draws them itself.
 //!
-//! One JSON object per line. Frames and states are sent only when they differ from the last one, and each
-//! picture of a pet of the user's own is sent once.
+//! One JSON object per line. Frames, states and levels are sent only when they differ from the last one, and
+//! each picture of a pet of the user's own is sent once.
 
 use std::io::ErrorKind::{BrokenPipe, ConnectionReset, NotConnected};
 use std::io::{self, Write};
@@ -18,6 +18,7 @@ use signal_hook::flag;
 use crate::beach;
 use crate::events::State;
 use crate::pet::{self, Mood, Pet};
+use crate::progression::{Progress, Rises};
 use crate::species::{Look, Species};
 use crate::store::{self, Store};
 use crate::sync::Receiving;
@@ -69,6 +70,17 @@ enum Message {
         working: usize,
         /// Unopened, most urgent first, and no more than `MOST_BOTTLES`.
         bottles: Vec<Bottle>,
+    },
+    /// How far the Buddy has come. The names are those of `buddy level --json`.
+    Level {
+        level: u64,
+        xp: u64,
+        /// The total at which this level started.
+        level_xp: u64,
+        /// The total at which the next one starts.
+        next_level_xp: u64,
+        /// This message brings a higher level than any before it. Never the first one of a stream.
+        rose: bool,
     },
 }
 
@@ -176,6 +188,8 @@ fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result
     let mut reader = store.as_ref().map(Store::reader);
     let mut receiving = Receiving::default();
     let mut state = State::default();
+    let (mut progress, mut rises, mut last_progress) =
+        (Progress::default(), Rises::default(), None);
     let (mut mood, mut last_news) = (Mood::Idle, None);
     for tick in 0_u32.. {
         let now = store::now();
@@ -189,6 +203,7 @@ fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result
             && reader.poll()
         {
             state = State::fold(reader.logs());
+            progress = Progress::fold(reader.logs());
             // Without an ID, this device has not written any event yet. The first hook creates it.
             if let Some(session) = from
                 && let Some(device) = store.as_ref().and_then(Store::known_device)
@@ -212,6 +227,11 @@ fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result
                 }
                 player.messages(mood, elapsed).iter().try_for_each(send)?;
             }
+        }
+        // Before the first state, after which a reader draws.
+        if tick % POLL == 0 && last_progress != Some(progress) {
+            send(&level(&progress, rises.see(progress.level)))?;
+            last_progress = Some(progress);
         }
         if tick % POLL == 0 {
             let news = Some(news(&state, now));
@@ -277,6 +297,16 @@ fn news(state: &State, now: u64) -> Message {
         waiting: state.waiting(now).len(),
         working: state.working(now),
         bottles: bottles.collect(),
+    }
+}
+
+fn level(progress: &Progress, rose: bool) -> Message {
+    Message::Level {
+        level: progress.level,
+        xp: progress.xp,
+        level_xp: progress.level_xp,
+        next_level_xp: progress.next_level_xp,
+        rose,
     }
 }
 

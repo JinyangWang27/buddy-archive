@@ -35,7 +35,7 @@ flowchart LR
 | Layer | Module | Responsibility |
 | --- | --- | --- |
 | domain | `events` | Event types, the order in which every fold reads the logs, the fold of the state, what to open next and every time limit. Time and IDs come from outside. |
-| domain | `progression` | Count what earns [XP](progression.md) in the logs, and turn it into a level. Every number of the rule set is here. |
+| domain | `progression` | Count what earns [XP](progression.md) in the logs, turn it into a level, and tell a running view when that rose. Every number of the rule set is here. |
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
 | infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, request and record, the switch and record of strips, files of a pet and clock. |
 | infrastructure | `pane` | Recognize the terminal pane, check that it is the host's own and run the terminal's commands to focus it. |
@@ -87,7 +87,7 @@ An append is a single write to a file opened in append mode, so lines from concu
 
 ## The live view
 
-`buddy watch` looks for new events every 250 ms. It reads each file from where it stopped, and from the start if the file shrank or was replaced. It folds all events again only when something changed.
+`buddy watch` looks for new events every 250 ms. It reads each file from where it stopped, and from the start if the file shrank or was replaced. It folds all events again only when something changed, for the sessions and for the [level](progression.md).
 
 A new bottle arrives with the next high water, or with a wave of its own if that is more than 4.5 seconds away. Bottles from before the view opened already lie on the sand. At most five are drawn, fewer in narrow panes, and the most urgent ones go first. In the quiet strip only the Buddy, the lone wave and arriving bottles move.
 

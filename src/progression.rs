@@ -86,10 +86,23 @@ pub struct Progress {
     pub next_level_xp: u64,
 }
 
+impl Default for Progress {
+    /// Where everyone starts.
+    fn default() -> Self {
+        Self::from_counts(Counts::default())
+    }
+}
+
 impl Progress {
     /// Reads all logs once. A view only needs to ask again when they changed.
     pub fn fold(logs: &Logs) -> Self {
         Self::from_counts(Counts::fold(logs))
+    }
+
+    /// How many of `parts` equal steps to the next level are done. All of them would be that level.
+    pub fn steps(&self, parts: u64) -> u64 {
+        let way = (self.next_level_xp - self.level_xp).max(1);
+        (self.xp - self.level_xp).saturating_mul(parts) / way
     }
 
     fn from_counts(counts: Counts) -> Self {
@@ -102,6 +115,22 @@ impl Progress {
             level_xp: start(level),
             next_level_xp: start(level + 1),
         }
+    }
+}
+
+/// Tells a running view when the level rose, so that it can say so for a moment.
+#[derive(Default)]
+pub struct Rises {
+    /// The highest level so far. A level that was lost and comes back is no news.
+    highest: Option<u64>,
+}
+
+impl Rises {
+    /// Takes the level of now and returns whether it is a new one. The first one never is.
+    pub fn see(&mut self, level: u64) -> bool {
+        let rose = self.highest.is_some_and(|highest| level > highest);
+        self.highest = self.highest.max(Some(level));
+        rose
     }
 }
 
@@ -235,6 +264,29 @@ mod tests {
             assert_eq!(level(start(n) - 1), n - 1);
             assert_eq!(level(start(n)), n);
         }
+    }
+
+    #[test]
+    fn the_way_to_the_next_level_is_cut_into_steps() {
+        let steps = |finished| {
+            let counts = Counts {
+                finished,
+                ..Counts::default()
+            };
+            Progress::from_counts(counts).steps(8)
+        };
+        // Level 2 goes from 100 to 300 XP, so a step is 25.
+        assert_eq!([0, 9, 10, 12, 13, 29, 30].map(steps), [0, 7, 0, 0, 1, 7, 0]);
+        // There, the next level is out of reach of the numbers.
+        assert_eq!(steps(u64::MAX), 8);
+        assert_eq!(Progress::default().level, 1);
+    }
+
+    #[test]
+    fn only_a_level_above_all_before_it_is_a_rise() {
+        let mut rises = Rises::default();
+        let seen = [6, 6, 7, 7, 10, 9, 10, 11].map(|level| rises.see(level));
+        assert_eq!(seen, [false, false, true, false, true, false, false, true]);
     }
 
     #[test]

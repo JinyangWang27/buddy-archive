@@ -338,13 +338,23 @@ The repository is private. This only works for people who can read it on GitHub,
 
 | Where | What it shows |
 | --- | --- |
-| Band above the prompt | The pet and one line per unopened bottle, waiting ones first and in bold. What does not fit is counted as `+2 more`. The finished bottle of the session itself is left out. Without bottles, it says how many sessions wait and work. |
-| Side pane, with `/pet` | The same at double size if there is room. Fullscreen terminals from 110 columns dock it beside the chat, others place it above the prompt. |
+| Band above the prompt | The pet and one line per unopened bottle, waiting ones first and in bold. What does not fit is counted as `+2 more`. The finished bottle of the session itself is left out. Without bottles, it says how many sessions wait and work. The [level](#the-level) stands beside the button. |
+| Side pane, with `/pet` | The same at double size if there is room, and the level with the XP. Fullscreen terminals from 110 columns dock it beside the chat, others place it above the prompt. |
 
 - `/pet-band` hides the band or shows it again. Later sessions keep the choice, and sessions that already run follow within about three seconds.
 - The band becomes one line of text when the pet and 12 columns of text beside it do not fit. For a species that is below 8 rows or 34 columns. [Your own pet](#your-own-pet) takes 10 rows if there is room, else 8, and as many columns as its shape needs at that height. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
 - The desktop app, VS Code and mobile apps get one line of text.
 - Three options in `/config` set the program (`buddy`), the species (`sprout`) and the ID of [your own pet](#your-own-pet) (empty).
+
+### The level
+
+The band shows the [level](progression.md) and a bar of the way to the next one, as `Lv 6 ▰▱▱▱▱▱▱▱`. The pane adds the XP, as `1610 XP, 490 more for level 7`.
+
+- In the band, it stands to the right of the button, or below the one line there is without bottles. The band never gets higher for it, and no bottle loses its line. If the row is too short, the bar goes first, then the level. The one-line form shows it before the button if there is room, a collapsed band does not.
+- In the pane, it takes the rows below the bottles and the button. If they need all of them, it is left out.
+- On the desktop app, VS Code and mobile apps, the pane has a progress bar in place of the characters. This has not been tried there.
+- When the level rises, `Level 7!` stands in its place for ten seconds, in the color for success. Bottles and the waving pet stay as they are. See [the moment](progression.md#where-it-shows).
+- `/pet-band` hides it with the band.
 
 ### Open a bottle
 
@@ -377,7 +387,7 @@ Of `pet.json`, Buddy uses only `spritesheetPath`, a path inside the folder. The 
 
 ### The stream
 
-The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your own and `--from=ID` for the ID of its session, and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A frame, `show` or state is sent only if it differs from the last one. The first line is a frame, or with `--pet` a picture or a notice.
+The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your own and `--from=ID` for the ID of its session, and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A frame, `show`, `level` or state is sent only if it differs from the last one. The first line is a frame, or with `--pet` a picture or a notice.
 
 | Type | Field | Meaning |
 | --- | --- | --- |
@@ -391,6 +401,11 @@ The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your
 | `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. |
 | | `working` | Sessions that work |
 | | `bottles` | Unopened bottles, most urgent first, at most 200. With `--from`, without the finished bottle of that Claude Code session on this device, which then does not change the pose either. |
+| `level` | `level`, `xp` | The [level](progression.md) and the total XP |
+| | `level_xp`, `next_level_xp` | The totals at which this level started and the next one starts |
+| | `rose` | `true` if this message brings a higher level than every one before it in this stream, also if it skips some. The first message is never a rise. A message about more XP in the same level says `false`, which does not end the moment. The reader decides how long that lasts. |
+
+The first `level` comes before the first `state`. Its number fields have the names that `buddy level --json` uses.
 
 Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`, its text from complete to shortest. A reader skips types it does not know and refuses another `v`.
 
@@ -408,7 +423,7 @@ The model never sees the pet or the text of a bottle. After a command, its next 
 - The child [ends with its session](architecture.md#the-stream), also when Claude Code is killed.
 - When `/clear`, `/resume` or a branch puts another session in place of this one, the mod starts the child again with the new ID. The previous session is then one like any other, so its finished bottle appears.
 - When repaints are refused because the drawing is off screen, the mod soon tries only one in eight. The same goes for finding out whether the terminal shows images.
-- A binary from before `--pet` exits when a pet is set, which ends in the line about being up to date. Without a pet, old and new versions of both work together. A binary from before `--from` is started again without it and lists the session's own finished bottle. A binary from before `buddy open` still shows the pet, and opening asks whether it is up to date.
+- A binary from before `--pet` exits when a pet is set, which ends in the line about being up to date. Without a pet, old and new versions of both work together. A binary from before `--from` is started again without it and lists the session's own finished bottle. With a binary from before `level`, no level is shown, and a mod from before it skips the message. A binary from before `buddy open` still shows the pet, and opening asks whether it is up to date.
 - `buddy open` runs only when asked, once at a time, with the program that sends the stream. The mod stops it after ten seconds.
 
 ## Planned

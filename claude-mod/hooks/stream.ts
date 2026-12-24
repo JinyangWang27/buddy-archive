@@ -12,6 +12,16 @@ export type Bottle = {
 /** What the sessions are doing, as `buddy frames` sends it. Bottles come most urgent first. */
 export type News = { waiting: number; working: number; bottles: Bottle[] }
 
+/** How far the Buddy has come, as `buddy frames` sends it. */
+export type Level = {
+  level: number
+  xp: number
+  /** The total at which this level started. */
+  start: number
+  /** The total at which the next one starts. */
+  next: number
+}
+
 export type Picture = {
   width: number
   height: number
@@ -26,6 +36,8 @@ export type Picture = {
 export type Message =
   | { type: 'frame'; picture: Picture }
   | { type: 'state'; news: News }
+  /** `rose` says that this level was reached just now. */
+  | { type: 'level'; level: Level; rose: boolean }
   /** Something the user should know. */
   | { type: 'notice'; text: string }
 
@@ -71,6 +83,14 @@ export class Lines {
           throw new Error('state of the wrong shape')
         }
         return { type: 'state', news: { waiting, working, bottles } }
+      }
+      case 'level': {
+        const { level, xp, level_xp: start, next_level_xp: next, rose } = message
+        const areCounts = [level, xp, start, next].every(isCount)
+        if (!areCounts || !(start <= xp && xp < next) || typeof rose !== 'boolean') {
+          throw new Error('level of the wrong shape')
+        }
+        return { type: 'level', level: { level, xp, start, next }, rose }
       }
       default:
         return null

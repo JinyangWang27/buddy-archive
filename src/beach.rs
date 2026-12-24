@@ -24,6 +24,11 @@ const DRIFT: f32 = 3.0;
 /// Bottles drawn at most, in panes wide enough.
 const BERTHS: usize = 5;
 
+/// The smallest pane with room for the level: the whole quiet strip, and the sky right of the Buddy.
+const LEVEL_ROOM: (u16, u16) = (40, STRIP);
+/// Steps of the bar beside the level.
+pub const LEVEL_STEPS: u64 = 8;
+
 /// A raised arm, starting at column `ARM_LEFT` with its last row at the shoulder.
 /// It lies behind the body, so it fits every species.
 const ARM: [[&str; 7]; 2] = [
@@ -55,6 +60,16 @@ pub struct Scene {
     pub bottles: Vec<Bottle>,
     /// One line of text from complete to shortest. The first that fits is shown.
     pub message: Vec<String>,
+    /// Left out where there is no room.
+    pub level: Option<Level>,
+}
+
+pub struct Level {
+    pub number: u64,
+    /// How many of `LEVEL_STEPS` are done.
+    pub steps: u64,
+    /// It was reached a moment ago.
+    pub is_new: bool,
 }
 
 pub struct Bottle {
@@ -121,7 +136,35 @@ pub fn render(mut area: Rect, buf: &mut Buffer, t: f32, look: &'static Look, sce
                 .set_bg(color(pixel(x, y + 1.0, view)));
         }
     }
+    if let Some(level) = &scene.level {
+        write_level(area, buf, level);
+    }
     write_message(area, buf, &scene.message);
+}
+
+/// Writes the level into the right end of the sky, below the row of the message. Neither the Buddy nor a
+/// bottle ever gets there.
+fn write_level(area: Rect, buf: &mut Buffer, level: &Level) {
+    if area.width < LEVEL_ROOM.0 || area.height < LEVEL_ROOM.1 {
+        return;
+    }
+    let (text, style) = if level.is_new {
+        let style = Style::new()
+            .fg(color(FOAM))
+            .bg(color([176.0, 38.0, 120.0]))
+            .bold();
+        (format!(" Level {}! ", level.number), style)
+    } else {
+        let steps: String = (0..LEVEL_STEPS)
+            .map(|step| if step < level.steps { '▰' } else { '▱' })
+            .collect();
+        // The sky shows behind it.
+        let style = Style::new().fg(color([44.0, 62.0, 58.0]));
+        (format!("Lv {} {steps}", level.number), style)
+    };
+    let room = usize::from(area.width) - 1;
+    let left = room.saturating_sub(Span::raw(&text).width());
+    buf.set_stringn(area.x + left as u16, area.y + 1, text, room, style);
 }
 
 /// Writes the longest version that fits into the sky.
@@ -638,6 +681,88 @@ mod tests {
                     let inside = (0..width as i32).contains(&px) && up < height as i32;
                     let drawn = figure(px as f32, up as f32, t, species.look(), waving);
                     assert!(inside || drawn.is_none(), "{species:?} at {t}: {px} {up}");
+                }
+            }
+        }
+    }
+
+    fn row(buf: &Buffer, y: u16) -> String {
+        (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
+    }
+
+    fn with_level(is_new: bool) -> Scene {
+        Scene {
+            level: Some(Level {
+                number: 6,
+                steps: 2,
+                is_new,
+            }),
+            ..Scene::default()
+        }
+    }
+
+    #[test]
+    fn the_level_stands_in_the_sky_where_there_is_room() {
+        for (is_new, text) in [(false, "Lv 6 ▰▰▱▱▱▱▱▱"), (true, " Level 6! ")] {
+            for (w, h, y) in [(80, 24, 1), (40, 10, 1), (40, 50, 41), (200, 10, 1)] {
+                let buf = frame_with(Species::Sprout, w, h, 0.0, &with_level(is_new));
+                let row = row(&buf, y);
+                assert!(row.ends_with(&format!("▀{text}▀")), "{w}x{h}: {row}");
+            }
+            // As low as the strip, or too narrow.
+            for (w, h) in [(200, 8), (200, 9), (39, 10), (39, 50), (12, 6)] {
+                let buf = frame_with(Species::Sprout, w, h, 0.0, &with_level(is_new));
+                assert_eq!(buf, frame(w, h, 0.0), "{w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_level_covers_neither_the_buddy_nor_bottles_nor_the_message() {
+        for &species in Species::value_variants() {
+            for (w, h) in [(40, 10), (80, 10), (80, 24), (100, 60)] {
+                for step in 0..20 {
+                    let t = step as f32 * 1.7;
+                    let mut scene = bottles(9, Some(3.0));
+                    scene.waving = true;
+                    let bare = frame_with(species, w, h, t, &scene);
+                    let message = "m".repeat(usize::from(w) - 2);
+                    scene.message = vec![message.clone()];
+                    // The longest text it can have for a long time.
+                    let number = 999;
+                    scene.level = Some(Level {
+                        number,
+                        steps: 0,
+                        is_new: step % 2 == 0,
+                    });
+                    let buf = frame_with(species, w, h, t, &scene);
+                    assert_eq!(row(&buf, 0), format!(" {message} "));
+                    let view = View {
+                        w: f32::from(w),
+                        h: f32::from(h) * 2.0,
+                        t,
+                        quiet: is_quiet(buf.area),
+                        look: species.look(),
+                        waving: true,
+                        bottles: &place(
+                            &scene.bottles,
+                            f32::from(w),
+                            f32::from(h) * 2.0,
+                            t,
+                            is_quiet(buf.area),
+                        ),
+                        surge: 0.0,
+                    };
+                    for (x, y) in (1..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
+                        if buf[(x, y)] == bare[(x, y)] {
+                            continue;
+                        }
+                        for y in [f32::from(y) * 2.0, f32::from(y) * 2.0 + 1.0] {
+                            let x = f32::from(x);
+                            let hidden = bottle(x, y, view).or_else(|| buddy(x, y, view));
+                            assert!(hidden.is_none(), "{species:?} {w}x{h} at {t}: {x} {y}");
+                        }
+                    }
                 }
             }
         }

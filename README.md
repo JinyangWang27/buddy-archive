@@ -10,7 +10,7 @@ Buddy is a triage tool for people who run several coding agents at once, and it 
 - `buddy connect claude` adds the hooks to your Claude Code settings after it showed them and asked, and `buddy disconnect claude` removes them. No live session has run entries written this way yet.
 - `buddy hook codex` does the same for Codex sessions. It has not been tried with a live session yet.
 - `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
-- `buddy level` prints the level of your Buddy. It earns [XP](docs/progression.md) when an agent finishes a turn, when you answer one that waits and when you open a bottle. The pet does not show it yet.
+- `buddy level` prints the level of your Buddy. It earns [XP](docs/progression.md) when an agent finishes a turn, when you answer one that waits and when you open a bottle. `buddy watch` and the pet inside Claude Code show it too, and tell when it rises.
 - `buddy device-name` prints the name of this device in a bottle's text, and `buddy device-name <NAME>` sets it. Buddy never records the host name.
 - Buddy exchanges events with your other devices through a private git repository. Set it up once with `buddy sync git <URL>`, then it syncs by itself. It has been tried only with local repositories yet.
 - A mod shows the same pet inside Claude Code, above the prompt or in a side pane, with a line for each bottle.
@@ -86,7 +86,7 @@ Keep the repository private. The folder name of each session travels with the lo
 
 ## What comes next
 
-Next come the level beside the pet, the strip for cmux, and `buddy connect codex` to install the hooks for Codex. Skills, mastery of them and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
+Next come the strip for cmux, and `buddy connect codex` to install the hooks for Codex. Skills, mastery of them and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
 
 ## Design guide
 

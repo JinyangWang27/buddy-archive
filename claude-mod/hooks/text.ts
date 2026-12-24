@@ -1,11 +1,12 @@
 import type { Pet } from './follow'
+import type { Level } from './stream'
 
 export type Line = { text: string; isWaiting: boolean }
 
 const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60]|\p{Emoji_Presentation}/u
 
 /** Columns a text takes, close enough to choose between versions of a line. */
-const widthOf = (text: string) => [...text].reduce((sum, char) => sum + (WIDE.test(char) ? 2 : 1), 0)
+export const widthOf = (text: string) => [...text].reduce((sum, char) => sum + (WIDE.test(char) ? 2 : 1), 0)
 
 const TROUBLE = {
   starting: 'waking up',
@@ -55,3 +56,21 @@ function bottleLines(pet: Pet & { link: 'live' }, columns: number, rows: number)
   const rest = bottles.slice(shown.length)
   return [...texts, { text: `+${rest.length} more`, isWaiting: rest.some(bottle => bottle.urgent) }]
 }
+
+/** Steps of the bar beside the level, as in `buddy watch`. */
+const STEPS = 8
+
+/** The level and a bar of the way to the next one, or the news that it was reached. */
+export function levelText({ level, xp, start, next }: Level, isNew: boolean): string {
+  if (isNew) return `Level ${level}!`
+  const steps = Math.floor(((xp - start) * STEPS) / (next - start))
+  return `Lv ${level} ${'▰'.repeat(steps)}${'▱'.repeat(STEPS - steps)}`
+}
+
+/** The same in as many columns, without the bar if there are fewer, or `null`. */
+export function shortLevelText(level: Level, isNew: boolean, columns: number): string | null {
+  const texts = [levelText(level, isNew), `Lv ${level.level}`]
+  return texts.find(text => widthOf(text) <= columns) ?? null
+}
+
+export const xpText = ({ level, xp, next }: Level) => `${xp} XP, ${next - xp} more for level ${level + 1}`

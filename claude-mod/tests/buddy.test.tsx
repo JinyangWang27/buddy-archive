@@ -149,13 +149,24 @@ function recorded(line: string | undefined): Pixel[][] {
 
 type Drawing = { findAll: (query: { type: string }) => Promise<FoundElement[]> }
 
-/** The lines of text the mod drew. */
+/** The lines of text the mod drew, except those about the level. */
 const textsOf = async (ui: Drawing) =>
-  (await ui.findAll({ type: 'Text' })).filter(({ text }) => text !== ENGINE)
+  (await ui.findAll({ type: 'Text' })).filter(({ text }) => text !== ENGINE && !isAboutLevel(text))
+const isAboutLevel = (text: string) => /^(Lv \d|Level \d|\d+ XP,)/.test(text)
+/** What the mod wrote about the level. */
+const levelsOf = async (ui: Drawing) =>
+  (await ui.findAll({ type: 'Text' })).filter(({ text }) => isAboutLevel(text)).map(({ text }) => text)
 const wordsOf = async (ui: Drawing) => (await textsOf(ui)).map(({ text }) => text)
 
 const framesOf = (lines: string[]) => lines.filter(line => line.includes('"frame"'))
 const stateLine = (news: object) => `${JSON.stringify({ v: 1, type: 'state', ...news })}\n`
+const levelLine = (level: number, xp: number, rose = false) => {
+  const start = 50 * level * (level - 1)
+  const message = { v: 1, type: 'level', level, xp, level_xp: start, next_level_xp: start + 100 * level, rose }
+  return `${JSON.stringify(message)}\n`
+}
+/** What a program from before there were levels sends. */
+const withoutLevel = (lines: string[]) => lines.filter(line => !line.includes('"type":"level"'))
 const bottle = (n: number, urgent: boolean) => ({ urgent, at: 0, lines: [`long line of bottle ${n}`, `b${n}`] })
 
 describe('the band', () => {
@@ -185,8 +196,8 @@ describe('the band', () => {
   test('is animated by repaints alone, and rests when it is not drawn', SLOW, async ($, on) => {
     const { clock, latest, blits, screen } = engine(on)
     await $.session.start(START)
-    const [first = '', state = '', ...rest] = WAITING
-    latest().write(first, state)
+    const [first = '', level = '', state = '', ...rest] = WAITING
+    latest().write(first, level, state)
     await clock.settle()
     expect(blits).toEqual([])
 
@@ -458,7 +469,7 @@ describe('the pane', () => {
       }
       // Both bottles where there are two lines above the button, else one line that counts them.
       const room = scale === 0 ? bodyRows : bodyRows - rows - 1
-      expect((await ui.findAll({ type: 'Text' })).length).toBe(Math.min(2, room - 1))
+      expect(await textsOf(ui)).toHaveLength(Math.min(2, room - 1))
       expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
       await ui.unmount()
     }
@@ -483,6 +494,194 @@ describe('the pane', () => {
         expect((await ui.find({ type: 'Text' }))?.text).toBe(text)
         await ui.unmount()
       }
+    }
+  })
+})
+
+describe('the level', () => {
+  const BAR = 'Lv 6 ▰▱▱▱▱▱▱▱'
+  const XP = '1610 XP, 490 more for level 7'
+  const calm = stateLine({ waiting: 0, working: 0, bottles: [] })
+
+  test('stands in the band beside the button, and below the line when there is none', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...WAITING, levelLine(6, 1610))
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await levelsOf(ui)).toEqual([BAR])
+    expect(await wordsOf(ui)).toEqual([ASK, DONE])
+    // It takes no line from the bottles, however many there are.
+    const bottles = Array.from({ length: 11 }, (_, n) => bottle(n, true))
+    latest().write(stateLine({ waiting: 11, working: 0, bottles }))
+    await clock.settle()
+    expect(await wordsOf(ui)).toHaveLength(7)
+    expect(await levelsOf(ui)).toEqual([BAR])
+    latest().write(calm)
+    await clock.settle()
+    expect(await wordsOf(ui)).toEqual(['nothing waiting'])
+    expect(await levelsOf(ui)).toEqual([BAR])
+    expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
+    await ui.unmount()
+
+    // Of the text's columns, the button and a gap take 9, the level 4 to 13.
+    latest().write(...WAITING, levelLine(6, 1610))
+    await clock.settle()
+    for (const [room, wanted] of [[22, [BAR]], [21, ['Lv 6']], [13, ['Lv 6']], [12, []]] as const) {
+      const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, bodyColumns: 22 + room } })
+      expect(await ui.find({ type: 'Raster' })).toBeDefined()
+      expect(await levelsOf(ui)).toEqual([...wanted])
+      await ui.unmount()
+    }
+    // Without room for the pet it stays in the one line, and a collapsed band has none.
+    const line = 'Buddy: 1 waiting for you · 1 finished · 1 working'
+    const width = line.length + 1 + 9
+    for (const [props, wanted] of [
+      [{ maxRows: 7 }, [BAR]],
+      [{ maxRows: 7, bodyColumns: width + 13 }, [BAR]],
+      [{ maxRows: 7, bodyColumns: width + 12 }, ['Lv 6']],
+      [{ maxRows: 7, bodyColumns: width + 3 }, []],
+      [{ isCollapsed: true }, []],
+    ] as const) {
+      const ui = await $.ui.mount({ ...BAND, props: { ...BAND.props, ...props } })
+      expect(await wordsOf(ui)).toEqual([line])
+      expect(await levelsOf(ui)).toEqual([...wanted])
+      await ui.unmount()
+    }
+  })
+
+  test('stands in the pane with the XP, in the rows the bottles leave', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...WAITING, levelLine(6, 1610))
+    await clock.settle()
+    // The pet takes 8 rows and a blank one, the bottles and the button three.
+    for (const [bodyColumns, bodyRows, wanted] of [
+      [60, 30, [BAR, XP]],
+      [30, 30, [BAR, XP]],
+      [60, 13, [BAR, XP]],
+      [30, 13, [BAR]],
+      [60, 12, []],
+    ] as const) {
+      const props = { ...PANE.props, bodyColumns, scroll: { offset: 0, bodyRows } }
+      const ui = await $.ui.mount({ ...PANE, props })
+      expect(await levelsOf(ui)).toEqual([...wanted])
+      expect(await textsOf(ui)).toHaveLength(2)
+      expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
+      await ui.unmount()
+    }
+  })
+
+  test('is a progress bar in the pane of other surfaces, and text in their band', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...WAITING, levelLine(6, 1610))
+    await clock.settle()
+    for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
+      const band = await $.ui.mount({ ...BAND, surface })
+      expect(await levelsOf(band)).toEqual([BAR])
+      await band.unmount()
+      const pane = await $.ui.mount({ ...PANE, surface })
+      if (surface === 'mobile') {
+        const bar = await pane.find({ type: 'Progress' })
+        expect(bar?.props).toMatchObject({ label: 'Level 6', valueText: XP })
+        // The kit gives it as a share of `max`.
+        expect(bar?.props.value).toBe(110 / 600)
+      } else {
+        // The kit gives the parts these surfaces draw: a line and a bar that is filled to 110 of 600.
+        expect(await pane.find({ type: 'Text', text: `Level 6 ${XP}` })).toBeDefined()
+        expect((await pane.findAll({ type: 'Box' })).map(({ props }) => props.width)).toContain('18%')
+      }
+      await pane.unmount()
+    }
+  })
+
+  test('is missing with a program from before it, and everything else is there', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...withoutLevel(WAITING))
+    await clock.settle()
+    for (const surface of ['terminal', 'desktop', 'mobile'] as const) {
+      for (const site of [BAND, PANE]) {
+        const ui = await $.ui.mount({ ...site, surface })
+        expect(await levelsOf(ui)).toEqual([])
+        expect(await ui.find({ type: 'Progress' })).toBeUndefined()
+        if (surface === 'terminal') expect(await wordsOf(ui)).toEqual([ASK, DONE])
+        expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
+        await ui.unmount()
+      }
+    }
+  })
+
+  test('is announced for ten seconds when it rose, and not at the start', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...framesOf(CALM), levelLine(6, 2090), calm)
+    await clock.settle()
+    const band = await $.ui.mount(BAND)
+    const pane = await $.ui.mount(PANE)
+    expect(await levelsOf(band)).toEqual(['Lv 6 ▰▰▰▰▰▰▰▱'])
+
+    latest().write(levelLine(7, 2100, true))
+    await clock.settle()
+    expect(await levelsOf(band)).toEqual(['Level 7!'])
+    expect((await band.find({ type: 'Text', text: 'Level 7!' }))?.props).toMatchObject({ color: 'success', bold: true })
+    expect(await levelsOf(pane)).toEqual(['Level 7!', '2100 XP, 700 more for level 8'])
+    const phone = await $.ui.mount({ ...PANE, surface: 'mobile' })
+    expect((await phone.find({ type: 'Progress' }))?.props).toMatchObject({ label: 'Level 7!', color: 'success' })
+    await phone.unmount()
+
+    // A session that needs the user takes its place at once, beside the news.
+    await clock.advance(4_000)
+    latest().write(...WAITING.filter(line => !line.includes('"level"')), levelLine(7, 2115))
+    await clock.settle()
+    expect(await wordsOf(band)).toEqual([ASK, DONE])
+    expect((await textsOf(band))[0]?.props.bold).toBe(true)
+    expect(await band.findAll({ type: 'Button' })).toHaveLength(1)
+    expect(await levelsOf(band)).toEqual(['Level 7!'])
+    expect(await wordsOf(pane)).toEqual([ASK, DONE])
+
+    await clock.advance(5_999)
+    expect(await levelsOf(band)).toEqual(['Level 7!'])
+    await clock.advance(1)
+    expect(await levelsOf(band)).toEqual(['Lv 7 ▱▱▱▱▱▱▱▱'])
+    expect((await band.find({ type: 'Text', text: 'Lv 7' }))?.props).toMatchObject({ dimColor: true })
+    await pane.unmount()
+    await band.unmount()
+  })
+
+  test('has a full moment for each new one', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...framesOf(CALM), levelLine(1, 0), calm, levelLine(2, 100, true))
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    await clock.advance(9_000)
+    latest().write(levelLine(4, 600, true))
+    await clock.settle()
+    await clock.advance(9_999)
+    expect(await levelsOf(ui)).toEqual(['Level 4!'])
+    await clock.advance(1)
+    expect(await levelsOf(ui)).toEqual(['Lv 4 ▱▱▱▱▱▱▱▱'])
+    await ui.unmount()
+  })
+
+  test('is hidden with the band, also while it is news', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on, { stored: { isBandOff: true } })
+    await $.session.start(START)
+    latest().write(...CALM, levelLine(2, 100, true))
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await levelsOf(ui)).toEqual([])
+    expect(await wordsOf(ui)).toEqual([])
+    await ui.unmount()
+  })
+
+  test('of the wrong shape is refused', () => {
+    const good = JSON.parse(levelLine(6, 1610))
+    expect(new Lines().push(`${JSON.stringify(good)}\n`)).toHaveLength(1)
+    for (const wrong of [{ level: '6' }, { xp: -1 }, { xp: 1499 }, { xp: 2100 }, { next_level_xp: null }, { rose: 1 }]) {
+      expect(() => new Lines().push(`${JSON.stringify({ ...good, ...wrong })}\n`)).toThrow('wrong shape')
     }
   })
 })
@@ -732,8 +931,8 @@ describe('a pet of the user\'s own', () => {
     const { clock, latest, blits, screen } = engine(on)
     screen.showsImages = true
     await $.session.start(START)
-    // One picture, shown once, and the state. Nothing after them.
-    latest().write(...OWN_PET.slice(0, 3))
+    // One picture, shown once, the level and the state. Nothing after them.
+    latest().write(...OWN_PET.slice(0, 4))
     await clock.settle()
     const ui = await $.ui.mount(BAND)
     expect(await ui.find({ type: 'Raster' })).toBeDefined()
@@ -831,7 +1030,7 @@ describe('the stream', () => {
   test('may be cut anywhere', () => {
     const output = [...CALM, ...WAITING].join('')
     const whole = new Lines().push(output)
-    expect(whole).toHaveLength(8)
+    expect(whole).toHaveLength(10)
     for (const size of [1, 2, 7, 1000, 1709]) {
       const lines = new Lines()
       const messages = []
