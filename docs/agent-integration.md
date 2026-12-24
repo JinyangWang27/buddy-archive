@@ -242,7 +242,7 @@ The repository is private. This only works for people who can read it on GitHub,
 | Band above the prompt | The pet and one line per unopened bottle, waiting ones first and in bold. What does not fit is counted as `+2 more`. The finished bottle of the session itself is left out. Without bottles, it says how many sessions wait and work. |
 | Side pane, with `/pet` | The same at double size if there is room. Fullscreen terminals from 110 columns dock it beside the chat, others place it above the prompt. |
 
-- `/pet-band` hides the band or shows it again. Later sessions keep the choice, sessions that already run do not notice it.
+- `/pet-band` hides the band or shows it again. Later sessions keep the choice, and sessions that already run follow within about three seconds.
 - The band becomes one line of text when the pet and 12 columns of text beside it do not fit. For a species that is below 8 rows or 34 columns. [Your own pet](#your-own-pet) takes 10 rows if there is room, else 8, and as many columns as its shape needs at that height. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
 - The desktop app, VS Code and mobile apps get one line of text.
 - Three options in `/config` set the program (`buddy`), the species (`sprout`) and the ID of [your own pet](#your-own-pet) (empty).
