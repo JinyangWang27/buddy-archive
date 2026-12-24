@@ -45,7 +45,7 @@ With the binary installed and the hooks in place, type this at the prompt of a C
 /plugin install buddy --marketplace JinyangWang27/buddy
 ```
 
-The repository is private, so this needs read access to it and a git credential for github.com on your machine. From a checkout, `claude --plugin-dir claude-mod` works without installing.
+The repository is private, so this needs read access to it and a git credential for github.com on your machine. From a checkout, `claude --plugin-dir claude-mod` works without installing. Later changes arrive only when you [update the mod](docs/agent-integration.md#inside-claude-code).
 
 The pet appears above the prompt. `/pet-open` opens the most urgent bottle and goes to its session. `/pet` opens the pet in a side pane, and `/pet-band` hides or shows the one above the prompt. Read more about [what the mod shows and reads](docs/agent-integration.md#inside-claude-code).
 

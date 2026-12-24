@@ -336,6 +336,15 @@ Install the binary first, then the mod, at the prompt of a terminal session:
 
 The repository is private. This only works for people who can read it on GitHub, on a machine that already has a git credential for github.com, either an SSH key or `gh auth login` followed by `gh auth setup-git`. The install does not ask for one. Every Claude Code config directory needs its own install. To try a checkout without installing, run `claude --plugin-dir /path/to/buddy/claude-mod`.
 
+The mod has no version number of its own, so every commit to this repository counts as a new version. Claude Code does not fetch it by itself unless you turn on auto-update for the marketplace under `/plugin`. To update by hand:
+
+```sh
+claude plugin marketplace update buddy
+claude plugin update buddy@buddy
+```
+
+Then type `/reload-plugins` in sessions that are open, or start them again. Update the binary too. A newer binary with an older mod works, and so does the other way round, but each then shows only what both know.
+
 | Where | What it shows |
 | --- | --- |
 | Band above the prompt | The pet and one line per unopened bottle, waiting ones first and in bold. What does not fit is counted as `+2 more`. The finished bottle of the session itself is left out. Without bottles, it says how many sessions wait and work. The [level](#the-level) stands beside the button. |
