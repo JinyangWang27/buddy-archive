@@ -21,6 +21,7 @@ use crate::open::{self, Place};
 use crate::pane::Jumper;
 use crate::species::Species;
 use crate::store::{self, Reader, Store};
+use crate::strip::Tending;
 use crate::sync::Receiving;
 
 /// How often to look for new events.
@@ -34,7 +35,8 @@ const GRACE: Duration = Duration::from_millis(400);
 /// How long the guard may take to restore a terminal that might be frozen.
 const RESTORE: Duration = Duration::from_millis(100);
 
-pub fn run(species: Species) -> io::Result<()> {
+/// `is_strip` tells that Buddy opened this view beside agent sessions, so it leaves with them.
+pub fn run(species: Species, is_strip: bool) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return match write!(io::stdout(), "{}", report()) {
             // The reader left early, which is fine.
@@ -55,8 +57,11 @@ pub fn run(species: Species) -> io::Result<()> {
 
     let start = Instant::now();
     let mut watch = Watch::new(Store::from_env());
-    let jumper = Arc::clone(&watch.jumper);
-    let (guarded, asked) = (Arc::clone(&jumper), Arc::clone(&stop));
+    if is_strip && let Some(store) = Store::from_env() {
+        lock(&watch.helpers).tending = Tending::start(store, Arc::clone(&stop));
+    }
+    let helpers = Arc::clone(&watch.helpers);
+    let (guarded, asked) = (Arc::clone(&helpers), Arc::clone(&stop));
     thread::Builder::new().spawn(move || guard(&asked, &guarded))?;
     let mut view = |terminal: &mut ratatui::DefaultTerminal| -> io::Result<()> {
         while !stop.load(Ordering::Relaxed) {
@@ -89,7 +94,7 @@ pub fn run(species: Species) -> io::Result<()> {
     };
     if hung_up(&io::stdin()) {
         // The guard has not noticed yet. Restoring would fail and panic, as stderr is gone too.
-        lock(&jumper).stop();
+        lock(&helpers).stop();
         process::exit(0);
     }
     ratatui::restore();
@@ -98,7 +103,7 @@ pub fn run(species: Species) -> io::Result<()> {
 
 /// Ends the process when the loop cannot. Crossterm reads a closed terminal forever, waits for the
 /// rest of an incomplete key without a limit, and a frozen pane blocks drawing.
-fn guard(stop: &AtomicBool, jumper: &Mutex<Jumper>) {
+fn guard(stop: &AtomicBool, helpers: &Mutex<Helpers>) {
     let mut asked = None;
     let gone = loop {
         // Waiting in `poll` instead would miss a hangup on macOS once a key was pressed.
@@ -112,8 +117,8 @@ fn guard(stop: &AtomicBool, jumper: &Mutex<Jumper>) {
         }
     };
     // Kept locked until the end, so no other jump starts.
-    let mut jumper = lock(jumper);
-    jumper.stop();
+    let mut helpers = lock(helpers);
+    helpers.stop();
     if !gone {
         let (done, restored) = channel();
         // The blocked loop may hold stdout, so this may never finish.
@@ -141,8 +146,24 @@ pub fn hung_up<T>(_: &T) -> bool {
     false
 }
 
-fn lock(jumper: &Mutex<Jumper>) -> MutexGuard<'_, Jumper> {
-    jumper.lock().unwrap_or_else(PoisonError::into_inner)
+/// What runs commands of the terminal beside the loop.
+#[derive(Default)]
+struct Helpers {
+    jumper: Jumper,
+    /// Only in a strip.
+    tending: Option<Tending>,
+}
+
+impl Helpers {
+    /// Returns once none of their commands is left.
+    fn stop(&mut self) {
+        self.jumper.stop();
+        self.tending = None;
+    }
+}
+
+fn lock(helpers: &Mutex<Helpers>) -> MutexGuard<'_, Helpers> {
+    helpers.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn is_quit(key: KeyEvent) -> bool {
@@ -185,13 +206,13 @@ struct Watch {
     message: Option<(Vec<String>, f32)>,
     /// The event whose text was shown last.
     shown: Option<String>,
-    /// Shared with the guard, which has to stop a jump when the loop cannot.
-    jumper: Arc<Mutex<Jumper>>,
+    /// Shared with the guard, which has to stop them when the loop cannot.
+    helpers: Arc<Mutex<Helpers>>,
 }
 
 impl Drop for Watch {
     fn drop(&mut self) {
-        lock(&self.jumper).stop();
+        lock(&self.helpers).stop();
     }
 }
 
@@ -206,7 +227,7 @@ impl Watch {
             berths: Berths::default(),
             message: None,
             shown: None,
-            jumper: Arc::default(),
+            helpers: Arc::default(),
         }
     }
 
@@ -265,11 +286,11 @@ impl Watch {
             }
         };
         // An earlier jump must not pull the user away from this text, wherever it leads.
-        lock(&self.jumper).cancel();
+        lock(&self.helpers).jumper.cancel();
         self.shown = None;
         if let Ok(Some(opened)) = opened {
             if let Place::Pane(pane) = opened.place {
-                lock(&self.jumper).jump(pane);
+                lock(&self.helpers).jumper.jump(pane);
             }
             self.shown = Some(opened.event.id);
         }

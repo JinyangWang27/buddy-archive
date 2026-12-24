@@ -4,10 +4,8 @@
 //! for every transport. So is when it happens by itself: hooks and opened bottles send, views receive.
 
 use std::collections::BTreeMap;
-use std::env;
 use std::fs::File;
 use std::io::{self, ErrorKind, Write};
-use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -15,9 +13,8 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::value::{RawValue, to_raw_value};
-use signal_hook::consts::{SIGINT, SIGTERM};
-use signal_hook::flag;
 
+use crate::background::{self, cancelled_by_signals, leave_terminal};
 use crate::events::ago;
 use crate::git::{self, Git};
 use crate::store::{self, Store, is_device_id};
@@ -217,20 +214,6 @@ fn run_locked(store: &Store, lock: File) -> io::Result<()> {
     say(&outcome.text())
 }
 
-/// A signal ends the transport's command first, so that it never outlives this one.
-fn cancelled_by_signals() -> io::Result<Arc<AtomicBool>> {
-    let cancelled = Arc::new(AtomicBool::new(false));
-    for signal in [
-        SIGINT,
-        SIGTERM,
-        #[cfg(unix)]
-        signal_hook::consts::SIGHUP,
-    ] {
-        flag::register(signal, Arc::clone(&cancelled))?;
-    }
-    Ok(cancelled)
-}
-
 /// Who wants an attempt.
 #[derive(Clone, Copy, PartialEq)]
 enum Asker {
@@ -401,27 +384,11 @@ impl Receiving {
     }
 }
 
-/// The hidden command that `start` runs.
+/// The hidden command that `start` runs. It calls `background`.
 pub const BACKGROUND: &str = "background";
 
-/// Starts `background` in a process of its own that holds none of this one's pipes.
 fn start(store: &Store) {
-    let spawn = || -> io::Result<Child> {
-        let home = store.absolute_home()?;
-        Command::new(env::current_exe()?)
-            .args(["sync", BACKGROUND])
-            // It may outlive the directory this process was started in.
-            .current_dir(&home)
-            .env("BUDDY_HOME", home)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-    };
-    if let Ok(mut child) = spawn() {
-        // A view runs for days and must not collect dead processes. A hook just ends before this.
-        let _ = thread::Builder::new().spawn(move || child.wait());
-    }
+    background::start(store, &["sync", BACKGROUND]);
 }
 
 /// Syncs for as long as there is a reason to. At most one such process does so, and it prints nothing.
@@ -466,18 +433,6 @@ fn work(store: &Store, cancelled: &Arc<AtomicBool>) -> io::Result<()> {
             }
         }
     }
-}
-
-/// Moves this process to a session without a terminal, so that neither git nor ssh can ask anything in
-/// the middle of the user's work. Fails in a process that leads its group, which `start` never makes.
-#[cfg(unix)]
-fn leave_terminal() -> bool {
-    rustix::process::setsid().is_ok()
-}
-
-#[cfg(not(unix))]
-fn leave_terminal() -> bool {
-    true
 }
 
 /// Prints how sync is doing. Returns whether it is set up and the last attempt, if any, worked.
@@ -535,7 +490,7 @@ impl Status {
     }
 }
 
-fn say(text: &str) -> io::Result<()> {
+pub fn say(text: &str) -> io::Result<()> {
     match writeln!(io::stdout(), "{text}") {
         // The reader left early, which is fine.
         Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),

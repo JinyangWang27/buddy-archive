@@ -1,3 +1,4 @@
+mod background;
 mod beach;
 mod events;
 mod frames;
@@ -6,8 +7,10 @@ mod hook;
 mod open;
 mod pane;
 mod pet;
+mod rex;
 mod species;
 mod store;
+mod strip;
 mod sync;
 mod watch;
 
@@ -33,6 +36,9 @@ enum Command {
         // shortcut: read this from storage once `buddy hatch` exists
         #[arg(long, value_enum, default_value_t = Species::Sprout)]
         species: Species,
+        /// Leave when no agent session is left in this window. The strip runs this.
+        #[arg(long, hide = true)]
+        strip: bool,
     },
     /// Open the most urgent bottle and go to its session, like Enter in `buddy watch`. Answers with
     /// one JSON object.
@@ -67,6 +73,12 @@ enum Command {
         #[command(subcommand)]
         action: Option<SyncAction>,
     },
+    /// Let `buddy watch` open by itself in a small pane below agent sessions, once per window. Only in
+    /// Rex. Without a subcommand, print whether it does.
+    Strip {
+        #[command(subcommand)]
+        action: Option<StripAction>,
+    },
     /// Record one agent hook payload from stdin. The host is `claude` or `codex`.
     Hook {
         // Accept anything. A usage error exits with 2, which tells the host to block.
@@ -95,6 +107,19 @@ enum SyncAction {
     /// What hooks and views start. Prints nothing.
     #[command(name = sync::BACKGROUND, hide = true)]
     Background,
+}
+
+#[derive(Subcommand)]
+enum StripAction {
+    /// Open strips from now on, also in windows where you closed one.
+    On,
+    /// Open no strips. Those that are open close within seconds.
+    Off,
+    /// Print whether strips open.
+    Status,
+    /// What hooks start. Prints nothing.
+    #[command(name = strip::OPEN, hide = true)]
+    Open,
 }
 
 /// IDs are only compared, and yet nothing but an ID gets in.
@@ -139,9 +164,22 @@ fn sync(action: Option<SyncAction>) -> io::Result<()> {
     }
 }
 
+fn strip(action: Option<StripAction>) -> io::Result<()> {
+    let store = Store::from_env().ok_or_else(|| io::Error::other("no home directory"))?;
+    match action {
+        None | Some(StripAction::Status) => strip::status(&store),
+        Some(StripAction::On) => strip::on(&store),
+        Some(StripAction::Off) => strip::off(&store),
+        Some(StripAction::Open) => {
+            strip::open(&store);
+            Ok(())
+        }
+    }
+}
+
 fn main() -> io::Result<()> {
     match Cli::parse().command {
-        Command::Watch { species } => watch::run(species),
+        Command::Watch { species, strip } => watch::run(species, strip),
         Command::Open { from, after } => {
             open::run(from.as_deref(), after.as_deref());
             Ok(())
@@ -159,6 +197,13 @@ fn main() -> io::Result<()> {
         Command::Sync { action } => {
             if let Err(e) = sync(action) {
                 let _ = writeln!(io::stderr(), "buddy sync: {e}");
+                process::exit(1);
+            }
+            Ok(())
+        }
+        Command::Strip { action } => {
+            if let Err(e) = strip(action) {
+                let _ = writeln!(io::stderr(), "buddy strip: {e}");
                 process::exit(1);
             }
             Ok(())
