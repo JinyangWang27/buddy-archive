@@ -933,3 +933,40 @@ fn opening_from_several_sessions_at_once_loses_nothing() {
         "Levey is enjoying the sunshine on the beach.\n"
     );
 }
+
+#[test]
+fn a_sync_that_starts_by_itself_has_no_terminal() {
+    let desk = Desk::new(OWN, &tmux_pane("%12"));
+    // Both are started by the same view. Only what syncs must be unable to ask the user something.
+    for name in ["tmux", "git"] {
+        let seen = desk.path(name);
+        let look = "if (: </dev/tty) 2>/dev/null; then echo terminal; else echo none; fi";
+        desk.stub(name, &format!("{look} >>'{}'", seen.display()));
+    }
+    let setup = r#"{"transport":"git","url":"/nowhere/remote.git"}"#;
+    fs::write(desk.path("home/sync.json"), setup).unwrap();
+    let (home, bin) = (desk.path("home"), desk.path("bin"));
+    let (mut child, _tty, mut keys) = spawn_watch(&home, &bin, true);
+    let output = read_in_background(keys.try_clone().unwrap());
+    assert!(wait_for(&output, b"\x1b[?1049h"), "never drew the view");
+    keys.write_all(b"\r").unwrap();
+    assert!(wait_for(&output, TOLD.as_bytes()));
+    let seen = |name: &str| fs::read_to_string(desk.path(name)).unwrap_or_default();
+    let deadline = Instant::now() + LIMIT;
+    while (seen("tmux").is_empty() || !desk.calls().iter().any(|call| call.contains("|push|")))
+        && Instant::now() < deadline
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    keys.write_all(b"q").unwrap();
+    assert!(wait(&mut child).success());
+    // Ends what still waits.
+    fs::remove_file(desk.path("home/sync.json")).unwrap();
+    let lock = File::open(desk.path("home/sync-background.lock")).unwrap();
+    while lock.try_lock().is_err() && Instant::now() < deadline + LIMIT {
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(seen("tmux"), "terminal\n");
+    let git = seen("git");
+    assert!(git.contains("none") && !git.contains("terminal"), "{git}");
+}

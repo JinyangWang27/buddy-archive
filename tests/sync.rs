@@ -1,21 +1,72 @@
 //! Runs the real binary with real git against repositories in temporary directories.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Mutex, PoisonError};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
 const OTHER: &str = "00000000-0000-4000-8000-00000000000b";
 
+/// How long anything that happens in the background may take.
+const LIMIT: Duration = Duration::from_secs(20);
+
+/// Every process starts here, one at a time. Otherwise one could inherit the pipe of another that is
+/// just being made, and a background process would keep it open.
+fn spawn(command: &mut Command) -> Child {
+    static SPAWNING: Mutex<()> = Mutex::new(());
+    let _alone = SPAWNING.lock().unwrap_or_else(PoisonError::into_inner);
+    command.spawn().unwrap()
+}
+
+fn output(command: &mut Command) -> Output {
+    spawn(command).wait_with_output().unwrap()
+}
+
+fn wait_until(what: &str, mut holds: impl FnMut() -> bool) {
+    let start = Instant::now();
+    while !holds() {
+        assert!(start.elapsed() < LIMIT, "waited in vain: {what}");
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A place with an empty bare repository and room for devices.
 struct World {
     dir: TempDir,
+}
+
+impl Drop for World {
+    /// Leaves no background process behind. Without a setup, each of them ends.
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.dir.path().join("hold"));
+        let entries = fs::read_dir(self.dir.path()).unwrap();
+        let homes: Vec<PathBuf> = entries.map(|entry| entry.unwrap().path()).collect();
+        for home in &homes {
+            let _ = fs::remove_file(home.join("sync.json"));
+        }
+        let start = Instant::now();
+        while homes.iter().any(|home| is_syncing(home)) {
+            if start.elapsed() > LIMIT {
+                assert!(thread::panicking(), "a background sync does not end");
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// Whether a background process works for this data directory.
+fn is_syncing(home: &Path) -> bool {
+    fs::File::open(home.join("sync-background.lock")).is_ok_and(|lock| lock.try_lock().is_err())
 }
 
 impl World {
@@ -60,7 +111,7 @@ impl World {
 
     fn git(&self, args: &[&str], input: &[u8]) -> String {
         let mut command = self.isolated("git");
-        let mut child = command.args(args).stdin(Stdio::piped()).spawn().unwrap();
+        let mut child = spawn(command.args(args).stdin(Stdio::piped()));
         child.stdin.take().unwrap().write_all(input).unwrap();
         let output = child.wait_with_output().unwrap();
         let errors = String::from_utf8_lossy(&output.stderr);
@@ -101,6 +152,7 @@ impl World {
         Device {
             world: self,
             home: self.dir.path().join(name),
+            path: std::env::var_os("PATH").unwrap(),
         }
     }
 }
@@ -108,6 +160,8 @@ impl World {
 struct Device<'a> {
     world: &'a World,
     home: PathBuf,
+    /// Where its programs are found.
+    path: OsString,
 }
 
 impl Device<'_> {
@@ -116,12 +170,15 @@ impl Device<'_> {
         for name in ["REX_BLOCK", "REX_SERVER", "TMUX_PANE", "TMUX"] {
             command.env_remove(name);
         }
-        command.args(args).env("BUDDY_HOME", &self.home);
+        command
+            .args(args)
+            .env("BUDDY_HOME", &self.home)
+            .env("PATH", &self.path);
         command
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        self.command(args).output().unwrap()
+        output(&mut self.command(args))
     }
 
     /// Runs a command that must succeed without a complaint. Returns what it printed.
@@ -143,7 +200,21 @@ impl Device<'_> {
         self.ok(&["sync", "git", remote.to_str().unwrap()])
     }
 
+    /// Records an event as if sync were not set up, so that nothing happens by itself.
     fn ask(&self, session: &str) {
+        let (setup, away) = (self.home.join("sync.json"), self.home.join("away"));
+        let is_set_up = setup.exists();
+        if is_set_up {
+            fs::rename(&setup, &away).unwrap();
+        }
+        self.hook(session);
+        if is_set_up {
+            fs::rename(&away, &setup).unwrap();
+        }
+    }
+
+    /// Runs a hook as an agent does. Returns once both of its pipes are closed.
+    fn hook(&self, session: &str) {
         let payload = json!({
             "hook_event_name": "Notification",
             "notification_type": "permission_prompt",
@@ -151,12 +222,13 @@ impl Device<'_> {
             "cwd": format!("/tmp/{session}"),
         });
         let mut command = self.command(&["hook", "claude"]);
-        let mut child = command.stdin(Stdio::piped()).spawn().unwrap();
+        let mut child = spawn(command.stdin(Stdio::piped()));
         let mut stdin = child.stdin.take().unwrap();
         stdin.write_all(payload.to_string().as_bytes()).unwrap();
         drop(stdin);
         let output = child.wait_with_output().unwrap();
-        assert!(output.status.success() && output.stderr.is_empty());
+        assert!(output.status.success());
+        assert!(output.stdout.is_empty() && output.stderr.is_empty());
     }
 
     /// The bottles as `buddy watch` lists them.
@@ -450,7 +522,7 @@ fn another_address_forgets_what_the_first_repository_held() {
     world.repository("second.git");
     // A relative path is remembered for runs that start elsewhere.
     let mut switch = a.command(&["sync", "git", "second.git"]);
-    let output = switch.current_dir(world.dir.path()).output().unwrap();
+    let output = output(switch.current_dir(world.dir.path()));
     assert!(output.status.success());
     let said = String::from_utf8(output.stdout).unwrap();
     assert!(
@@ -499,7 +571,7 @@ fn remotes_and_push_settings_of_the_user_send_nothing_elsewhere() {
     fs::write(&config, text).unwrap();
     let sync = |device: &Device, args: &[&str]| {
         let mut command = device.command(args);
-        let output = command.env("GIT_CONFIG_GLOBAL", &config).output().unwrap();
+        let output = output(command.env("GIT_CONFIG_GLOBAL", &config));
         let errors = String::from_utf8(output.stderr).unwrap();
         assert!(output.status.success() && errors.is_empty(), "{errors}");
     };
@@ -593,14 +665,14 @@ fn git_opens_no_window_for_a_password_but_uses_credential_helpers() {
         isolate(&mut git, variable);
         git.args(["ls-remote", "ssh://events/a"])
             .env("GIT_TERMINAL_PROMPT", "0");
-        assert!(!git.output().unwrap().status.success());
+        assert!(!output(&mut git).status.success());
         assert!(marker.exists(), "{variable:?}: git did not ask");
         fs::remove_file(&marker).unwrap();
         while logins.try_recv().is_ok() {}
 
         let mut sync = a.command(&["sync", "git", "ssh://events/a"]);
         isolate(&mut sync, variable);
-        let errors = failure(sync.output().unwrap());
+        let errors = failure(output(&mut sync));
         assert!(errors.contains("could not read Username"), "{errors}");
         assert!(!marker.exists(), "{variable:?}: a program was asked");
         assert!(logins.try_recv().is_err());
@@ -613,7 +685,7 @@ fn git_opens_no_window_for_a_password_but_uses_credential_helpers() {
     fs::write(&config, format!("{rewrite}{core}{helper}")).unwrap();
     let mut sync = a.command(&["sync"]);
     isolate(&mut sync, Some("GIT_ASKPASS"));
-    failure(sync.output().unwrap());
+    failure(output(&mut sync));
     assert!(!marker.exists());
     // `me:pw`
     assert_eq!(logins.try_recv().unwrap(), "Basic bWU6cHc=");
@@ -633,7 +705,7 @@ fn the_ssh_command_of_the_user_runs_and_is_told_to_open_no_window() {
         ),
     );
     let mut sync = a.command(&["sync", "git", "git@events.invalid:a.git"]);
-    failure(sync.env("GIT_SSH_COMMAND", &ssh).output().unwrap());
+    failure(output(sync.env("GIT_SSH_COMMAND", &ssh)));
     let seen = fs::read_to_string(seen).unwrap();
     assert!(
         seen.starts_with("never ") && seen.contains("git@events.invalid"),
@@ -645,7 +717,6 @@ fn the_ssh_command_of_the_user_runs_and_is_told_to_open_no_window() {
 #[test]
 fn a_signal_ends_the_sync_and_what_git_started() {
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
-    use std::time::{Duration, Instant};
     let world = World::new();
     let a = world.device("a");
     let (ssh, seen) = (world.dir.path().join("ssh"), world.dir.path().join("seen"));
@@ -659,7 +730,7 @@ fn a_signal_ends_the_sync_and_what_git_started() {
     );
     for signal in [Signal::TERM, Signal::INT, Signal::HUP] {
         let mut sync = a.command(&["sync", "git", "git@events.invalid:a.git"]);
-        let child = sync.env("GIT_SSH_COMMAND", &ssh).spawn().unwrap();
+        let child = spawn(sync.env("GIT_SSH_COMMAND", &ssh));
         let start = Instant::now();
         let id = loop {
             let id = fs::read_to_string(&seen).unwrap_or_default();
@@ -698,7 +769,7 @@ fn failures_are_one_line_and_cost_nothing() {
 
     let mut without_git = a.command(&["sync"]);
     without_git.env("PATH", world.dir.path().join("person"));
-    let errors = failure(without_git.output().unwrap());
+    let errors = failure(output(&mut without_git));
     assert!(errors.contains("git was not found"), "{errors}");
     assert_eq!(a.log(&a.id()), own);
 }
@@ -714,7 +785,12 @@ fn a_second_run_does_not_mix_with_the_first() {
     for args in [&["sync"][..], &["sync", "off"]] {
         assert!(a.fails(args).contains("another `buddy sync` is running"));
     }
-    drop(lock);
+    // One that is about to end is waited for.
+    thread::scope(|scope| {
+        scope.spawn(|| a.ok(&["sync"]));
+        thread::sleep(Duration::from_millis(500));
+        drop(lock);
+    });
     a.ok(&["sync"]);
 }
 
@@ -732,9 +808,416 @@ fn the_settings_of_a_surrounding_git_command_do_not_matter() {
         .env("GIT_OBJECT_DIRECTORY", other.join("objects"))
         .env("GIT_AUTHOR_NAME", "Someone Real")
         .env("GIT_COMMITTER_EMAIL", "someone@example.com");
-    let output = sync.output().unwrap();
+    let output = output(&mut sync);
     assert!(output.status.success());
     let format = "--format=%an %ae %cn %ce";
     let who = world.on_remote(&["log", format, &a.branch()], b"");
     assert_eq!(who, "Buddy buddy@localhost Buddy buddy@localhost");
+}
+
+/// Git as the devices in these tests find it. It notes each fetch, holds it while the file `hold`
+/// exists, and notes when two commands run at once.
+#[cfg(unix)]
+struct Git {
+    dir: PathBuf,
+}
+
+#[cfg(unix)]
+impl Git {
+    fn new(world: &World) -> Self {
+        let dir = world.dir.path().to_path_buf();
+        fs::create_dir(dir.join("bin")).unwrap();
+        let path = std::env::var_os("PATH").unwrap();
+        let real = std::env::split_paths(&path).map(|dir| dir.join("git"));
+        let real = real.into_iter().find(|git| git.is_file()).unwrap();
+        let text = format!(
+            "dir='{}'\n\
+             mkdir \"$dir/busy\" || echo x >> \"$dir/overlaps\"\n\
+             case \" $* \" in *' fetch '*)\n\
+             echo x >> \"$dir/fetches\"\n\
+             while [ -e \"$dir/hold\" ]; do /bin/sleep 0.02; done;;\n\
+             esac\n\
+             '{}' \"$@\"\nstatus=$?\n/bin/rmdir \"$dir/busy\"\nexit $status",
+            dir.display(),
+            real.display()
+        );
+        script(&dir.join("bin/git"), &text);
+        Self { dir }
+    }
+
+    /// A device that uses this git. Only one may, or two devices would count as an overlap.
+    fn device<'a>(&self, world: &'a World, name: &str) -> Device<'a> {
+        let mut device = world.device(name);
+        let old = device.path.clone();
+        let paths = [self.dir.join("bin")]
+            .into_iter()
+            .chain(std::env::split_paths(&old));
+        device.path = std::env::join_paths(paths).unwrap();
+        device
+    }
+
+    fn hold(&self) {
+        fs::write(self.dir.join("hold"), "").unwrap();
+    }
+
+    fn let_go(&self) {
+        fs::remove_file(self.dir.join("hold")).unwrap();
+    }
+
+    fn fetches(&self) -> usize {
+        fs::read(self.dir.join("fetches")).map_or(0, |text| text.len() / 2)
+    }
+
+    fn overlapped(&self) -> bool {
+        self.dir.join("overlaps").exists()
+    }
+}
+
+impl World {
+    /// Whether the remote holds an event of this session, or one that opened a bottle.
+    fn holds(&self, device: &Device, text: &str) -> bool {
+        self.branches().contains(&device.branch())
+            && self
+                .on_remote(&["show", &format!("{}:events.jsonl", device.branch())], b"")
+                .contains(text)
+    }
+}
+
+impl Device<'_> {
+    /// Waits until everything that was asked for is done.
+    fn settle(&self) {
+        wait_until("a quiet background", || {
+            !self.home.join("sync.wanted").exists() && !is_syncing(&self.home)
+        });
+    }
+
+    fn record(&self) -> Value {
+        let text = fs::read(self.home.join("sync-status.json")).unwrap();
+        serde_json::from_slice(&text).unwrap()
+    }
+
+    /// Makes it look as if this many attempts had failed, the last one now.
+    fn pretend_failures(&self, count: u64) {
+        let mut record = self.record();
+        record["failures"] = json!(count);
+        let draft = self.home.join("pretended");
+        fs::write(&draft, record.to_string()).unwrap();
+        fs::rename(&draft, self.home.join("sync-status.json")).unwrap();
+    }
+
+    /// Makes the last attempt look this much older. This stands in for the time that passes, so that
+    /// Buddy needs no setting for its intervals.
+    fn age(&self, seconds: u64) {
+        let mut record = self.record();
+        record["attempt"] = json!(record["attempt"].as_u64().unwrap() - seconds * 1000);
+        let draft = self.home.join("aged");
+        fs::write(&draft, record.to_string()).unwrap();
+        fs::rename(&draft, self.home.join("sync-status.json")).unwrap();
+    }
+}
+
+#[test]
+fn an_event_is_sent_by_itself_and_so_is_the_next_one() {
+    let world = World::new();
+    let a = world.device("a");
+    a.set_up();
+    for session in ["web", "api"] {
+        a.hook(session);
+        wait_until(session, || world.holds(&a, session));
+    }
+    a.settle();
+    assert!(a.ok(&["sync"]).contains("log was unchanged"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hook_waits_neither_for_git_nor_with_its_pipes() {
+    let world = World::new();
+    let git = Git::new(&world);
+    let a = git.device(&world, "a");
+    a.set_up();
+    git.hold();
+    let before = git.fetches();
+    let start = Instant::now();
+    a.hook("web");
+    let took = start.elapsed();
+    wait_until("a fetch", || git.fetches() > before);
+    // Another one while the first still runs.
+    let start = Instant::now();
+    a.hook("api");
+    let took = took.max(start.elapsed());
+    assert!(took < Duration::from_secs(3), "{took:?}");
+    assert!(is_syncing(&a.home));
+    git.let_go();
+    wait_until("both events", || world.holds(&a, "api"));
+    assert!(world.holds(&a, "web"));
+}
+
+#[cfg(unix)]
+#[test]
+fn requests_during_a_sync_make_exactly_one_more_follow() {
+    let world = World::new();
+    let git = Git::new(&world);
+    let a = git.device(&world, "a");
+    a.set_up();
+    git.hold();
+    let before = git.fetches();
+    a.hook("first");
+    wait_until("the first fetch", || git.fetches() == before + 1);
+    let sessions = ["one", "two", "three", "four"];
+    thread::scope(|scope| {
+        for session in sessions {
+            let a = &a;
+            scope.spawn(move || a.hook(session));
+        }
+    });
+    assert_eq!(git.fetches(), before + 1);
+    git.let_go();
+    a.settle();
+    assert_eq!(git.fetches(), before + 2);
+    assert!(!git.overlapped());
+    assert!(sessions.iter().all(|session| world.holds(&a, session)));
+}
+
+/// What `buddy frames` says about the bottles, for as long as this lives.
+struct Stream {
+    child: Child,
+    states: Receiver<String>,
+}
+
+impl Drop for Stream {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Stream {
+    fn start(device: &Device) -> Self {
+        let mut child = spawn(&mut device.command(&["frames"]));
+        let lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let (sender, states) = channel();
+        thread::spawn(move || {
+            for line in lines.map_while(Result::ok) {
+                if line.contains(r#""type":"state""#) && sender.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { child, states }
+    }
+
+    fn wait_for(&self, what: &str, wanted: impl Fn(&str) -> bool) {
+        let start = Instant::now();
+        while let Some(left) = LIMIT.checked_sub(start.elapsed()) {
+            match self.states.recv_timeout(left) {
+                Ok(state) if wanted(&state) => return,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        panic!("the stream never showed {what}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn views_receive_by_themselves_and_an_opened_bottle_disappears_elsewhere() {
+    let world = World::new();
+    let git = Git::new(&world);
+    let (a, b) = (git.device(&world, "a"), world.device("b"));
+    a.set_up();
+    b.set_up();
+    let before = git.fetches();
+    // As many as there are Claude Code sessions.
+    let streams = [(); 4].map(|()| Stream::start(&a));
+    for stream in &streams {
+        stream.wait_for("the beach", |state| !state.contains("web"));
+    }
+    b.hook("web");
+    wait_until("the event", || world.holds(&b, "web"));
+    // The last sync is recent, so nobody asked for another one.
+    assert_eq!(git.fetches(), before);
+    a.age(30);
+    for stream in &streams {
+        stream.wait_for("the bottle", |state| state.contains("web"));
+    }
+    a.settle();
+    assert_eq!(git.fetches(), before + 1);
+
+    let stream = Stream::start(&b);
+    stream.wait_for("the bottle", |state| state.contains("web"));
+    a.ok(&["open"]);
+    wait_until("the opened bottle", || world.holds(&a, "opened"));
+    b.settle();
+    b.age(30);
+    stream.wait_for("an empty beach", |state| !state.contains("· web ·"));
+    b.settle();
+    assert!(!git.overlapped());
+}
+
+#[cfg(unix)]
+#[test]
+fn without_a_setup_nothing_starts_and_nothing_is_written() {
+    let world = World::new();
+    let git = Git::new(&world);
+    let a = git.device(&world, "a");
+    let said = a.run(&["sync", "status"]);
+    assert_eq!(said.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&said.stdout).contains("not set up"));
+    assert!(!a.home.exists());
+    a.hook("web");
+    let stream = Stream::start(&a);
+    stream.wait_for("the bottle", |state| state.contains("web"));
+    a.ok(&["open"]);
+    stream.wait_for("an empty beach", |state| !state.contains("· web ·"));
+    a.ok(&["sync", "background"]);
+    assert_eq!(files(&a.home), ["device-id", "events"]);
+    assert!(!git.dir.join("fetches").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn failures_are_told_by_the_status_and_make_attempts_rare() {
+    let world = World::new();
+    let git = Git::new(&world);
+    let a = git.device(&world, "a");
+    a.set_up();
+    let said = a.ok(&["sync", "status"]);
+    let remote = world.remote();
+    let expected = format!(
+        "Sync is set up with {}.\nIt last worked just now.\n",
+        remote.display()
+    );
+    assert_eq!(said, expected);
+
+    let away = world.dir.path().join("away.git");
+    fs::rename(&remote, &away).unwrap();
+    let before = git.fetches();
+    let failures = |count| {
+        wait_until("a failure", || a.record()["failures"] == count);
+        assert_eq!(git.fetches() as u64, before as u64 + count);
+    };
+    a.hook("web");
+    failures(1);
+    let said = a.run(&["sync", "status"]);
+    assert_eq!(said.status.code(), Some(1));
+    let said = String::from_utf8(said.stdout).unwrap();
+    assert!(said.contains("It last worked just now."), "{said}");
+    let failed = "The latest attempt failed just now: git fetch failed: ";
+    assert!(said.contains(failed), "{said}");
+
+    // The next event does not make git start. The one that waits goes on when the time has come.
+    a.hook("api");
+    thread::sleep(Duration::from_secs(1));
+    failures(1);
+    a.age(30);
+    failures(2);
+    a.age(30);
+    thread::sleep(Duration::from_secs(1));
+    failures(2);
+    a.age(30);
+    failures(3);
+    // From the longest pause on nobody waits, and yet the request is kept.
+    let mut record = a.record();
+    record["failures"] = json!(6);
+    fs::write(a.home.join("sync-status.json"), record.to_string()).unwrap();
+    wait_until("the end of the process", || !is_syncing(&a.home));
+    a.hook("docs");
+    assert!(a.home.join("sync.wanted").exists());
+
+    // The user does not have to wait, and starts over also when it fails again.
+    assert!(a.fails(&["sync"]).contains("git fetch failed"));
+    assert_eq!(a.record()["failures"], 1);
+    fs::rename(&away, &remote).unwrap();
+    assert!(a.ok(&["sync"]).contains("log was sent"));
+    assert_eq!(a.ok(&["sync", "status"]), expected);
+    a.settle();
+    a.hook("last");
+    wait_until("the next event", || world.holds(&a, "last"));
+    assert!(!git.overlapped());
+}
+
+#[test]
+fn the_status_never_shows_or_keeps_a_login() {
+    let world = World::new();
+    let a = world.device("a");
+    a.ask("web");
+    // Nothing listens on this port of this machine.
+    let url = "https://me:t0ken@127.0.0.1:1/x.git";
+    a.fails(&["sync", "git", url]);
+    let said = String::from_utf8(a.run(&["sync", "status"]).stdout).unwrap();
+    assert!(said.starts_with("Sync is set up with https://127.0.0.1:1/x.git.\n"));
+    assert!(said.contains("It has not worked yet."), "{said}");
+    let record = a.record().to_string();
+    assert!(!said.contains("t0ken") && !record.contains("t0ken"));
+    a.ok(&["sync", "off"]);
+    assert_eq!(files(&a.home), ["device-id", "events", "sync.lock"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_that_a_failed_sync_by_hand_took_is_tried_again() {
+    let world = World::new();
+    let git = Git::new(&world);
+    let a = git.device(&world, "a");
+    a.set_up();
+    // A pause that is long enough for all that follows.
+    a.pretend_failures(1);
+    a.hook("web");
+    wait_until("a process that waits", || is_syncing(&a.home));
+    git.hold();
+    let before = git.fetches();
+    let by_hand = spawn(&mut a.command(&["sync"]));
+    wait_until("the sync by hand", || git.fetches() > before);
+    // It took the request, so nothing is left to wait for.
+    wait_until("the end of the process", || !is_syncing(&a.home));
+    let (remote, away) = (world.remote(), world.dir.path().join("away.git"));
+    fs::rename(&remote, &away).unwrap();
+    git.let_go();
+    assert!(failure(by_hand.wait_with_output().unwrap()).contains("git fetch failed"));
+    fs::rename(&away, &remote).unwrap();
+    wait_until("another process that waits", || is_syncing(&a.home));
+    assert!(!world.holds(&a, "web"));
+    a.age(30);
+    wait_until("the event", || world.holds(&a, "web"));
+    a.settle();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_sync_by_hand_does_not_hide_the_last_failure() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let world = World::new();
+    let git = Git::new(&world);
+    let a = git.device(&world, "a");
+    a.set_up();
+    let (remote, away) = (world.remote(), world.dir.path().join("away.git"));
+    fs::rename(&remote, &away).unwrap();
+    a.fails(&["sync"]);
+    a.pretend_failures(3);
+    let failed = a.record();
+    git.hold();
+    let before = git.fetches();
+    let by_hand = spawn(&mut a.command(&["sync"]));
+    wait_until("the sync by hand", || git.fetches() > before);
+    let shows_failure = || {
+        let output = a.run(&["sync", "status"]);
+        assert_eq!(output.status.code(), Some(1));
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert!(said.contains("git fetch failed: "), "{said}");
+        for key in ["failures", "failed", "error", "success"] {
+            assert_eq!(a.record()[key], failed[key], "{key}");
+        }
+    };
+    // Neither while it runs nor after it was stopped.
+    shows_failure();
+    kill_process(Pid::from_child(&by_hand), Signal::INT).unwrap();
+    assert!(failure(by_hand.wait_with_output().unwrap()).contains("stopped by a signal"));
+    shows_failure();
+
+    git.let_go();
+    fs::rename(&away, &remote).unwrap();
+    a.ok(&["sync"]);
+    assert!(!a.ok(&["sync", "status"]).contains("failed"));
 }

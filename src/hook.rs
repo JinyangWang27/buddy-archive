@@ -9,6 +9,7 @@ use serde::Deserialize;
 use crate::events::{Event, Kind, SCHEMA, work_is_news};
 use crate::pane::Pane;
 use crate::store::{self, Store};
+use crate::sync;
 
 /// The only fields Buddy reads. Prompts, messages and tool input are never kept.
 #[derive(Deserialize)]
@@ -145,6 +146,7 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
         session: payload.session_id.clone(),
         kind,
     })?;
+    sync::request(&store);
     pane?;
     Ok(())
 }

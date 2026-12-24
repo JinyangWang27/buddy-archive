@@ -20,6 +20,7 @@ use crate::events::State;
 use crate::pet::{self, Mood, Pet};
 use crate::species::{Look, Species};
 use crate::store::{self, Store};
+use crate::sync::Receiving;
 use crate::watch::hung_up;
 
 /// Version of the messages. A reader refuses one it does not know.
@@ -173,10 +174,16 @@ fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result
     }
     let start = Instant::now();
     let mut reader = store.as_ref().map(Store::reader);
+    let mut receiving = Receiving::default();
     let mut state = State::default();
     let (mut mood, mut last_news) = (Mood::Idle, None);
     for tick in 0_u32.. {
         let now = store::now();
+        if tick % POLL == 0
+            && let Some(store) = &store
+        {
+            receiving.keep_up(store);
+        }
         if tick % POLL == 0
             && let Some(reader) = &mut reader
             && reader.poll()

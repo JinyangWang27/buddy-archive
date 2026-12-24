@@ -1,6 +1,6 @@
 # Architecture
 
-Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames` and `buddy open` read them, and no process runs in between. `buddy sync` exchanges copies of them with other devices. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`.
+Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames` and `buddy open` read them, and no service runs in between. If [sync](sync.md) is set up, hooks and views start short background runs of `buddy sync`, which exchange copies of the logs with other devices. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`.
 
 ```mermaid
 flowchart LR
@@ -8,6 +8,10 @@ flowchart LR
     Hook -->|append| Own[events/this-device.jsonl]
     Own --> Fold[Fold]
     Own -->|copy| Sync[buddy sync]
+    Hook -.->|starts| Sync
+    Watch -.->|starts| Sync
+    Frames -.->|starts| Sync
+    Open -.->|starts| Sync
     Sync <-->|git| Remote[private repository]
     Sync -->|checked copy| Other
     Other[events/other-device.jsonl] --> Fold
@@ -29,10 +33,10 @@ flowchart LR
 | --- | --- | --- |
 | domain | `events` | Event types, the fold, what to open next and every time limit. Time and IDs come from outside. |
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
-| infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, files of a pet and clock. |
+| infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, request and record, files of a pet and clock. |
 | infrastructure | `pane` | Recognize the terminal pane, check that it is the host's own and run the terminal's commands to focus it. |
 | infrastructure | `git` | The [git transport](sync.md#the-git-transport). Run `git` with deadlines in a repository of its own. |
-| application | `sync` | The [exchange](sync.md#the-contract-of-a-transport) that every transport shares, its trait and the commands of `buddy sync`. |
+| application | `sync` | The [exchange](sync.md#the-contract-of-a-transport) that every transport shares, its trait, the commands of `buddy sync`, and [when it runs by itself](sync.md#syncing-by-itself). Hooks and views ask for a sync here. |
 | application | `open` | Open the next bottle and find its pane, shared by `buddy watch` and `buddy open`. Also the JSON answer of `buddy open`. |
 | presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. The hosts share one handler and differ in their event names and in when a pane counts. |
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
@@ -50,12 +54,15 @@ Introduce a trait where substitution or testing needs one. The only one is `Tran
 | --- | --- | --- |
 | `device-id` | Random ID, created when it is first needed | Never |
 | `device-name` | The name set with `buddy device-name`. If it is missing or invalid, the name is `device-` and the first four characters of the device ID. | Only the name, as the [label](sync.md#labels) of events |
-| `events/<device-id>.jsonl` | One [event](domain-model.md#events) per line. This device appends only to its own. The others are [copies that arrived](sync.md#the-contract-of-a-transport), replaced as a whole. | A copy of its own, with `buddy sync` |
+| `events/<device-id>.jsonl` | One [event](domain-model.md#events) per line. This device appends only to its own. The others are [copies that arrived](sync.md#the-contract-of-a-transport), replaced as a whole. | A copy of its own, if sync is set up |
 | `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events | Never |
 | `panes.lock` | Empty, held while a hook replaces `panes.json` | Never |
 | `sync.json` | The transport and its address, which can hold a token. Only the user may read it. | Never |
 | `sync/git/` | A bare repository for the [git transport](sync.md#the-git-transport). It can be fetched again. | Only this device's branch |
-| `sync.lock` | Empty, held while `buddy sync` runs | Never |
+| `sync.lock` | Empty, held during a sync | Never |
+| `sync.wanted` | Empty, there while something recorded here waits to be sent | Never |
+| `sync-background.lock` | Empty, held by the one process that syncs in the background | Never |
+| `sync-status.json` | When the last sync was tried and when it last worked, how many failed since, and the last reason. Never the address. Only the user may read it. | Never |
 | `pets/<id>/` | A [pet of your own](agent-integration.md#your-own-pet), `pet.json` and its sprite sheet. Buddy only reads it. | Never |
 
 An append is a single write to a file opened in append mode, so lines from concurrent hooks stay whole. If an earlier write was cut off, the next one starts on a new line. [Decision 004](decisions/004-event-logs.md) records the merge rules.
@@ -78,7 +85,7 @@ SIGINT, SIGTERM and SIGHUP end the view and restore the terminal. When its termi
 
 ## The stream
 
-`buddy frames` looks at the event logs every 250 ms like `buddy watch`, and at the pet every 125 ms. It writes a line only when one of them changed. The [format](agent-integration.md#the-stream) is versioned. A [pet of your own](agent-integration.md#your-own-pet) is read once at the start, and each of its pictures is sent once. The command opens no bottles and writes no files.
+`buddy frames` looks at the event logs every 250 ms like `buddy watch`, and at the pet every 125 ms. It writes a line only when one of them changed. The [format](agent-integration.md#the-stream) is versioned. A [pet of your own](agent-integration.md#your-own-pet) is read once at the start, and each of its pictures is sent once. The command opens no bottles and writes no files. If sync is set up, it starts [background syncs](sync.md#syncing-by-itself), which do write.
 
 It runs for as long as someone reads. It ends with success when:
 
@@ -110,3 +117,4 @@ An MCP process lives for its client connection. No always-on service is required
 - [005 — The pet inside Claude Code](decisions/005-pet-inside-claude-code.md)
 - [006 — Your own pet](decisions/006-your-own-pet.md)
 - [007 — Sync transports](decisions/007-sync-transports.md)
+- [008 — Who runs sync](decisions/008-who-runs-sync.md)

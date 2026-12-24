@@ -12,6 +12,7 @@ use signal_hook::flag;
 use crate::events::{Event, Kind, Next, SCHEMA, State};
 use crate::pane::Pane;
 use crate::store::{self, Store};
+use crate::sync;
 
 /// Version of the answer. A reader refuses one it does not know.
 const VERSION: u32 = 1;
@@ -57,6 +58,7 @@ pub fn open_next(
                     bottle: bottle.id.clone(),
                 },
             })?;
+            sync::request(store);
             (bottle, true)
         }
         Some(Next::Waiting(event)) => (event, false),
