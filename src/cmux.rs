@@ -5,6 +5,7 @@
 
 use std::env;
 use std::ffi::OsStr;
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -61,9 +62,21 @@ impl<'a> Cmux<'a> {
 /// The command on this `PATH`, else the one inside the app.
 fn program(path: Option<&OsStr>) -> &'static str {
     let is_there = path.is_some_and(|path| {
-        env::split_paths(path).any(|directory| directory.join("cmux").is_file())
+        env::split_paths(path).any(|directory| can_run(&directory.join("cmux")))
     });
     if is_there { "cmux" } else { BUNDLED }
+}
+
+/// Whether the file is one that can be started. Another file of that name must not hide the app's.
+fn can_run(file: &Path) -> bool {
+    let Ok(meta) = file.metadata() else {
+        return false;
+    };
+    #[cfg(unix)]
+    let is_allowed = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+    #[cfg(not(unix))]
+    let is_allowed = true;
+    meta.is_file() && is_allowed
 }
 
 #[cfg(test)]
@@ -75,8 +88,17 @@ mod tests {
     #[test]
     fn the_command_on_the_path_comes_before_the_one_in_the_app() {
         let (empty, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        fs::write(bin.path().join("cmux"), "").unwrap();
+        let file = bin.path().join("cmux");
+        fs::write(&file, "").unwrap();
         let both = env::join_paths([empty.path(), bin.path()]).unwrap();
+        // A file that cannot be started does not count.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(program(Some(&both)), BUNDLED);
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
         assert_eq!(program(Some(&both)), "cmux");
         assert_eq!(program(Some(empty.path().as_os_str())), BUNDLED);
         assert_eq!(program(None), BUNDLED);
