@@ -1,5 +1,6 @@
 import type { Elements, EngineInterface, Register, RenderSurface } from 'claude-code'
 
+import { readBand, toggleBand, watchBand } from './band'
 import { bandSizes, cells, paneSize } from './cells'
 import { KEY, PROBE, type Stage, follow, followSession, imageOf, repaintSoon } from './follow'
 import type { Size } from './mosaic'
@@ -8,7 +9,6 @@ import type { Picture } from './stream'
 import { type Line, canOpen, lines, summary } from './text'
 
 const PANE = 'buddy'
-const BAND_OFF = 'isBandOff'
 
 /** Narrower than this, the text beside the pet is not worth reading. */
 const MIN_TEXT = 12
@@ -25,6 +25,11 @@ export const register: Register = (on, options) => {
     ownPet: String(options.pet ?? '').trim(),
     isFollowing: false,
     isBandOff: false,
+    wasBandOff: false,
+    isWatchingBand: false,
+    isReadingBand: false,
+    bandToggles: 0,
+    bandSaves: 0,
     pet: { link: 'starting' },
     isMissingTold: false,
     picture: null,
@@ -47,9 +52,12 @@ export const register: Register = (on, options) => {
   }
 
   on('session.start', async ($, e, next) => {
-    stage.isBandOff = (await $.store.get(BAND_OFF).catch(() => false)) === true
+    await readBand($, stage)
     // Without a surface, as under `claude -p`, nobody would see the pet.
-    if (e.surface !== null) void follow($, stage)
+    if (e.surface !== null) {
+      void follow($, stage)
+      watchBand($, stage)
+    }
     // Last, so that a name another mod has taken does not cost the pet.
     await $.command.register({ name: 'pet', description: 'Open your Buddy in a side pane' })
     await $.command.register({ name: 'pet-band', description: 'Show or hide your Buddy above the prompt' })
@@ -59,6 +67,7 @@ export const register: Register = (on, options) => {
 
   on('session.attach', ($, e, next) => {
     void follow($, stage)
+    watchBand($, stage)
     return next(e)
   })
 
@@ -74,17 +83,7 @@ export const register: Register = (on, options) => {
     return { text: opened.isPlaced ? 'Buddy is in the pane.' : `Buddy's pane is waiting: ${opened.reason}` }
   })
 
-  on('command.run', { command: 'pet-band' }, async $ => {
-    const isOff = (stage.isBandOff = !stage.isBandOff)
-    $.ui.invalidate('ui.render')
-    const text = isOff ? 'Buddy is hidden above the prompt.' : 'Buddy is shown above the prompt.'
-    try {
-      await $.store.set(BAND_OFF, isOff)
-    } catch {
-      return { text: `${text} This could not be saved for other sessions.` }
-    }
-    return { text }
-  })
+  on('command.run', { command: 'pet-band' }, async $ => ({ text: await toggleBand($, stage) }))
 
   on('command.run', { command: 'pet-open' }, async $ => ({
     text: await openNext($, stage),

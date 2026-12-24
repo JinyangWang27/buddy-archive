@@ -72,8 +72,15 @@ type World = { installed?: (binary: string) => boolean; stored?: Record<string, 
 function engine(on: On, { installed = () => true, stored = {} }: World = {}) {
   const clock = mock.clock(on)
   const saved = { ...stored }
-  on('store.get', (_, e) => ({ value: saved[e.key] }))
+  const disk = { isLocked: false, reads: 0, delay: Promise.resolve() }
+  on('store.get', async (_, e) => {
+    const value = saved[e.key]
+    disk.reads++
+    await disk.delay
+    return { value }
+  })
   on('store.set', (_, e) => {
+    if (disk.isLocked) throw new Error('locked')
     saved[e.key] = e.value
     return { value: undefined }
   })
@@ -107,7 +114,7 @@ function engine(on: On, { installed = () => true, stored = {} }: World = {}) {
     if (child === undefined) throw new Error('nothing was started')
     return child
   }
-  return { clock, children, blits, tried, screen, saved, latest }
+  return { clock, children, blits, tried, screen, saved, disk, latest }
 }
 
 type Pixel = number | null
@@ -292,6 +299,98 @@ describe('the band', () => {
     expect(saved).toEqual({ isBandOff: true })
     expect((await toggle()).text).toBe('Buddy is shown above the prompt.')
     expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('follows /pet-band of another session, and is redrawn only then', SLOW, async ($, on) => {
+    const { clock, latest, saved } = engine(on)
+    let redraws = 0
+    on('ui.invalidate', (_, e, next) => {
+      redraws++
+      return next(e)
+    })
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    redraws = 0
+    await clock.advance(30_000)
+    expect(redraws).toBe(0)
+    for (const isBandOff of [true, false]) {
+      saved.isBandOff = isBandOff
+      await clock.advance(3_000)
+      expect((await ui.find({ type: 'Raster' })) === undefined).toBe(isBandOff)
+    }
+    expect(redraws).toBe(2)
+    await ui.unmount()
+  })
+
+  test('keeps its own choice when that cannot be saved or was just saved', SLOW, async ($, on) => {
+    const { clock, latest, disk } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    const toggle = () =>
+      $.command.run({
+        command: 'pet-band',
+        args: '',
+        origin: { kind: 'composer' },
+        presentation: { isFullscreen: true, columns: 100 },
+      })
+    disk.isLocked = true
+    expect((await toggle()).text).toMatch(/could not be saved/)
+    await clock.advance(3_000)
+    expect(await wordsOf(ui)).toEqual([])
+    await toggle()
+    disk.isLocked = false
+    // This look reads the old value and is slow to say so.
+    let answer = () => {}
+    disk.delay = new Promise(resolve => (answer = resolve))
+    const { reads } = disk
+    await clock.advance(3_000)
+    expect(disk.reads).toBe(reads + 1)
+    await toggle()
+    answer()
+    await clock.settle()
+    expect(await wordsOf(ui)).toEqual([])
+    await ui.unmount()
+  })
+
+  test('looks at the store once at a time, and drops what it read before a newer choice', SLOW, async ($, on) => {
+    const { clock, latest, disk, saved } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    const toggle = () =>
+      $.command.run({
+        command: 'pet-band',
+        args: '',
+        origin: { kind: 'composer' },
+        presentation: { isFullscreen: true, columns: 100 },
+      })
+    // Another session has hidden the band. The look that reads this is slow to say so.
+    saved.isBandOff = true
+    let answer = () => {}
+    disk.delay = new Promise(resolve => (answer = resolve))
+    const { reads } = disk
+    await clock.advance(9_000)
+    expect(disk.reads).toBe(reads + 1)
+
+    // Meanwhile the user hides the band here and shows it again.
+    await toggle()
+    expect((await toggle()).text).toBe('Buddy is shown above the prompt.')
+    expect(saved.isBandOff).toBe(false)
+    answer()
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+
+    // Later looks go on as before.
+    saved.isBandOff = true
+    await clock.advance(3_000)
+    expect(disk.reads).toBe(reads + 2)
+    expect(await ui.find({ type: 'Raster' })).toBeUndefined()
     await ui.unmount()
   })
 
