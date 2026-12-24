@@ -12,6 +12,7 @@ Buddy is a triage tool for people who run several coding agents at once, and it 
 - `buddy device-name` prints the name of this device in a bottle's text, and `buddy device-name <NAME>` sets it. Buddy never records the host name.
 - Buddy exchanges events with your other devices through a private git repository. Set it up once with `buddy sync git <URL>`, then it syncs by itself. It has been tried only with local repositories yet.
 - A mod shows the same pet inside Claude Code, above the prompt or in a side pane, with a line for each bottle.
+- In Rex, `buddy strip on` opens the pet by itself in a small pane below your agent sessions. Tried once in a live Rex 1.0.1. How it looks at its real size has not been judged yet.
 - In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex or tmux on this device, it also takes you to its pane. Codex sessions need [`codex --no-daemon`](docs/agent-integration.md#the-pane-of-a-codex-session) for that.
 
 ## Try it
@@ -47,6 +48,16 @@ The pet appears above the prompt. `/pet-open` opens the most urgent bottle and g
 
 There are five species: `glint` (metal), `sprout` (wood), `ripple` (water), `ember` (fire) and `pebble` (earth). Preview one with `buddy watch --species ember`, or choose one for Claude Code in `/config`. Small panes show a quiet strip. Panes of at least 80×24 show the full beach. In a pipe, `buddy watch` prints one line per unopened bottle.
 
+### A strip beside your sessions
+
+Codex cannot show a pet itself. In Rex, `buddy watch` can open by itself below a session instead:
+
+```sh
+buddy strip on
+```
+
+Each window gets at most one strip. It never takes the focus and closes when the last session in its window ends. If you close it yourself, that window stays without one until you run `buddy strip on` again. `buddy strip off` turns it off. Read more about [when it opens and its limits](docs/agent-integration.md#the-strip).
+
 ### Your own pet
 
 The mod can show a pet you already have, such as one made in ChatGPT or Codex. Put it into a folder of its own in Buddy's data directory, on macOS `~/Library/Application Support/buddy/pets/my-pet/`, with two files:
@@ -70,7 +81,7 @@ Keep the repository private. The folder name of each session travels with the lo
 
 ## What comes next
 
-Next come a strip that opens beside sessions in Rex and cmux, and `buddy connect` to install the hooks. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
+Next come the strip for cmux, and `buddy connect` to install the hooks. Experience, skills and MCP follow later. None of this exists yet, see the [roadmap](docs/roadmap.md).
 
 ## Design guide
 

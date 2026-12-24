@@ -1,6 +1,6 @@
 # Coding agent integration
 
-`buddy hook claude`, `buddy hook codex`, `buddy open`, the [jump to a session's pane](#jump-to-the-pane) and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
+`buddy hook claude`, `buddy hook codex`, `buddy open`, the [jump to a session's pane](#jump-to-the-pane), the [strip](#the-strip) in Rex and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
 
 ## Claude Code hook
 
@@ -19,7 +19,7 @@ Everything else is ignored.
 
 The hook never writes to stdout, because Claude Code adds the stdout of some hooks to the conversation. It always exits 0, also for malformed input, an unknown host or an unwritable data directory, because exit code 2 blocks some actions. Diagnostics go to stderr.
 
-If [sync](sync.md#syncing-by-itself) is set up, the hook also starts a sync in the background after it recorded an event. It does not wait for it and says nothing about it. The background process holds none of the hook's pipes and has no terminal. Without sync, the hook starts nothing. The same goes for the [Codex hook](#codex-hook).
+If [sync](sync.md#syncing-by-itself) is set up, the hook also starts a sync in the background after it recorded an event. It does not wait for it and says nothing about it. The background process holds none of the hook's pipes and has no terminal. If the [strip](#the-strip) is on, the hook starts another such process that may open one. Without both, the hook starts nothing. The same goes for the [Codex hook](#codex-hook).
 
 ### Set it up
 
@@ -149,7 +149,7 @@ Both take a UUID and nothing else. They are only compared with what the logs hol
 
 ## Codex hook
 
-Codex runs `buddy hook codex` in the same way, and the same rules hold: at most one event per payload, nothing on stdout, always exit 0. Its sessions appear among the bottles as `codex · project · device`. Codex has no way to draw in its own interface, so nothing is shown there.
+Codex runs `buddy hook codex` in the same way, and the same rules hold: at most one event per payload, nothing on stdout, always exit 0. Its sessions appear among the bottles as `codex · project · device`. Codex has no way to draw in its own interface, so nothing is shown there. The [strip](#the-strip) shows the pet beside it.
 
 The events and fields follow the [Codex hooks page](https://learn.chatgpt.com/docs/hooks), read in December 2026, and the source of Codex 0.179.0. **No payload of a real session has been captured yet.** Codex skips hooks until the user trusts them, and a test run with an untrusted hook confirmed only that.
 
@@ -226,6 +226,48 @@ So the hook asks `ps` whether the process that started it has a terminal. The se
 - `SessionEnd` fires when Codex closes, or when nobody had the idle session open for 30 minutes.
 - By the source, a resumed session keeps its ID. A fork gets a new one and is another session.
 - The ChatGPT desktop app reviews and runs the same hooks, so its Codex sessions should appear too, without a pane.
+
+## The strip
+
+`buddy watch` can open by itself in a small pane below an agent session, for agents that cannot draw a pet themselves, such as Codex. This works in Rex only. cmux is [planned](roadmap.md). [Decision 009](decisions/009-strip-beside-sessions.md) explains the design.
+
+| Command | Effect |
+| --- | --- |
+| `buddy strip on` | Opens strips on this device from now on. Forgets which ones you closed. |
+| `buddy strip off` | Opens none. Those that are open close within seconds. |
+| `buddy strip` or `buddy strip status` | Prints whether strips are on |
+
+It is off until you turn it on. The hooks have to be in place, for [Claude Code](#set-it-up) or [Codex](#add-the-codex-hooks). Sessions of both open a strip, also if the mod already shows the pet inside Claude Code.
+
+**It opens** when a hook records an event of a session in a Rex pane, unless the event is the end of the session. Each window gets at most one, below the session that came first. It asks for 8 rows, but takes at most 40 percent of the pane. The focus stays where it is. In the strip, the keys work as in any `buddy watch`, and it goes to another pane only when you press Enter in it.
+
+**It closes** by itself about ten seconds after the last session in its window ended, its pane closed or moved away, or it recorded nothing for 12 hours. The strip looks every three seconds. If Rex does not answer, the strip stays. It also stays while it cannot write down that it is leaving, for a minute at most.
+
+**If you close it**, with `q` or like any other pane, that window gets none again until `buddy strip on`. This also holds in the ten seconds after the last session ended. Buddy notices it at the next event, when a strip is gone that had not decided to leave. So one that crashed or was killed counts as closed by you too.
+
+The hook only starts a process in the background and does not wait for it. That process runs these commands, without a shell and for five seconds at most in total. The strip repeats the first two to look at its window.
+
+```sh
+rex -S SERVER --autostart=false block inspect -s BLOCK BLOCK --json
+rex -S SERVER --autostart=false block ls -s BLOCK -w WINDOW --json
+rex -S SERVER --autostart=false block call -s BLOCK -b BLOCK size
+rex -S SERVER --autostart=false split -s BLOCK -b BLOCK --split=below --focus=false --shell=none --ratio=PERCENT "--label=buddy strip" --env BUDDY_HOME=DIR --env PATH --env SSH_AUTH_SOCK --json -- /path/to/buddy watch --strip
+```
+
+A strip is recognized by its label or by its block ID in `strips.json`, so you may rename it. What Rex answers is checked. A list of blocks counts only if every ID in it has the expected shape and the block that was asked about is among them. Otherwise nothing changes until the next event or look. Only an ID with the expected shape becomes an argument.
+
+### Known limits of the strip
+
+- Tried once in a live Rex 1.0.1, in a tab in the background: a strip opened without taking the focus, a second session in the window opened no second one, it closed 13 seconds after the sessions ended, came back with a new prompt, and closed with `buddy strip off`. A tab in the background has no layout, so how the strip looks at its real size has not been judged. Closing it by hand and a restart of the Rex server have not been tried.
+- A Codex session in the shared background server [records no pane](#the-pane-of-a-codex-session), so it opens no strip and keeps none open.
+- Interrupting a turn in Codex counts as the end of the session. The strip then closes after ten seconds, and the next prompt opens it again.
+- An agent that was killed reports no end. The strip stays until its pane closes, or for 12 hours.
+- Sessions in tmux inside Rex open no strip.
+- `rex` must be on the `PATH` of the agent.
+- While a pane is zoomed, a new strip stays hidden behind it.
+- For about three seconds after `buddy strip on`, closing a strip that was already open may not count, and the next event opens it again. Close it once more.
+- If Rex restarts and brings back a window under its old ID but without the strip, that counts as closed by you.
+- `REX_SERVER` is passed on as for the [jump](#jump-to-the-pane). A server on another machine has not been tried. It would need Buddy at the same path there.
 
 ## Inside Claude Code
 

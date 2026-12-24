@@ -1,6 +1,6 @@
 # Architecture
 
-Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames` and `buddy open` read them, and no service runs in between. If [sync](sync.md) is set up, hooks and views start short background runs of `buddy sync`, which exchange copies of the logs with other devices. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`.
+Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames` and `buddy open` read them, and no service runs in between. If [sync](sync.md) is set up, hooks and views start short background runs of `buddy sync`, which exchange copies of the logs with other devices. If the [strip](agent-integration.md#the-strip) is on, hooks also start short runs that open `buddy watch` beside a session. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`.
 
 ```mermaid
 flowchart LR
@@ -9,6 +9,8 @@ flowchart LR
     Own --> Fold[Fold]
     Own -->|copy| Sync[buddy sync]
     Hook -.->|starts| Sync
+    Hook -.->|starts| Strip[buddy strip open]
+    Strip -->|split| Terminal
     Watch -.->|starts| Sync
     Frames -.->|starts| Sync
     Open -.->|starts| Sync
@@ -33,11 +35,14 @@ flowchart LR
 | --- | --- | --- |
 | domain | `events` | Event types, the fold, what to open next and every time limit. Time and IDs come from outside. |
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
-| infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, request and record, files of a pet and clock. |
+| infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, request and record, the switch and record of strips, files of a pet and clock. |
 | infrastructure | `pane` | Recognize the terminal pane, check that it is the host's own and run the terminal's commands to focus it. |
+| infrastructure | `rex` | Every command of Rex that Buddy runs, and what its answers mean. A second terminal with a strip gets a module like it. |
+| infrastructure | `background` | Start a hidden command of this binary without waiting, leave the terminal, and stop on signals. Shared by `sync` and `strip`. |
 | infrastructure | `git` | The [git transport](sync.md#the-git-transport). Run `git` with deadlines in a repository of its own. |
 | application | `sync` | The [exchange](sync.md#the-contract-of-a-transport) that every transport shares, its trait, the commands of `buddy sync`, and [when it runs by itself](sync.md#syncing-by-itself). Hooks and views ask for a sync here. |
 | application | `open` | Open the next bottle and find its pane, shared by `buddy watch` and `buddy open`. Also the JSON answer of `buddy open`. |
+| application | `strip` | When a [strip](agent-integration.md#the-strip) opens, when it leaves and which windows go without. The commands of `buddy strip`. |
 | presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. The hosts share one handler and differ in their event names and in when a pane counts. |
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
 | presentation | `frames` | The pet and the state as a stream for the mod. Clock and process end stay here. |
@@ -57,6 +62,9 @@ Introduce a trait where substitution or testing needs one. The only one is `Tran
 | `events/<device-id>.jsonl` | One [event](domain-model.md#events) per line. This device appends only to its own. The others are [copies that arrived](sync.md#the-contract-of-a-transport), replaced as a whole. | A copy of its own, if sync is set up |
 | `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events | Never |
 | `panes.lock` | Empty, held while a hook replaces `panes.json` | Never |
+| `strip-on` | Empty, there while [strips](agent-integration.md#the-strip) are on | Never |
+| `strips.json` | For each of the 200 windows whose strip changed last, the window ID, the block ID of the strip, and whether it is open, leaving or dismissed. Only the user may read it. | Never |
+| `strips.lock` | Empty, held while a strip opens or `strips.json` is replaced | Never |
 | `sync.json` | The transport and its address, which can hold a token. Only the user may read it. | Never |
 | `sync/git/` | A bare repository for the [git transport](sync.md#the-git-transport). It can be fetched again. | Only this device's branch |
 | `sync.lock` | Empty, held during a sync | Never |
@@ -67,7 +75,7 @@ Introduce a trait where substitution or testing needs one. The only one is `Tran
 
 An append is a single write to a file opened in append mode, so lines from concurrent hooks stay whole. If an earlier write was cut off, the next one starts on a new line. [Decision 004](decisions/004-event-logs.md) records the merge rules.
 
-`panes.json` is replaced as a whole, so readers never see a part. A hook waits at most about 0.2 seconds for the lock, after its event is written. A damaged file counts as empty.
+`panes.json` is replaced as a whole, so readers never see a part. A hook waits at most about 0.2 seconds for the lock, after its event is written. A damaged file counts as empty. The same goes for `strips.json`, which hooks never touch themselves.
 
 ## The live view
 
@@ -118,3 +126,4 @@ An MCP process lives for its client connection. No always-on service is required
 - [006 — Your own pet](decisions/006-your-own-pet.md)
 - [007 — Sync transports](decisions/007-sync-transports.md)
 - [008 — Who runs sync](decisions/008-who-runs-sync.md)
+- [009 — The strip beside sessions](decisions/009-strip-beside-sessions.md)

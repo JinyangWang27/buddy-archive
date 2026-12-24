@@ -214,6 +214,15 @@ impl State {
         !self.waiting(now).is_empty()
     }
 
+    /// Whether a session has not reported its end, unless it was silent for so long that it may have
+    /// ended without doing so.
+    pub fn is_live(&self, device: &str, host: &str, session: &str, now: u64) -> bool {
+        let key = (device.into(), host.into(), session.into());
+        self.sessions
+            .get(&key)
+            .is_some_and(|s| s.last.kind != Kind::Ended && s.last.age(now) < EXPIRY)
+    }
+
     pub fn working(&self, now: u64) -> usize {
         self.sessions
             .values()
@@ -253,6 +262,23 @@ mod tests {
             logs.entry(event.device.clone()).or_default().push(event);
         }
         State::fold(&logs)
+    }
+
+    #[test]
+    fn a_session_is_live_until_it_ends_or_was_silent_for_long() {
+        for (kind, live) in [
+            (Kind::Working, true),
+            (Kind::NeedsYou, true),
+            (Kind::Finished, true),
+            (Kind::Ended, false),
+        ] {
+            let state = fold(vec![event("a", "s", "1", NOW, kind.clone())]);
+            let at = |now| state.is_live("a", "claude", "s", now);
+            assert_eq!(at(NOW + EXPIRY - 1), live, "{kind:?}");
+            assert!(!at(NOW + EXPIRY));
+            assert!(!state.is_live("b", "claude", "s", NOW));
+            assert!(!state.is_live("a", "codex", "s", NOW));
+        }
     }
 
     fn ids(state: &State, now: u64) -> Vec<&str> {

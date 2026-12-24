@@ -223,7 +223,7 @@ impl Store {
         self.replace_private(&self.sync_file(), setup)
     }
 
-    /// Replaces a file that only the user may read. The caller holds the lock from `lock_sync`.
+    /// Replaces a file that only the user may read. The caller holds the lock that belongs to it.
     fn replace_private(&self, path: &Path, content: &[u8]) -> io::Result<()> {
         let draft = path.with_extension("json.new");
         // One left by a run that was cut short might have other permissions.
@@ -316,6 +316,43 @@ impl Store {
         }
     }
 
+    fn strip_switch(&self) -> PathBuf {
+        self.home.join("strip-on")
+    }
+
+    /// Whether the user wants strips on this device. Costs a hook one look at the disk.
+    pub fn is_strip_on(&self) -> bool {
+        self.strip_switch().exists()
+    }
+
+    pub fn turn_strip_on(&self) -> io::Result<()> {
+        File::create(self.strip_switch()).map(drop)
+    }
+
+    pub fn turn_strip_off(&self) -> io::Result<()> {
+        remove_if_any(fs::remove_file(self.strip_switch()))
+    }
+
+    fn strips_file(&self) -> PathBuf {
+        self.home.join("strips.json")
+    }
+
+    /// What `set_strips` kept, if anything.
+    pub fn strips(&self) -> io::Result<Option<Vec<u8>>> {
+        read_if_any(&self.strips_file())
+    }
+
+    /// Remembers the strips of this device. The caller holds the lock from `lock_strips`.
+    pub fn set_strips(&self, strips: &[u8]) -> io::Result<()> {
+        self.replace_private(&self.strips_file(), strips)
+    }
+
+    /// Held from looking for a strip until the new one is remembered, so that two never open at once.
+    pub fn lock_strips(&self, patience: Duration) -> io::Result<File> {
+        fs::create_dir_all(&self.home)?;
+        self.lock("strips.lock", patience)
+    }
+
     /// The data directory as a path that means the same in every working directory.
     pub fn absolute_home(&self) -> io::Result<PathBuf> {
         path::absolute(&self.home)
@@ -344,6 +381,13 @@ impl Store {
             .into_iter()
             .find(|p| p.host == host && p.session == session)?;
         Some(place.pane).filter(Pane::is_valid)
+    }
+
+    /// The panes of those sessions of this device that `is_wanted` picks by host and session ID.
+    pub fn panes_of(&self, is_wanted: impl Fn(&str, &str) -> bool) -> io::Result<Vec<Pane>> {
+        let mut places = self.places()?;
+        places.retain(|p| is_wanted(&p.host, &p.session));
+        Ok(places.into_iter().map(|p| p.pane).collect())
     }
 
     /// Remembers where a session lives now, or forgets it when that is unknown.

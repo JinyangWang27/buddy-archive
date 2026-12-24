@@ -12,12 +12,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
+use crate::rex::{PATIENCE, Rex};
 use crate::store::is_id;
 
-/// How long the terminal's commands may take together before they are given up.
-const PATIENCE: Duration = Duration::from_secs(5);
 /// How long looking at the processes may take. Some hooks have a second in total.
 #[cfg(unix)]
 const GLANCE: Duration = Duration::from_millis(500);
@@ -56,10 +54,20 @@ impl Pane {
             let socket = var("TMUX")?.rsplitn(3, ',').last()?.to_string();
             Self::Tmux { pane, socket }
         } else {
-            Self::Rex {
-                block: var("REX_BLOCK")?,
-                server: var("REX_SERVER"),
-            }
+            return Self::rex_from_vars(var);
+        };
+        pane.is_valid().then_some(pane)
+    }
+
+    /// The Rex block a process belongs to that Buddy started itself, where tmux cannot be in between.
+    pub fn rex_from_env() -> Option<Self> {
+        Self::rex_from_vars(|name| env::var(name).ok().filter(|value| !value.is_empty()))
+    }
+
+    fn rex_from_vars(var: impl Fn(&str) -> Option<String>) -> Option<Self> {
+        let pane = Self::Rex {
+            block: var("REX_BLOCK")?,
+            server: var("REX_SERVER"),
         };
         pane.is_valid().then_some(pane)
     }
@@ -98,35 +106,13 @@ impl Pane {
     /// Runs the terminal's own commands for a few seconds at most. `None` means that one of them failed
     /// and the pane may not be in front.
     pub fn focus(&self, cancelled: &AtomicBool) -> Option<()> {
-        let deadline = Instant::now() + PATIENCE;
         match self {
-            Self::Rex { block, server } => {
-                let rex = |args: &[&str]| {
-                    let mut command = Command::new("rex");
-                    if let Some(server) = server {
-                        command.args(["-S", server]);
-                    }
-                    command.arg("--autostart=false").args(args);
-                    run(command, deadline, cancelled)
-                };
-                // A block ID also names the session that holds it.
-                rex(&["focus", "-s", block, block])?;
-                // That moves the focus within the session. The app may still show another one,
-                // and switching it needs the session's own ID.
-                let found = rex(&["session", "inspect", block, "--json"])?;
-                let found: Value = serde_json::from_slice(&found).ok()?;
-                let session = found["session_id"].as_str()?;
-                // Anything else than an ID is not passed on, and the session may then not be in front.
-                if !has_id(session, "session:") {
-                    return None;
-                }
-                rex(&["do", "session.select", &format!("session_id={session}")])?;
-            }
+            Self::Rex { .. } => Rex::of(self, cancelled)?.focus()?,
             Self::Tmux { pane, socket } => {
                 let mut command = Command::new("tmux");
                 // Given a pane, this changes session, window and pane.
                 command.args(["-S", socket, "switch-client", "-t", pane]);
-                run(command, deadline, cancelled)?;
+                run(command, Instant::now() + PATIENCE, cancelled)?;
             }
         }
         Some(())
@@ -168,21 +154,33 @@ fn parent_has_terminal(table: &str, leader: i32) -> bool {
         .is_some_and(|(_, terminal)| terminal.contains(char::is_alphanumeric))
 }
 
-fn has_id(text: &str, prefix: &str) -> bool {
+/// Whether a text is such a prefix and a UUID.
+pub fn has_id(text: &str, prefix: &str) -> bool {
     text.strip_prefix(prefix).is_some_and(is_id)
 }
 
 /// Returns what a successful command printed. Nothing it prints reaches this terminal.
-fn run(mut command: Command, deadline: Instant, cancelled: &AtomicBool) -> Option<Vec<u8>> {
-    if cancelled.load(Ordering::Relaxed) {
-        return None;
+fn run(command: Command, deadline: Instant, cancelled: &AtomicBool) -> Option<Vec<u8>> {
+    outcome(command, deadline, cancelled).ok()
+}
+
+/// The same for a caller who wants the exit code of a command that failed. There is none if it could
+/// not run, was given up or was killed.
+pub fn outcome(
+    mut command: Command,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+) -> Result<Vec<u8>, Option<i32>> {
+    // Also not after the deadline: a command that is started may act before it can be stopped.
+    if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
+        return Err(None);
     }
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
+        .map_err(|_| None)?;
     let stdout = child.stdout.take();
     // Read along, a full pipe would stop the command.
     let reader = thread::Builder::new().spawn(move || {
@@ -194,20 +192,22 @@ fn run(mut command: Command, deadline: Instant, cancelled: &AtomicBool) -> Optio
     let Ok(reader) = reader else {
         let _ = child.kill();
         let _ = child.wait();
-        return None;
+        return Err(None);
     };
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if !status.success() => return None,
+            Ok(Some(status)) if !status.success() => return Err(status.code()),
             // Something the command started may still hold the pipe, so do not wait for its end.
-            Ok(Some(_)) if reader.is_finished() => return reader.join().ok()?,
+            Ok(Some(_)) if reader.is_finished() => {
+                return reader.join().ok().flatten().ok_or(None);
+            }
             Ok(_) if Instant::now() < deadline && !cancelled.load(Ordering::Relaxed) => {
                 thread::sleep(Duration::from_millis(10));
             }
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return Err(None);
             }
         }
     }
@@ -257,6 +257,25 @@ impl Drop for Jumper {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn nothing_is_started_once_the_deadline_has_passed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("ran");
+        let touch = || {
+            let mut command = Command::new("/usr/bin/touch");
+            command.arg(&mark);
+            command
+        };
+        let never = AtomicBool::new(false);
+        let now = Instant::now();
+        assert_eq!(outcome(touch(), now, &never), Err(None));
+        assert!(!mark.exists());
+        // The same command runs while there is time.
+        assert!(outcome(touch(), now + Duration::from_secs(10), &never).is_ok());
+        assert!(mark.exists());
+    }
 
     const BLOCK: &str = "block:00000000-0000-7000-8000-000000000001";
 

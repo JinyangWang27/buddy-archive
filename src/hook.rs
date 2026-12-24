@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::events::{Event, Kind, SCHEMA, work_is_news};
 use crate::pane::Pane;
 use crate::store::{self, Store};
-use crate::sync;
+use crate::{strip, sync};
 
 /// The only fields Buddy reads. Prompts, messages and tool input are never kept.
 #[derive(Deserialize)]
@@ -134,7 +134,9 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
     }
     // Before the event, so that nobody opens the bottle while the record still names an older pane.
     // Whatever goes wrong here must not cost the event, so the error waits until it is written.
-    let pane = store.record_pane(host.name(), &payload.session_id, host.pane());
+    let pane = host.pane();
+    let recorded = store.record_pane(host.name(), &payload.session_id, pane.clone());
+    let is_over = kind == Kind::Ended;
     store.append(&Event {
         schema: SCHEMA,
         id: store::new_id(),
@@ -147,6 +149,10 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
         kind,
     })?;
     sync::request(&store);
-    pane?;
+    recorded?;
+    // A strip that does not find the session on record would close again.
+    if let Some(pane) = pane.filter(|_| !is_over) {
+        strip::request(&store, &pane);
+    }
     Ok(())
 }
