@@ -18,7 +18,7 @@ This remembers the repository and syncs once. After that:
 | `buddy sync git <URL>` | Uses another repository, and forgets what was fetched from the old one. With the same address, it builds the local repository again. |
 | `buddy sync off` | Forgets the repository. Logs that arrived stay on the device, and the repository stays as it is. |
 
-Buddy runs your own `git`, version 2.31 or later, with your credential helper and ssh setup. Git itself never asks for a password, so set up access first. The address may be `https://`, `ssh://`, `user@host:path`, `file://` or a local path.
+Buddy runs your own `git`, version 2.31 or later, with your credential helper and ssh setup. Git itself does not ask for a password, neither in the terminal nor in a window of an askpass program. A sync without access fails, so set it up first. Two others may still ask. A credential helper can open a window of its own. `ssh` opens none (from OpenSSH 8.4 on), but it can ask in the terminal for the passphrase of a key or whether to trust a host, until the [time limit](#the-git-transport). An ssh agent and a known host avoid that. The address may be `https://`, `ssh://`, `user@host:path`, `file://` or a local path.
 
 A failure is one line on stderr and exit code 1. A log that is refused is named on stderr, and the rest still syncs.
 
@@ -51,7 +51,7 @@ A transport does three things. It **lists** the devices whose logs the other sid
 2. Read the logs one at a time, so that only one is in memory. Refuse one above 32 MiB.
 3. Keep only complete lines that are JSON objects written by that device. A log without any such line is refused.
 4. Replace `events/<device-id>.jsonl` as a whole, and only if it differs. A log the transport no longer has stays on the device.
-5. Send a copy of this device's log. It holds only its own complete lines, each under the [current name](#labels). Fields that this version does not know stay. The same log and name always give the same bytes. A copy above 32 MiB is not sent, and the command fails.
+5. Send a copy of this device's log. It holds only its own complete lines, each under the [current name](#labels). All other fields keep their values exactly as written, also those this version does not know. Only their order may change, and of a field that appears twice the last one counts. The same log and name always give the same bytes. A copy above 32 MiB is not sent, and the command fails.
 
 Nothing received becomes a command or a file path, except for a device ID that passed step 1. `sync.lock` is held for the whole run. A second run gives up after about 0.2 seconds.
 

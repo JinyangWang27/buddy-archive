@@ -3,10 +3,11 @@
 //! A transport only moves copies. What leaves this device and what is taken in is decided here, once
 //! for every transport.
 
+use std::collections::BTreeMap;
 use std::io::{self, ErrorKind, Write};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::value::{RawValue, to_raw_value};
 
 use crate::git::{self, Git};
 use crate::store::{Store, is_device_id};
@@ -79,7 +80,7 @@ fn exchange(store: &Store, transport: &mut dyn Transport) -> io::Result<Outcome>
             Err(reason) => refused.push((device, reason)),
         }
     }
-    let log = outgoing_copy(&store.read_log(&own)?, &own, &store.device_name(&own));
+    let log = outgoing_copy(&store.read_log(&own)?, &own, &store.device_name(&own))?;
     let outgoing = if log.is_empty() {
         Outgoing::Empty
     } else if log.len() as u64 > LARGEST_LOG {
@@ -98,27 +99,36 @@ fn exchange(store: &Store, transport: &mut dyn Transport) -> io::Result<Outcome>
     })
 }
 
+/// The fields of a line in a fixed order, each value as it was written. Of a repeated field, the last
+/// one counts.
+type Fields = BTreeMap<String, Box<RawValue>>;
+
 /// The complete lines of a log that are JSON objects written by `device`, as they are and parsed.
-fn lines_of<'a>(
-    log: &'a [u8],
-    device: &'a str,
-) -> impl Iterator<Item = (&'a [u8], Map<String, Value>)> {
+fn lines_of<'a>(log: &'a [u8], device: &'a str) -> impl Iterator<Item = (&'a [u8], Fields)> {
+    let is_own = move |fields: &Fields| {
+        let written = fields.get("device").map(|value| value.get());
+        written
+            .and_then(|text| serde_json::from_str::<String>(text).ok())
+            .as_deref()
+            == Some(device)
+    };
     log.split_inclusive(|&b| b == b'\n')
         .filter(|line| line.ends_with(b"\n"))
-        .filter_map(|line| Some((line, serde_json::from_slice::<Map<_, _>>(line).ok()?)))
-        .filter(move |(_, fields)| fields.get("device").and_then(Value::as_str) == Some(device))
+        .filter_map(|line| Some((line, serde_json::from_slice::<Fields>(line).ok()?)))
+        .filter(move |(_, fields)| is_own(fields))
 }
 
 /// What may leave this device: its own events, all under its current name. Older lines may hold the
-/// host name. Fields this version does not know stay.
-fn outgoing_copy(log: &[u8], device: &str, name: &str) -> Vec<u8> {
+/// host name. All other fields keep their values to the letter, also those this version does not know.
+fn outgoing_copy(log: &[u8], device: &str, name: &str) -> io::Result<Vec<u8>> {
+    let name = to_raw_value(name)?;
     let mut copy = Vec::new();
     for (_, mut fields) in lines_of(log, device) {
-        fields.insert("device_label".into(), name.into());
-        copy.extend_from_slice(Value::Object(fields).to_string().as_bytes());
+        fields.insert("device_label".into(), name.clone());
+        serde_json::to_writer(&mut copy, &fields)?;
         copy.push(b'\n');
     }
-    copy
+    Ok(copy)
 }
 
 /// What is taken in: only events of the device the log belongs to.
@@ -223,10 +233,9 @@ fn say(text: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
     use std::fs;
 
-    use serde_json::json;
+    use serde_json::{Value, json};
     use tempfile::{TempDir, tempdir};
 
     use super::*;
@@ -284,8 +293,7 @@ mod tests {
             line("someone-else", "2"),
             line(OTHER, "3").trim_end()
         );
-        let copy = outgoing_copy(text.as_bytes(), OTHER, "Büro \"1\"");
-        assert_eq!(copy, outgoing_copy(text.as_bytes(), OTHER, "Büro \"1\""));
+        let copy = outgoing_copy(text.as_bytes(), OTHER, "Büro \"1\"").unwrap();
         let copy = String::from_utf8(copy).unwrap();
         assert!(copy.ends_with('\n') && !copy.contains("old-host"), "{copy}");
         let lines: Vec<Value> = copy
@@ -297,6 +305,26 @@ mod tests {
             json!({"v": 9, "device": OTHER, "device_label": "Büro \"1\"", "later": {"b": [1], "a": null}}),
         ];
         assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn values_this_version_does_not_know_leave_to_the_letter() {
+        let text = [
+            r#"{"z":18446744073709551617,"device_label":"host.a","y":0.10000000000000000000000001,"#,
+            r#""device":"DEVICE","x":{"b": [1.0, 1E400],"a":"\u00e9\/"},"w":1,"w":2,"#,
+            r#""device_label":"host.b"}"#,
+            "\n",
+        ];
+        let expected = [
+            r#"{"device":"DEVICE","device_label":"desk","w":2,"x":{"b": [1.0, 1E400],"a":"\u00e9\/"},"#,
+            r#""y":0.10000000000000000000000001,"z":18446744073709551617}"#,
+            "\n",
+        ];
+        let [text, expected] =
+            [text.concat(), expected.concat()].map(|text| text.replace("DEVICE", OTHER));
+        let copy = outgoing_copy(text.as_bytes(), OTHER, "desk").unwrap();
+        assert_eq!(String::from_utf8(copy).unwrap(), expected);
+        assert_eq!(incoming_copy(text.as_bytes(), OTHER), text.as_bytes());
     }
 
     #[test]

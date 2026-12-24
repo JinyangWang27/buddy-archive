@@ -121,7 +121,12 @@ impl Git {
             .args(["-c", "push.pushOption="])
             .arg(format!("--config-env=remote.{}.url={ADDRESS}", self.remote))
             .env(ADDRESS, &self.url)
+            // Nobody may be there to answer. Set but empty, the second one also keeps git from the programs
+            // in `core.askPass` and `SSH_ASKPASS`. Credential helpers still run.
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "")
+            // The same for ssh, which may still ask in a terminal.
+            .env("SSH_ASKPASS_REQUIRE", "never")
             .env("GIT_AUTHOR_NAME", NAME)
             .env("GIT_AUTHOR_EMAIL", EMAIL)
             .env("GIT_AUTHOR_DATE", DATE)

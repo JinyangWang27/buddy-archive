@@ -1,9 +1,12 @@
 //! Runs the real binary with real git against repositories in temporary directories.
 
 use std::fs;
-use std::io::Write;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
 
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
@@ -518,6 +521,123 @@ fn remotes_and_push_settings_of_the_user_send_nothing_elsewhere() {
     assert!(
         objects.contains("count: 3") || objects.contains("in-pack: 3"),
         "{objects}"
+    );
+}
+
+/// A web server on this machine that lets nobody in. Returns its address and the logins it is sent.
+fn closed_server() -> (String, Receiver<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+    let (sender, logins) = channel();
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            for line in lines
+                .map_while(Result::ok)
+                .take_while(|line| !line.is_empty())
+            {
+                if let Some(login) = line.strip_prefix("Authorization: ") {
+                    let _ = sender.send(login.into());
+                }
+            }
+            let answer = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\
+                          Content-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(answer.as_bytes());
+        }
+    });
+    (address, logins)
+}
+
+#[cfg(unix)]
+fn script(path: &Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn git_opens_no_window_for_a_password_but_uses_credential_helpers() {
+    let world = World::new();
+    let a = world.device("a");
+    let (address, logins) = closed_server();
+    let path = |name: &str| world.dir.path().join(name);
+    let (ask, marker, config) = (path("ask"), path("asked"), path("gitconfig"));
+    script(
+        &ask,
+        &format!("echo asked >> '{}'\necho secret", marker.display()),
+    );
+    // Buddy refuses http, and a rewrite by the user's own settings leads there.
+    let rewrite = format!("[url \"{address}\"]\ninsteadOf = ssh://events/\n");
+    let core = format!("[core]\naskPass = {}\n", ask.display());
+    let isolate = |command: &mut Command, variable: Option<&str>| {
+        for name in ["GIT_ASKPASS", "SSH_ASKPASS"] {
+            command.env_remove(name);
+        }
+        if let Some(name) = variable {
+            command.env(name, &ask);
+        }
+        command
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("no_proxy", "127.0.0.1");
+    };
+    for (variable, setting) in [
+        (Some("GIT_ASKPASS"), ""),
+        (Some("SSH_ASKPASS"), ""),
+        (None, core.as_str()),
+    ] {
+        fs::write(&config, format!("{rewrite}{setting}")).unwrap();
+        // Git alone would run the program, so this setup does make it ask.
+        let mut git = world.isolated("git");
+        isolate(&mut git, variable);
+        git.args(["ls-remote", "ssh://events/a"])
+            .env("GIT_TERMINAL_PROMPT", "0");
+        assert!(!git.output().unwrap().status.success());
+        assert!(marker.exists(), "{variable:?}: git did not ask");
+        fs::remove_file(&marker).unwrap();
+        while logins.try_recv().is_ok() {}
+
+        let mut sync = a.command(&["sync", "git", "ssh://events/a"]);
+        isolate(&mut sync, variable);
+        let errors = failure(sync.output().unwrap());
+        assert!(errors.contains("could not read Username"), "{errors}");
+        assert!(!marker.exists(), "{variable:?}: a program was asked");
+        assert!(logins.try_recv().is_err());
+    }
+    script(
+        &path("helper"),
+        "test \"$1\" = get && echo username=me && echo password=pw",
+    );
+    let helper = format!("[credential]\nhelper = {}\n", path("helper").display());
+    fs::write(&config, format!("{rewrite}{core}{helper}")).unwrap();
+    let mut sync = a.command(&["sync"]);
+    isolate(&mut sync, Some("GIT_ASKPASS"));
+    failure(sync.output().unwrap());
+    assert!(!marker.exists());
+    // `me:pw`
+    assert_eq!(logins.try_recv().unwrap(), "Basic bWU6cHc=");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_ssh_command_of_the_user_runs_and_is_told_to_open_no_window() {
+    let world = World::new();
+    let a = world.device("a");
+    let (ssh, seen) = (world.dir.path().join("ssh"), world.dir.path().join("seen"));
+    script(
+        &ssh,
+        &format!(
+            "echo \"$SSH_ASKPASS_REQUIRE $*\" >> '{}'\nexit 1",
+            seen.display()
+        ),
+    );
+    let mut sync = a.command(&["sync", "git", "git@events.invalid:a.git"]);
+    failure(sync.env("GIT_SSH_COMMAND", &ssh).output().unwrap());
+    let seen = fs::read_to_string(seen).unwrap();
+    assert!(
+        seen.starts_with("never ") && seen.contains("git@events.invalid"),
+        "{seen}"
     );
 }
 
