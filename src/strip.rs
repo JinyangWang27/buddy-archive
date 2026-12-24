@@ -313,7 +313,7 @@ fn look(
     };
     let is_here = |pane: &Pane| match pane {
         Pane::Rex { block, .. } => blocks.iter().any(|b| b.id == *block),
-        Pane::Tmux { .. } => false,
+        Pane::Tmux { .. } | Pane::Cmux { .. } => false,
     };
     if panes.iter().any(is_here) {
         Sight::Sessions(window)

@@ -13,7 +13,7 @@ Buddy is a triage tool for people who run several coding agents at once, and it 
 - Buddy exchanges events with your other devices through a private git repository. Set it up once with `buddy sync git <URL>`, then it syncs by itself. It has been tried only with local repositories yet.
 - A mod shows the same pet inside Claude Code, above the prompt or in a side pane, with a line for each bottle.
 - In Rex, `buddy strip on` opens the pet by itself in a small pane below your agent sessions. Tried once in a live Rex 1.0.1. How it looks at its real size has not been judged yet.
-- In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex or tmux on this device, it also takes you to its pane. Codex sessions need [`codex --no-daemon`](docs/agent-integration.md#the-pane-of-a-codex-session) for that.
+- In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex, tmux or cmux on this device, it also takes you to its pane. cmux has not been tried live yet, and [by default it only lets its own terminals do this](docs/agent-integration.md#jump-to-the-pane). Codex sessions need [`codex --no-daemon`](docs/agent-integration.md#the-pane-of-a-codex-session) for that.
 
 ## Try it
 
@@ -24,7 +24,7 @@ cargo install --path .
 buddy watch
 ```
 
-Then add the [hooks to your Claude Code settings](docs/agent-integration.md#set-it-up), the [hooks for Codex](docs/agent-integration.md#add-the-codex-hooks), or both. Codex asks you to trust them in `/hooks` before it runs them. To see a bottle without them, send a payload yourself. Sent from Rex or tmux, its bottle leads back to the pane you sent it from. This uses a separate data directory:
+Then add the [hooks to your Claude Code settings](docs/agent-integration.md#set-it-up), the [hooks for Codex](docs/agent-integration.md#add-the-codex-hooks), or both. Codex asks you to trust them in `/hooks` before it runs them. To see a bottle without them, send a payload yourself. Sent from Rex, tmux or cmux, its bottle leads back to the pane you sent it from. This uses a separate data directory:
 
 ```sh
 export BUDDY_HOME="$(mktemp -d)"

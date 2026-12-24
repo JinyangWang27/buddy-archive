@@ -167,7 +167,14 @@ struct Device<'a> {
 impl Device<'_> {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = self.world.isolated(env!("CARGO_BIN_EXE_buddy"));
-        for name in ["REX_BLOCK", "REX_SERVER", "TMUX_PANE", "TMUX"] {
+        for name in [
+            "REX_BLOCK",
+            "REX_SERVER",
+            "TMUX_PANE",
+            "TMUX",
+            "CMUX_SURFACE_ID",
+            "CMUX_SOCKET_PATH",
+        ] {
             command.env_remove(name);
         }
         command

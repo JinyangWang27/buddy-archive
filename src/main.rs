@@ -1,5 +1,6 @@
 mod background;
 mod beach;
+mod cmux;
 mod events;
 mod frames;
 mod git;

@@ -5,14 +5,12 @@
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use serde_json::Value;
 
-use crate::pane::{Pane, has_id, outcome};
+use crate::pane::{PATIENCE, Pane, has_id, outcome};
 
-/// How long the commands may take together before they are given up.
-pub const PATIENCE: Duration = Duration::from_secs(5);
 /// How Rex says that there is no such block.
 const NOT_FOUND: i32 = 3;
 

@@ -13,9 +13,12 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::rex::{PATIENCE, Rex};
+use crate::cmux::Cmux;
+use crate::rex::Rex;
 use crate::store::is_id;
 
+/// How long a terminal's commands may take together before they are given up.
+pub const PATIENCE: Duration = Duration::from_secs(5);
 /// How long looking at the processes may take. Some hooks have a second in total.
 #[cfg(unix)]
 const GLANCE: Duration = Duration::from_millis(500);
@@ -32,6 +35,10 @@ pub enum Pane {
     Tmux {
         pane: String,
         socket: String,
+    },
+    Cmux {
+        surface: String,
+        socket: Option<String>,
     },
 }
 
@@ -53,8 +60,14 @@ impl Pane {
             // The socket path is followed by two more fields and may contain commas itself.
             let socket = var("TMUX")?.rsplitn(3, ',').last()?.to_string();
             Self::Tmux { pane, socket }
-        } else {
+        } else if var("REX_BLOCK").is_some() {
+            // A Rex server keeps the variables of the terminal it was started from, also those of cmux.
             return Self::rex_from_vars(var);
+        } else {
+            Self::Cmux {
+                surface: var("CMUX_SURFACE_ID")?,
+                socket: var("CMUX_SOCKET_PATH"),
+            }
         };
         pane.is_valid().then_some(pane)
     }
@@ -93,6 +106,13 @@ impl Pane {
                     && plain(socket)
                     && Path::new(socket).is_absolute()
             }
+            // Over `cmux ssh` the socket is a network address. That surface is on another machine.
+            Self::Cmux { surface, socket } => {
+                is_id(surface)
+                    && socket
+                        .as_deref()
+                        .is_none_or(|socket| plain(socket) && Path::new(socket).is_absolute())
+            }
         }
     }
 
@@ -100,6 +120,7 @@ impl Pane {
         match self {
             Self::Rex { .. } => "rex",
             Self::Tmux { .. } => "tmux",
+            Self::Cmux { .. } => "cmux",
         }
     }
 
@@ -108,6 +129,7 @@ impl Pane {
     pub fn focus(&self, cancelled: &AtomicBool) -> Option<()> {
         match self {
             Self::Rex { .. } => Rex::of(self, cancelled)?.focus()?,
+            Self::Cmux { .. } => Cmux::of(self, cancelled)?.focus()?,
             Self::Tmux { pane, socket } => {
                 let mut command = Command::new("tmux");
                 // Given a pane, this changes session, window and pane.
@@ -278,6 +300,8 @@ mod tests {
     }
 
     const BLOCK: &str = "block:00000000-0000-7000-8000-000000000001";
+    /// In capitals, as cmux writes them.
+    const SURFACE: &str = "00000000-0000-4000-8000-0000000000AB";
 
     fn pane(vars: &[(&str, &str)]) -> Option<Pane> {
         Pane::from_vars(|name| {
@@ -308,6 +332,41 @@ mod tests {
         ];
         assert_eq!(pane(&inside), Some(tmux));
         assert_eq!(pane(&[]), None);
+    }
+
+    #[test]
+    fn cmux_is_recognized_unless_another_terminal_runs_inside() {
+        let socket = "/tmp/a b/cmux.sock";
+        let vars = [("CMUX_SURFACE_ID", SURFACE), ("CMUX_SOCKET_PATH", socket)];
+        let cmux = |socket: Option<&str>| Pane::Cmux {
+            surface: SURFACE.into(),
+            socket: socket.map(Into::into),
+        };
+        assert_eq!(pane(&vars), Some(cmux(Some(socket))));
+        assert_eq!(pane(&vars[..1]), Some(cmux(None)));
+        assert_eq!(pane(&vars[1..]), None);
+        for (inner, terminal) in [
+            (
+                [("TMUX_PANE", "%12"), ("TMUX", "/tmp/default,77,0")],
+                Some("tmux"),
+            ),
+            (
+                [("REX_BLOCK", BLOCK), ("REX_SERVER", "unix:///tmp/rex.sock")],
+                Some("rex"),
+            ),
+            // Inside another terminal that cannot be found again. The one around it would be wrong.
+            ([("TMUX_PANE", "12"), ("TMUX", "/tmp/default,77,0")], None),
+            (
+                [
+                    ("REX_BLOCK", "left"),
+                    ("REX_SERVER", "unix:///tmp/rex.sock"),
+                ],
+                None,
+            ),
+        ] {
+            let found = pane(&[inner, vars].concat());
+            assert_eq!(found.as_ref().map(Pane::terminal), terminal, "{inner:?}");
+        }
     }
 
     #[cfg(unix)]
@@ -377,5 +436,20 @@ mod tests {
             assert_eq!(pane(&vars), None, "{tmux}");
         }
         assert_eq!(pane(&[("TMUX_PANE", "%1")]), None);
+        let (short, long) = (&SURFACE[1..], format!("{SURFACE}0"));
+        for surface in ["surface:4", "4", "--help", "a\nb", short, &long] {
+            assert_eq!(pane(&[("CMUX_SURFACE_ID", surface)]), None, "{surface}");
+        }
+        let endless = format!("/{}", "a".repeat(LONGEST));
+        for socket in [
+            "--help",
+            "cmux.sock",
+            "127.0.0.1:4000",
+            "/tmp/a\x1b",
+            &endless,
+        ] {
+            let vars = [("CMUX_SURFACE_ID", SURFACE), ("CMUX_SOCKET_PATH", socket)];
+            assert_eq!(pane(&vars), None, "{socket}");
+        }
     }
 }

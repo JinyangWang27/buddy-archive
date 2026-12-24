@@ -346,6 +346,14 @@ fn tmux_pane(pane: &str) -> String {
     )
 }
 
+const SURFACE: &str = "00000000-0000-4000-8000-0000000000AB";
+
+fn cmux_pane(surface: &str, socket: &str) -> String {
+    format!(
+        r#"[{{"host":"claude","session":"s1","terminal":"cmux","surface":"{surface}","socket":{socket}}}]"#
+    )
+}
+
 const NOISE: &str = "echo GARBAGE";
 
 /// Tells which session holds the block, as Rex does.
@@ -388,6 +396,29 @@ fn enter_goes_to_the_tmux_pane_of_a_local_session() {
 }
 
 #[test]
+fn enter_goes_to_the_cmux_surface_of_a_local_session() {
+    let focus = format!("focus-panel|--panel|{SURFACE}");
+    for (socket, call) in [
+        (
+            r#""/tmp/a b/cmux.sock""#,
+            format!("cmux|--socket|/tmp/a b/cmux.sock|{focus}"),
+        ),
+        // Then cmux looks for its socket itself.
+        ("null", format!("cmux|{focus}")),
+    ] {
+        let desk = Desk::new(OWN, &cmux_pane(SURFACE, socket));
+        desk.stub("cmux", NOISE);
+        let mut view = desk.watch();
+        view.press(b"\r");
+        assert!(view.shows(TOLD));
+        let calls = desk.wait_for_calls(1);
+        view.quit();
+        assert_eq!(calls, [call]);
+        assert_eq!(desk.opened(), 1);
+    }
+}
+
+#[test]
 fn enter_only_shows_the_text_without_a_pane_of_this_device() {
     let other = "00000000-0000-4000-8000-00000000000b";
     for (device, panes) in [
@@ -396,8 +427,12 @@ fn enter_only_shows_the_text_without_a_pane_of_this_device() {
         (OWN, "[]".into()),
         (OWN, rex_pane("--help")),
         (OWN, tmux_pane("%1;kill-server")),
+        (OWN, cmux_pane("surface:4", "null")),
+        (OWN, cmux_pane("--help", "null")),
+        (OWN, cmux_pane(SURFACE, r#""--password""#)),
     ] {
         let desk = Desk::new(device, &panes);
+        desk.stub("cmux", NOISE);
         desk.stub("rex", &answer());
         desk.stub("tmux", NOISE);
         let mut view = desk.watch();
@@ -578,8 +613,13 @@ const LAST: &str = "00000000-0000-4000-8000-0000000000e3";
 
 #[test]
 fn open_does_what_enter_does_and_says_so() {
-    for (panes, terminal, calls) in [(rex_pane(BLOCK), "rex", 3), (tmux_pane("%12"), "tmux", 1)] {
+    for (panes, terminal, calls) in [
+        (rex_pane(BLOCK), "rex", 3),
+        (tmux_pane("%12"), "tmux", 1),
+        (cmux_pane(SURFACE, r#""/tmp/cmux.sock""#), "cmux", 1),
+    ] {
         let desk = Desk::new(OWN, &panes);
+        desk.stub("cmux", NOISE);
         desk.stub("rex", &answer());
         desk.stub("tmux", NOISE);
         desk.note(OWN, LAST, "s2", "web", "finished", 3600);
@@ -652,8 +692,11 @@ fn open_only_tells_the_text_without_a_pane_of_this_device() {
         (OWN, "[]".into(), "unknown"),
         (OWN, rex_pane("--help"), "unknown"),
         (OWN, tmux_pane("%1;kill-server"), "unknown"),
+        (OWN, cmux_pane("surface:4", "null"), "unknown"),
+        (OWN, cmux_pane(SURFACE, r#""127.0.0.1:4000""#), "unknown"),
     ] {
         let desk = Desk::new(device, &panes);
+        desk.stub("cmux", NOISE);
         desk.stub("rex", &answer());
         desk.stub("tmux", NOISE);
         let answer = desk.answer(&[]);
@@ -787,21 +830,28 @@ fn open_that_cannot_write_fails_without_a_jump() {
 
 #[test]
 fn open_ends_by_itself_when_the_terminal_fails_or_hangs() {
-    for body in [
-        None,
-        Some("echo GARBAGE; exit 1"),
-        Some("exec /bin/sleep 30"),
+    let (fails, hangs) = ("echo GARBAGE; exit 1", "exec /bin/sleep 30");
+    let cmux = cmux_pane(SURFACE, "null");
+    // Never without a stub for cmux, because the one inside a real app would run.
+    for (terminal, panes, body) in [
+        ("rex", rex_pane(BLOCK), None),
+        ("rex", rex_pane(BLOCK), Some(fails)),
+        ("rex", rex_pane(BLOCK), Some(hangs)),
+        ("cmux", cmux.clone(), Some(fails)),
+        ("cmux", cmux, Some(hangs)),
     ] {
-        let desk = Desk::new(OWN, &rex_pane(BLOCK));
+        let desk = Desk::new(OWN, &panes);
         if let Some(body) = body {
-            desk.stub("rex", body);
+            desk.stub(terminal, body);
         }
         let start = Instant::now();
         let answer = desk.answer(&[]);
-        assert_eq!(answer["type"], "opened", "{body:?}");
-        assert_eq!(answer["jump"], "failed", "{body:?}");
-        assert_eq!(answer["terminal"], "rex", "{body:?}");
-        assert!(start.elapsed() < Duration::from_secs(8), "{body:?}");
+        assert_eq!(answer["type"], "opened", "{terminal} {body:?}");
+        assert_eq!(answer["jump"], "failed", "{terminal} {body:?}");
+        assert_eq!(answer["terminal"], terminal, "{body:?}");
+        let took = start.elapsed();
+        assert!(took < Duration::from_secs(8), "{terminal} {body:?}");
+        assert_eq!(desk.calls().len(), usize::from(body.is_some()));
         assert_eq!(desk.opened(), 1);
     }
 }
