@@ -23,6 +23,8 @@ const PANES: usize = 200;
 const LONGEST_SESSION: usize = 256;
 /// Longest device name in characters.
 const LONGEST_NAME: usize = 32;
+/// Longest file a device name is read from. Room for 32 characters of four bytes and some space.
+const LONGEST_NAME_FILE: u64 = 256;
 
 /// Where a session of this device lives. It stays on the device.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -91,7 +93,13 @@ impl Store {
     pub fn device_name(&self, device: &str) -> String {
         let path = self.name_file();
         // Opening anything else than a file could block.
-        let text = path.is_file().then(|| fs::read_to_string(&path).ok());
+        let text = path.is_file().then(|| {
+            let mut text = String::new();
+            // A longer file holds no name, and is not worth reading to its end.
+            let mut file = File::open(&path).ok()?.take(LONGEST_NAME_FILE + 1);
+            file.read_to_string(&mut text).ok()?;
+            (text.len() as u64 <= LONGEST_NAME_FILE).then_some(text)
+        });
         text.flatten()
             .and_then(|text| parse_name(&text).ok())
             .unwrap_or_else(|| {

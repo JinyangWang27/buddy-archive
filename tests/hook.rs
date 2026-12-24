@@ -265,7 +265,17 @@ fn an_invalid_name_is_refused_and_changes_nothing() {
 #[test]
 fn a_broken_name_file_costs_neither_the_event_nor_a_word() {
     let long = "n".repeat(33);
-    for content in [&b""[..], b" \n", b"a\x1bb", b"\xff\xfe", long.as_bytes()] {
+    // Not read to its end, so the name at its start does not count either.
+    let padded = format!("desk{}", " ".repeat(300));
+    let contents = [
+        &b""[..],
+        b" \n",
+        b"a\x1bb",
+        b"\xff\xfe",
+        long.as_bytes(),
+        padded.as_bytes(),
+    ];
+    for content in contents {
         let home = tempdir().unwrap();
         fs::write(home.path().join("device-name"), content).unwrap();
         send(&home, "s1", "Stop", json!({}));
