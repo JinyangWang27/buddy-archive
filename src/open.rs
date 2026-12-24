@@ -20,6 +20,8 @@ const VERSION: u32 = 1;
 /// The event whose text to show, and where its session lives.
 pub struct Opened {
     pub event: Event,
+    /// Its text from complete to shortest.
+    pub lines: Vec<String>,
     /// Whether this opened a bottle. Otherwise the session still waits after its bottle was opened.
     pub is_new: bool,
     pub place: Place,
@@ -66,6 +68,7 @@ pub fn open_next(
     };
     Ok(Some(Opened {
         event: event.clone(),
+        lines: event.lines(now, store.own_device().as_ref()),
         is_new,
         place: place(store, event),
     }))
@@ -195,7 +198,7 @@ fn answer(from: Option<&str>, after: Option<&str>) -> io::Result<Answer> {
     };
     let shown = Shown {
         id: Some(event.id.clone()).filter(|id| store::is_id(id)),
-        lines: event.lines(now),
+        lines: opened.lines,
         jump,
         terminal,
     };

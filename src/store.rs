@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::events::{Event, Kind, Logs};
+use crate::events::{Event, Kind, Logs, OwnDevice};
 use crate::pane::Pane;
 
 /// How much of the log's end to search for a session's last state, so hooks stay fast.
@@ -94,6 +94,14 @@ impl Store {
     /// This device's ID if it has one. Creates nothing.
     pub fn known_device(&self) -> Option<String> {
         self.read_device().ok()
+    }
+
+    /// This device and its name of now. `None` without an ID, and then no event is its own. Creates
+    /// nothing. The name can change at any time, so ask again for every look.
+    pub fn own_device(&self) -> Option<OwnDevice> {
+        let id = self.known_device()?;
+        let name = self.device_name(&id);
+        Some(OwnDevice { id, name })
     }
 
     fn read_device(&self) -> io::Result<String> {

@@ -179,17 +179,18 @@ fn is_quit(key: KeyEvent) -> bool {
 
 /// Plain text for scripts and terminals without a live view. It opens nothing.
 fn report() -> String {
-    let mut state = State::default();
+    let (mut state, mut own) = (State::default(), None);
     if let Some(store) = Store::from_env() {
         let mut reader = store.reader();
         reader.poll();
         state = State::fold(reader.logs());
+        own = store.own_device();
     }
     let now = store::now();
     let lines: String = state
         .bottles(now)
         .iter()
-        .map(|bottle| bottle.lines(now)[0].clone() + "\n")
+        .map(|bottle| bottle.lines(now, own.as_ref())[0].clone() + "\n")
         .collect();
     if lines.is_empty() {
         // shortcut: the name is fixed, read it from storage once `buddy hatch` exists
@@ -295,7 +296,7 @@ impl Watch {
             None => Ok(None),
         };
         let lines = match &opened {
-            Ok(Some(opened)) => opened.event.lines(now),
+            Ok(Some(opened)) => opened.lines.clone(),
             Err(e) => vec![format!("could not open the bottle: {e}")],
             Ok(None) if reading => return,
             Ok(None) => {

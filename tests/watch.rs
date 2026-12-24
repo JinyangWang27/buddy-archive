@@ -210,6 +210,7 @@ impl Desk {
             fs::create_dir_all(desk.path(dir)).unwrap();
         }
         fs::write(desk.path("home/device-id"), OWN).unwrap();
+        fs::write(desk.path("home/device-name"), "laptop").unwrap();
         fs::write(desk.path("home/panes.json"), panes).unwrap();
         desk.ask(device, "s1", "buddy", 125);
         desk
@@ -227,9 +228,11 @@ impl Desk {
     fn note(&self, device: &str, id: &str, session: &str, project: &str, kind: &str, ago: u128) {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         let at = now.as_millis() - ago * 1000;
+        // This device was called something else when it wrote its events, which nobody may see.
+        let label = if device == OWN { "old-host" } else { "laptop" };
         let line = format!(
             "{{\"v\":1,\"id\":\"{id}\",\"device\":\"{device}\",\
-             \"device_label\":\"laptop\",\"at\":{at},\"host\":\"claude\",\
+             \"device_label\":\"{label}\",\"at\":{at},\"host\":\"claude\",\
              \"session\":\"{session}\",\"project\":\"{project}\",\"kind\":\"{kind}\"}}\n"
         );
         let log = self.path(&format!("home/events/{device}.jsonl"));
@@ -657,11 +660,45 @@ fn open_does_what_enter_does_and_says_so() {
 }
 
 #[test]
+fn events_of_this_device_show_its_current_name_and_others_the_one_they_carry() {
+    let desk = Desk::new(OWN, "[]");
+    desk.note(ELSEWHERE, NEXT, "s2", "web", "finished", 60);
+    let name = |name: &str| fs::write(desk.path("home/device-name"), name).unwrap();
+    name("desk");
+    let theirs = "claude · web · laptop — finished · 1m ago";
+    assert_eq!(
+        report(&desk.path("home")),
+        format!("claude · buddy · desk — waiting for you · 2m ago\n{theirs}\n")
+    );
+    let ours = |name: &str| format!("buddy · {name} — waiting for you · 2m ago");
+
+    // The view is open while the name changes.
+    let mut view = desk.watch();
+    name("m1");
+    view.press(b"\r");
+    // Short enough for the version with the name to fit into the 40 columns of the pane.
+    assert!(view.shows(&ours("m1")));
+    view.quit();
+    name("m2");
+    // One after the other: the other device's bottle, then the session that still waits here.
+    let answer = desk.answer(&[]);
+    assert_eq!(answer["type"], "opened");
+    assert_eq!(answer["lines"][0], theirs);
+    assert_eq!(desk.answer(&[])["lines"][1], ours("m2"));
+
+    // The log keeps what was written.
+    let log = fs::read_to_string(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();
+    assert!(log.lines().next().unwrap().contains("old-host"));
+}
+
+#[test]
 fn an_opened_event_carries_the_name_of_this_device() {
     for (name, label) in [(None, "device-0000"), (Some("desk"), "desk")] {
         let desk = Desk::new("other", "[]");
-        if let Some(name) = name {
-            fs::write(desk.path("home/device-name"), name).unwrap();
+        let file = desk.path("home/device-name");
+        match name {
+            Some(name) => fs::write(file, name).unwrap(),
+            None => fs::remove_file(file).unwrap(),
         }
         assert_eq!(desk.answer(&[])["type"], "opened");
         let log = fs::read_to_string(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();

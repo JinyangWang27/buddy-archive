@@ -19,7 +19,7 @@
 | --- | --- |
 | `v` | Schema version, currently 1. Readers skip versions they do not know. |
 | `id` | Unique event ID |
-| `device`, `device_label` | Device ID, and the [name of the device](sync.md#labels) when it wrote the event. Older lines may hold the host name. |
+| `device`, `device_label` | Device ID, and the [name of the device](sync.md#labels) when it wrote the event. Older lines may hold the host name, so a view shows this device's own events under its current name. |
 | `at` | Milliseconds since the Unix epoch by the writer's clock |
 | `host`, `session` | `claude` or `codex`, and the host's session ID |
 | `project` | Last part of the session's working directory |

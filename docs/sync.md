@@ -76,6 +76,8 @@ Buddy never records the host name. Each device has a name instead, which its eve
 
 Logs from before this rule still hold the host name. Buddy does not rewrite them on the device. **Every transport must therefore follow one rule: what leaves the device carries the current device name in every line, also in lines written earlier.** So a transport sends a copy of this device's log with the label replaced, never the log itself. `exchange` in `sync` makes this copy for every transport.
 
+On the device itself, `buddy watch`, `buddy open` and `buddy frames` follow the same rule when they show a bottle. An event of this device appears under its current name, whatever its line says. An event of another device appears under the name it carries. The name is read again each time, so a new one shows with the next bottle you open and, inside Claude Code, within a second.
+
 The name of each session's working directory still travels with the log. Every device that receives the log can see it, and so can the provider of the transport. That is accepted for a private repository of the user's own.
 
 ## The contract of a transport
