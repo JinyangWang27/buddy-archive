@@ -26,6 +26,7 @@ export const register: Register = (on, options) => {
     isFollowing: false,
     isBandOff: false,
     pet: { link: 'starting' },
+    isMissingTold: false,
     picture: null,
     program: null,
     session: null,
@@ -96,6 +97,8 @@ export const register: Register = (on, options) => {
     if (e.surface === 'terminal') sites.delete(e.requestId)
     const { pet: now, picture } = stage
     if (e.props.hasSurvey || stage.isBandOff || now.link === 'starting') return next(e)
+    // The pane goes on saying it.
+    if (now.link === 'missing' && stage.isMissingTold) return next(e)
 
     const { maxRows, bodyColumns, isCollapsed } = e.props
     if (e.surface === 'terminal' && !isCollapsed && now.link === 'live' && picture !== null) {
