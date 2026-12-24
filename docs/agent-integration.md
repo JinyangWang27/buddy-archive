@@ -291,7 +291,7 @@ The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your
 | `notice` | `text` | One line for the user, such as why a pet cannot be shown. Frames of the species follow. |
 | `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. |
 | | `working` | Sessions that work |
-| | `bottles` | Unopened bottles, most urgent first, at most 200. With `--from`, without the finished bottle of that Claude Code session, which then does not change the pose either. |
+| | `bottles` | Unopened bottles, most urgent first, at most 200. With `--from`, without the finished bottle of that Claude Code session on this device, which then does not change the pose either. |
 
 Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`, its text from complete to shortest. A reader skips types it does not know and refuses another `v`.
 

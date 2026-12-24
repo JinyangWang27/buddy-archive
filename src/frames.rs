@@ -172,7 +172,7 @@ fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result
         None => {}
     }
     let start = Instant::now();
-    let mut reader = store.map(|store| store.reader());
+    let mut reader = store.as_ref().map(Store::reader);
     let mut state = State::default();
     let (mut mood, mut last_news) = (Mood::Idle, None);
     for tick in 0_u32.. {
@@ -182,10 +182,11 @@ fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result
             && reader.poll()
         {
             state = State::fold(reader.logs());
-            if let Some(session) = from {
-                // The device is not compared: a session ID is unique, and asking for this device's
-                // could write a file.
-                state.hide_finished("claude", session);
+            // Without an ID, this device has not written any event yet. The first hook creates it.
+            if let Some(session) = from
+                && let Some(device) = store.as_ref().and_then(Store::known_device)
+            {
+                state.hide_finished(&device, "claude", session);
             }
         }
         let elapsed = start.elapsed();

@@ -78,7 +78,16 @@ impl Store {
                 _ => {}
             }
         }
-        let id = fs::read_to_string(&path)?;
+        self.read_device()
+    }
+
+    /// This device's ID if it has one. Creates nothing.
+    pub fn known_device(&self) -> Option<String> {
+        self.read_device().ok()
+    }
+
+    fn read_device(&self) -> io::Result<String> {
+        let id = fs::read_to_string(self.home.join("device-id"))?;
         Uuid::parse_str(id.trim())
             .map(|id| id.to_string())
             .map_err(|_| io::Error::new(ErrorKind::InvalidData, "device-id is not a UUID"))

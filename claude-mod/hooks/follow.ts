@@ -118,6 +118,8 @@ type End = 'missing' | 'refused' | 'silent' | 'ended' | 'moved'
 /** Runs one child until it ends and says how that went. Leaving the loop kills it. */
 async function listen($: EngineInterface, stage: Stage, binary: string, from: string | null): Promise<End> {
   const stream = new Lines()
+  /** Only from this child. The one on screen may still be from the child before it. */
+  let picture: Picture | null = null
   let news: News | null = null
   let notice: string | null = null
   let drawn = ''
@@ -164,9 +166,10 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
         else if (message.type === 'state') news = message.news
         else notice = message.text
       }
-      stage.picture = frame ?? stage.picture
-      if (stage.picture === null || news === null) continue
-      const { width, height } = stage.picture
+      picture = frame ?? picture
+      if (picture === null || news === null) continue
+      const { width, height } = picture
+      stage.picture = picture
       stage.program = binary
       stage.pet = { link: 'live', width, height, news, notice }
       const wanted = JSON.stringify(stage.pet)
