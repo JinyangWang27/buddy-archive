@@ -494,7 +494,7 @@ pub fn is_device_id(text: &str) -> bool {
     is_id(text) && !text.contains(|c: char| c.is_ascii_uppercase())
 }
 
-fn read_if_any(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub fn read_if_any(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(content) => Ok(Some(content)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
