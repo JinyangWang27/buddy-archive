@@ -1,6 +1,6 @@
 # Architecture
 
-Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames` and `buddy open` read them, and no service runs in between. If [sync](sync.md) is set up, hooks and views start short background runs of `buddy sync`, which exchange copies of the logs with other devices. If the [strip](agent-integration.md#the-strip) is on, hooks also start short runs that open `buddy watch` beside a session. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`.
+Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames` and `buddy open` read them, and no service runs in between. If [sync](sync.md) is set up, hooks and views start short background runs of `buddy sync`, which exchange copies of the logs with other devices. If the [strip](agent-integration.md#the-strip) is on, hooks also start short runs that open `buddy watch` beside a session. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`. [`buddy connect`](agent-integration.md#set-it-up) adds the hooks to the settings of a host, and takes no part after that.
 
 ```mermaid
 flowchart LR
@@ -40,10 +40,14 @@ flowchart LR
 | infrastructure | `rex` | Every command of Rex that Buddy runs, and what its answers mean. A second terminal with a strip gets a module like it. |
 | infrastructure | `cmux` | The same for cmux. So far, it only focuses a surface. |
 | infrastructure | `background` | Start a hidden command of this binary without waiting, leave the terminal, and stop on signals. Shared by `sync` and `strip`. |
+| infrastructure | `config_file` | A settings file of another program. Follow links to it, keep a backup and replace it as a whole. |
+| infrastructure | `json` | Parse JSON that will be written again, and refuse repeated keys, which would get lost. |
 | infrastructure | `git` | The [git transport](sync.md#the-git-transport). Run `git` with deadlines in a repository of its own. |
 | application | `sync` | The [exchange](sync.md#the-contract-of-a-transport) that every transport shares, its trait, the commands of `buddy sync`, and [when it runs by itself](sync.md#syncing-by-itself). Hooks and views ask for a sync here. |
 | application | `open` | Open the next bottle and find its pane, shared by `buddy watch` and `buddy open`. Also the JSON answer of `buddy open`. |
 | application | `strip` | When a [strip](agent-integration.md#the-strip) opens, when it leaves and which windows go without. The commands of `buddy strip`. |
+| application | `connect` | The commands `buddy connect` and `buddy disconnect`: preview, question and result. Its `Host` holds what is particular to one agent program: the settings file, the entries and what to tell about open sessions. |
+| application | `entries` | Which hooks are Buddy's own, and how to add, update and remove them in parsed settings. No files and no terminal. |
 | presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. The hosts share one handler and differ in their event names and in when a pane counts. |
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
 | presentation | `frames` | The pet and the state as a stream for the mod. Clock and process end stay here. |

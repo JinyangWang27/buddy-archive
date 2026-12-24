@@ -1,6 +1,6 @@
 # Coding agent integration
 
-`buddy hook claude`, `buddy hook codex`, `buddy open`, the [jump to a session's pane](#jump-to-the-pane), the [strip](#the-strip) in Rex and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
+`buddy hook claude`, `buddy hook codex`, [`buddy connect claude`](#set-it-up), `buddy open`, the [jump to a session's pane](#jump-to-the-pane), the [strip](#the-strip) in Rex and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
 
 ## Claude Code hook
 
@@ -23,7 +23,50 @@ If [sync](sync.md#syncing-by-itself) is set up, the hook also starts a sync in t
 
 ### Set it up
 
-There is no `buddy connect` yet. Install the binary with `cargo install --path .` and merge this into `~/.claude/settings.json`. Every Claude Code config directory needs its own entries.
+Install the binary with `cargo install --path .`, then run:
+
+```sh
+buddy connect claude
+```
+
+It shows the file and each entry it would add or change, and asks before it writes. The default answer is no. Running it again is safe. If nothing would change, it says so and asks nothing. `buddy disconnect claude` removes the entries in the same way.
+
+| Option | Effect |
+| --- | --- |
+| `--yes` | Agrees in advance, for scripts. Without it and without a terminal, both commands show the changes, write nothing and fail. |
+| `--file PATH` | Changes this file instead, for example `.claude/settings.json` of a project. |
+
+Without `--file`, it is `settings.json` in `CLAUDE_CONFIG_DIR`, or in `~/.claude` if that is not set. Every Claude Code config directory needs its own entries, unless they share the file through a link.
+
+**The entries** are those [below](#by-hand), with a longer command: the full path of the `buddy` that you ran, and an end that keeps a missing binary from disturbing a session.
+
+```sh
+/Users/you/.cargo/bin/buddy hook claude 2>/dev/null || true
+```
+
+That end also hides Buddy's diagnostics. The path is the one the binary was started by. On macOS, a symbolic link in it stays. On Linux, the system resolves it, so after an update that moves the binary, run `buddy connect claude` again. A path with special characters is quoted.
+
+**What counts as Buddy's own.** A hook of type `command`, on any event, whose command only runs a program with the file name `buddy` and exactly the arguments `hook claude`. It may end with `2>/dev/null || true`, written just like that. A path, quotes and variables such as `$HOME` in it are fine. Any other command around it, another redirection or a variable set in front makes it someone else's. Buddy leaves those alone and does not count them, so remove them first if they run Buddy. For the same reason, a binary under another name refuses to connect.
+
+- If one of Buddy's own entries has another command than the one above, `connect` changes the command in place. Its matcher, timeout and other fields stay.
+- `connect` adds an entry only to events that have none of Buddy's.
+- `disconnect` removes all of Buddy's own. It also removes a group, an event or the `hooks` object that this leaves empty. What was empty before stays. A file that `connect` created stays as `{}`.
+
+**What happens to the file**
+
+- All other settings and hooks stay, in their order. The file is written anew with one item per line, so short lists on one line are spread out. The preview says so. The indentation and the last line break stay as they were. Windows line breaks become plain ones, and characters written as `\u` codes may be written as themselves. Integers beyond 64 bits lose digits.
+- A file that is not valid JSON, for example one with comments, or whose `hooks` are laid out in another way, is refused and not touched. So is one in which a key appears twice in the same object, at any depth, because only one of the two would stay.
+- If the path is a symbolic link, the file it leads to changes and the link stays. The preview shows both. A link to a missing file is refused.
+- The file is replaced as a whole and keeps its permissions. The previous content goes to `settings.json.buddy-backup` beside the real file. There is one backup, so the next change replaces it.
+- If the file changes while the question is open, or its path then leads to another file, nothing is written.
+
+Sessions that are already open may need a restart, or `/hooks` opened once, before they use the change.
+
+**Not tested:** no live Claude Code session has run entries written by `connect` yet, and what open sessions do after a change has not been checked. Tests run the real binary on temporary directories, and one entry through `sh`.
+
+#### By hand
+
+You can also merge this into the settings file yourself. `buddy connect claude` recognizes these entries later.
 
 ```json
 {
@@ -53,7 +96,7 @@ There is no `buddy connect` yet. Install the binary with `cargo install --path .
 }
 ```
 
-Use the full path to the binary if `buddy` is not on the `PATH` that Claude Code sees. Do not set `async`. Background hooks can finish out of order, and Buddy relies on the order of a session's events. `SessionEnd` keeps its default limit of 1.5 seconds. To remove Buddy, delete these entries.
+Use the full path to the binary if `buddy` is not on the `PATH` that Claude Code sees. Do not set `async`. Background hooks can finish out of order, and Buddy relies on the order of a session's events. `SessionEnd` keeps its default limit of 1.5 seconds. To remove Buddy, delete these entries or run `buddy disconnect claude`.
 
 ### What is stored
 
@@ -372,13 +415,13 @@ The model never sees the pet or the text of a bottle. After a command, its next 
 
 | Surface | Planned contract |
 | --- | --- |
-| Host adapter | Install and remove hooks with consent, see the [roadmap](roadmap.md). |
+| Host adapter | Install and remove the Codex hooks with consent, see the [roadmap](roadmap.md). Claude Code's are [implemented](#set-it-up). |
 | CLI | Human output by default. JSON for scripts. Diagnostics go to stderr. |
 | MCP server | Typed access to status and learned skills over stdio. Reserve stdout for protocol messages. |
 
 ### Connect and disconnect
 
-`buddy connect claude` and `buddy connect codex` should preview configuration changes, ask before writing and preserve existing settings. Reconnecting must be idempotent. Disconnect removes only Buddy-managed entries. Detect conflicting shortcuts and leave them intact.
+`buddy connect codex` should follow the rules of [`buddy connect claude`](#set-it-up). Codex also asks the user to trust the hooks, which Buddy cannot do for them. Detect conflicting shortcuts and leave them intact.
 
 The mod's commands are `/pet`, `/pet-open` and `/pet-band`. It does not register `/buddy`. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback. Test a missing host and connection loss. A broken adapter must leave standalone use available.
 

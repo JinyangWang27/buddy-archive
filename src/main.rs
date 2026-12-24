@@ -1,10 +1,14 @@
 mod background;
 mod beach;
 mod cmux;
+mod config_file;
+mod connect;
+mod entries;
 mod events;
 mod frames;
 mod git;
 mod hook;
+mod json;
 mod open;
 mod pane;
 mod pet;
@@ -80,6 +84,10 @@ enum Command {
         #[command(subcommand)]
         action: Option<StripAction>,
     },
+    /// Add Buddy's hook entries to the settings of an agent program. Shows them and asks first.
+    Connect(connect::Request),
+    /// Remove Buddy's hook entries from the settings of an agent program. Shows them and asks first.
+    Disconnect(connect::Request),
     /// Record one agent hook payload from stdin. The host is `claude` or `codex`.
     Hook {
         // Accept anything. A usage error exits with 2, which tells the host to block.
@@ -205,6 +213,20 @@ fn main() -> io::Result<()> {
         Command::Strip { action } => {
             if let Err(e) = strip(action) {
                 let _ = writeln!(io::stderr(), "buddy strip: {e}");
+                process::exit(1);
+            }
+            Ok(())
+        }
+        Command::Connect(request) => {
+            if let Err(e) = connect::connect(&request) {
+                let _ = writeln!(io::stderr(), "buddy connect: {e}");
+                process::exit(1);
+            }
+            Ok(())
+        }
+        Command::Disconnect(request) => {
+            if let Err(e) = connect::disconnect(&request) {
+                let _ = writeln!(io::stderr(), "buddy disconnect: {e}");
                 process::exit(1);
             }
             Ok(())
