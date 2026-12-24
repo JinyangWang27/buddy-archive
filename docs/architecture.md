@@ -26,7 +26,7 @@ flowchart LR
 | --- | --- | --- |
 | domain | `events` | Event types, the fold, what to open next and every time limit. Time and IDs come from outside. |
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
-| infrastructure | `store` | Data directory, device ID, log files, pane record, files of a pet, clock and host name. |
+| infrastructure | `store` | Data directory, device ID, log files, pane record, device name, files of a pet and clock. |
 | infrastructure | `pane` | Recognize the terminal pane, check that it is the host's own and run the terminal's commands to focus it. |
 | application | `open` | Open the next bottle and find its pane, shared by `buddy watch` and `buddy open`. Also the JSON answer of `buddy open`. |
 | presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. The hosts share one handler and differ in their event names and in when a pane counts. |
@@ -43,7 +43,8 @@ Introduce a trait where substitution or testing needs one. There is none so far.
 
 | Path | Content | Leaves the device |
 | --- | --- | --- |
-| `device-id` | Random ID, created with the first event | Never |
+| `device-id` | Random ID, created when it is first needed | Never |
+| `device-name` | The name set with `buddy device-name`. If it is missing or invalid, the name is `device-` and the first four characters of the device ID. | Only the name, as the [label](sync.md#labels) of events |
 | `events/<device-id>.jsonl` | One [event](domain-model.md#events) per line, appended only by that device | With a future [transport](sync.md) |
 | `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events | Never |
 | `panes.lock` | Empty, held while a hook replaces `panes.json` | Never |

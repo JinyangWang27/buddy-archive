@@ -21,6 +21,10 @@ const TAIL: u64 = 64 * 1024;
 const PANES: usize = 200;
 /// Longest session ID a pane is remembered for.
 const LONGEST_SESSION: usize = 256;
+/// Longest device name in characters.
+const LONGEST_NAME: usize = 32;
+/// Longest file a device name is read from. Room for 32 characters of four bytes and some space.
+const LONGEST_NAME_FILE: u64 = 256;
 
 /// Where a session of this device lives. It stays on the device.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -78,6 +82,42 @@ impl Store {
         Uuid::parse_str(id.trim())
             .map(|id| id.to_string())
             .map_err(|_| io::Error::new(ErrorKind::InvalidData, "device-id is not a UUID"))
+    }
+
+    fn name_file(&self) -> PathBuf {
+        self.home.join("device-name")
+    }
+
+    /// The name this device is shown under. Without a usable one from the user, it comes from the
+    /// device ID and says nothing about the machine. Never fails, so that it cannot cost an event.
+    pub fn device_name(&self, device: &str) -> String {
+        let path = self.name_file();
+        // Opening anything else than a file could block.
+        let text = path.is_file().then(|| {
+            let mut text = String::new();
+            // A longer file holds no name, and is not worth reading to its end.
+            let mut file = File::open(&path).ok()?.take(LONGEST_NAME_FILE + 1);
+            file.read_to_string(&mut text).ok()?;
+            (text.len() as u64 <= LONGEST_NAME_FILE).then_some(text)
+        });
+        text.flatten()
+            .and_then(|text| parse_name(&text).ok())
+            .unwrap_or_else(|| {
+                let start: String = device.chars().take(4).collect();
+                format!("device-{start}")
+            })
+    }
+
+    /// Keeps a name that `parse_name` returned. It stays outside `events/`.
+    pub fn set_device_name(&self, name: &str) -> io::Result<()> {
+        fs::create_dir_all(&self.home)?;
+        // Hooks see the old name or the new one, never a part.
+        let draft = self.home.join(format!("device-name.{}", Uuid::new_v4()));
+        let result = fs::write(&draft, name).and_then(|()| fs::rename(&draft, self.name_file()));
+        if result.is_err() {
+            let _ = fs::remove_file(&draft);
+        }
+        result
     }
 
     /// The last state this device recorded for a session, if it is recent enough to matter.
@@ -235,13 +275,16 @@ pub fn is_id(text: &str) -> bool {
     text.len() == 36 && Uuid::parse_str(text).is_ok()
 }
 
-/// The host name without its domain.
-pub fn device_label() -> String {
-    let name = gethostname::gethostname().to_string_lossy().into_owned();
-    match name.split('.').next() {
-        Some(label) if !label.is_empty() => label.into(),
-        _ => "unknown".into(),
+/// A device name without the space around it, or what is wrong with it.
+pub fn parse_name(text: &str) -> Result<String, &'static str> {
+    let name = text.trim();
+    if name.is_empty() || name.chars().count() > LONGEST_NAME {
+        return Err("expected 1 to 32 characters");
     }
+    if name.contains(char::is_control) {
+        return Err("control characters are not allowed");
+    }
+    Ok(name.into())
 }
 
 /// Milliseconds since the Unix epoch.

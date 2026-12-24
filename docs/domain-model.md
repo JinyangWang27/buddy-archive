@@ -5,6 +5,7 @@
 | Concept | Identity and scope | Invariant |
 | --- | --- | --- |
 | Device | Random device ID | Writes only its own log. The ID never syncs. |
+| Device name | One per device, chosen by the user | 1 to 32 characters without control characters. Only a label, never an identity. Never taken from the host name. |
 | Event | Unique event ID and schema version | Never changes once written. Counts once, however often it is read. |
 | Session | Device, host and host session ID | All its events come from one device, in the order of that device's file. |
 | Bottle | ID of the event that left it | At most one per session, for its latest needs-you or finished state. |
@@ -17,7 +18,7 @@
 | --- | --- |
 | `v` | Schema version, currently 1. Readers skip versions they do not know. |
 | `id` | Unique event ID |
-| `device`, `device_label` | Device ID, and host name without domain |
+| `device`, `device_label` | Device ID, and the [name of the device](sync.md#labels) when it wrote the event. Older lines may hold the host name. |
 | `at` | Milliseconds since the Unix epoch by the writer's clock |
 | `host`, `session` | `claude` or `codex`, and the host's session ID |
 | `project` | Last part of the session's working directory |

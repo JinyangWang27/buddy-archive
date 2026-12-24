@@ -9,11 +9,13 @@ mod species;
 mod store;
 mod watch;
 
-use std::io;
+use std::io::{self, ErrorKind, Write};
+use std::process;
 
 use clap::{Parser, Subcommand};
 
 use species::Species;
+use store::Store;
 
 /// A terminal pet that shows which of your coding agents is waiting for you.
 #[derive(Parser)]
@@ -48,6 +50,12 @@ enum Command {
         #[arg(long, value_name = "ID")]
         pet: Option<String>,
     },
+    /// Print the name this device is shown under, or set it. Other devices will see it.
+    DeviceName {
+        /// 1 to 32 characters. Without it, the current name is printed.
+        #[arg(value_name = "NAME", value_parser = store::parse_name)]
+        name: Option<String>,
+    },
     /// Record one agent hook payload from stdin. The host is `claude` or `codex`.
     Hook {
         // Accept anything. A usage error exits with 2, which tells the host to block.
@@ -67,6 +75,22 @@ fn id(text: &str) -> Result<String, &'static str> {
         .ok_or("expected a UUID")
 }
 
+fn device_name(name: Option<String>) -> io::Result<()> {
+    let store = Store::from_env().ok_or_else(|| io::Error::other("no home directory"))?;
+    let name = match name {
+        Some(name) => {
+            store.set_device_name(&name)?;
+            name
+        }
+        None => store.device_name(&store.device()?),
+    };
+    match writeln!(io::stdout(), "{name}") {
+        // The reader left early, which is fine.
+        Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
+}
+
 fn main() -> io::Result<()> {
     match Cli::parse().command {
         Command::Watch { species } => watch::run(species),
@@ -75,6 +99,13 @@ fn main() -> io::Result<()> {
             Ok(())
         }
         Command::Frames { species, pet } => frames::run(species, pet.as_deref()),
+        Command::DeviceName { name } => {
+            if let Err(e) = device_name(name) {
+                let _ = writeln!(io::stderr(), "buddy device-name: {e}");
+                process::exit(1);
+            }
+            Ok(())
+        }
         Command::Hook { args } => {
             hook::run(args.first().map(String::as_str));
             Ok(())

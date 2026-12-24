@@ -137,8 +137,8 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
     store.append(&Event {
         schema: SCHEMA,
         id: store::new_id(),
+        device_label: store.device_name(&device),
         device,
-        device_label: store::device_label(),
         at: now,
         host: host.name().into(),
         project: payload.project(),

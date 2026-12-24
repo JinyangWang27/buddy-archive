@@ -43,11 +43,12 @@ pub fn open_next(
 ) -> io::Result<Option<Opened>> {
     let (event, is_new) = match state.next(now, previous) {
         Some(Next::Bottle(bottle)) => {
+            let device = store.device()?;
             store.append(&Event {
                 schema: SCHEMA,
                 id: store::new_id(),
-                device: store.device()?,
-                device_label: store::device_label(),
+                device_label: store.device_name(&device),
+                device,
                 at: now,
                 host: bottle.host.clone(),
                 session: bottle.session.clone(),

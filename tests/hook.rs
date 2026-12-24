@@ -163,9 +163,132 @@ fn assert_line_of(home: &TempDir, host: &str, session: &str, kind: &str) {
     assert_eq!(line["kind"], kind);
     assert!(line["at"].as_u64().unwrap() > 0);
     assert!(!line["id"].as_str().unwrap().is_empty());
-    assert!(!line["device_label"].as_str().unwrap().contains('.'));
+    assert_eq!(line["device_label"], format!("device-{}", &device[..4]));
     // A new field would leave the device with every sync, so adding one must be deliberate.
     assert_eq!(line.as_object().unwrap().len(), 9);
+}
+
+/// Runs `buddy device-name`. Returns its stdout if it succeeded, else its stderr.
+fn device_name(home: &TempDir, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(env!("CARGO_BIN_EXE_buddy"))
+        .arg("device-name")
+        .args(args)
+        .env("BUDDY_HOME", home.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    if !output.status.success() {
+        assert!(
+            output.stdout.is_empty(),
+            "{args:?} failed and wrote to stdout"
+        );
+        return Err(errors);
+    }
+    assert_eq!(errors, "", "{args:?}");
+    Ok(String::from_utf8(output.stdout).unwrap())
+}
+
+fn labels(home: &TempDir) -> Vec<String> {
+    let event = |line| serde_json::from_str::<Value>(line).unwrap();
+    let label = |event: Value| event["device_label"].as_str().unwrap().to_string();
+    log(home).lines().map(event).map(label).collect()
+}
+
+/// The name of a device whose user chose none.
+fn default_name(home: &TempDir) -> String {
+    let device = fs::read_to_string(home.path().join("device-id")).unwrap();
+    format!("device-{}", &device[..4])
+}
+
+#[test]
+fn a_device_without_a_name_is_called_after_its_id() {
+    let home = tempdir().unwrap();
+    // This also works before the first event.
+    let printed = device_name(&home, &[]).unwrap();
+    send(&home, "s1", "Stop", json!({}));
+    send_codex(&home, "Stop", json!({}));
+    let name = default_name(&home);
+    assert_eq!(printed, format!("{name}\n"));
+    assert_eq!(labels(&home), [name.as_str(); 2]);
+    assert!(!home.path().join("device-name").exists());
+    #[cfg(unix)]
+    {
+        let system = rustix::system::uname();
+        let host = system.nodename().to_string_lossy();
+        assert_ne!(name, host);
+        assert_ne!(name, host.split('.').next().unwrap());
+    }
+}
+
+#[test]
+fn events_carry_the_name_the_user_chose_from_then_on() {
+    let home = tempdir().unwrap();
+    send(&home, "s1", "Stop", json!({}));
+    let before = log(&home);
+    let longest = "ä".repeat(32);
+    for name in ["  Büro am Fenster \n", &longest] {
+        let line = format!("{}\n", name.trim());
+        assert_eq!(device_name(&home, &[name]).unwrap(), line);
+        assert_eq!(device_name(&home, &[]).unwrap(), line);
+        send(&home, "s1", "Stop", json!({}));
+        send_codex(&home, "Stop", json!({}));
+    }
+    let default = default_name(&home);
+    let office = "Büro am Fenster";
+    let expected = [default.as_str(), office, office, &longest, &longest];
+    assert_eq!(labels(&home), expected);
+    // What was written before stays as it is.
+    assert!(log(&home).starts_with(&before));
+    // The ID, the name and the logs, without leftovers. The name is not among the logs.
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 3);
+    assert_eq!(fs::read_dir(home.path().join("events")).unwrap().count(), 1);
+}
+
+#[test]
+fn an_invalid_name_is_refused_and_changes_nothing() {
+    let home = tempdir().unwrap();
+    let long = "n".repeat(33);
+    let invalid = ["", " \n", &long, "a\tb", "a\x1b[2Jb", "a\nb"];
+    for name in invalid {
+        assert!(device_name(&home, &[name]).is_err(), "{name:?}");
+    }
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 0);
+    device_name(&home, &["desk"]).unwrap();
+    for name in invalid {
+        let errors = device_name(&home, &[name]).unwrap_err();
+        assert!(errors.contains("character"), "{name:?}: {errors}");
+        assert_eq!(device_name(&home, &[]).unwrap(), "desk\n");
+    }
+}
+
+#[test]
+fn a_broken_name_file_costs_neither_the_event_nor_a_word() {
+    let long = "n".repeat(33);
+    // Not read to its end, so the name at its start does not count either.
+    let padded = format!("desk{}", " ".repeat(300));
+    let contents = [
+        &b""[..],
+        b" \n",
+        b"a\x1bb",
+        b"\xff\xfe",
+        long.as_bytes(),
+        padded.as_bytes(),
+    ];
+    for content in contents {
+        let home = tempdir().unwrap();
+        fs::write(home.path().join("device-name"), content).unwrap();
+        send(&home, "s1", "Stop", json!({}));
+        assert_eq!(labels(&home), [default_name(&home)], "{content:?}");
+    }
+    let home = tempdir().unwrap();
+    fs::create_dir(home.path().join("device-name")).unwrap();
+    send(&home, "s1", "Stop", json!({}));
+    assert_eq!(labels(&home), [default_name(&home)]);
+    // Setting a name cannot replace a directory. It says so and leaves no draft behind.
+    let errors = device_name(&home, &["desk"]).unwrap_err();
+    assert!(errors.starts_with("buddy device-name: "), "{errors}");
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 3);
 }
 
 #[test]
