@@ -4,7 +4,7 @@ Someone running several coding agents cannot see which one is waiting for them. 
 
 ## v0.1
 
-Steps 1 to 5 and step 7 are implemented. Step 6 has its first transport and syncs by itself, still to be tried on two real devices. Step 8 is implemented for Rex, still to be tried in a live one, and planned for cmux. Everything else is planned.
+Steps 1 to 5 and step 7 are implemented. Step 6 has its first transport and syncs by itself. Two real devices have synced by hand, not yet by themselves. Step 8 is implemented for Rex, tried once in a live one, and planned for cmux. Everything else is planned.
 
 | Step | Deliverable | Acceptance criteria |
 | --- | --- | --- |

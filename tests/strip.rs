@@ -489,6 +489,45 @@ fn a_strip_closed_by_hand_stays_away_until_strips_are_turned_on_again() {
 }
 
 #[test]
+fn turning_strips_on_again_keeps_those_that_are_open_and_forgets_closed_ones() {
+    let desk = Desk::with_strips();
+    desk.hook_and_settle(ONE, "s1", "UserPromptSubmit");
+    // Only its ID tells what it is.
+    desk.place(101, ONE, "beach");
+    desk.strip(&["on"]);
+    desk.hook_and_settle(ONE, "s1", "Stop");
+    assert_eq!(desk.splits(), 1);
+    // It left with `off`, or the user closed it and no event has come since.
+    for (block, args) in [(101, &["off"][..]), (101, &["on"])] {
+        desk.close(block);
+        desk.strip(args);
+        desk.strip(&["on"]);
+        let before = desk.splits();
+        desk.hook_and_settle(ONE, "s1", "Stop");
+        assert_eq!(desk.splits(), before + 1, "{args:?}");
+    }
+}
+
+#[test]
+fn a_strip_does_not_leave_before_it_could_say_so() {
+    let desk = Desk::with_strips();
+    let mut strip = desk.show_beside_session();
+    let lock = File::open(desk.path("home/strips.lock")).unwrap();
+    until("the lock", || lock.try_lock().is_ok());
+    desk.hook(ONE, "s1", "SessionEnd");
+    thread::sleep(LONELY);
+    assert!(strip.is_running());
+    let state = |state: &str| [(id("window", ONE), state.to_string())];
+    assert_eq!(desk.known(), state("open"));
+    drop(lock);
+    strip.leaves();
+    assert_eq!(desk.known(), state("leaving"));
+    desk.close(101);
+    desk.hook_and_settle(ONE, "s2", "UserPromptSubmit");
+    assert_eq!(desk.splits(), 2);
+}
+
+#[test]
 fn a_strip_leaves_some_time_after_the_last_session_and_may_come_back() {
     let desk = Desk::with_strips();
     // This one lives on in another window.

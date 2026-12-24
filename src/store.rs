@@ -347,10 +347,6 @@ impl Store {
         self.replace_private(&self.strips_file(), strips)
     }
 
-    pub fn forget_strips(&self) -> io::Result<()> {
-        remove_if_any(fs::remove_file(self.strips_file()))
-    }
-
     /// Held from looking for a strip until the new one is remembered, so that two never open at once.
     pub fn lock_strips(&self, patience: Duration) -> io::Result<File> {
         fs::create_dir_all(&self.home)?;

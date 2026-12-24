@@ -42,6 +42,9 @@ const LOOK: Duration = Duration::from_secs(3);
 const GLANCE: Duration = Duration::from_millis(500);
 /// How long it stays without a session, so that restarting an agent does not make it flicker.
 const GRACE: Duration = Duration::from_secs(10);
+/// How long it stays without a session if it cannot write down that it is leaving. A run that opens a
+/// strip holds the lock for a few seconds, so only something broken takes longer.
+const LONGEST_ALONE: Duration = Duration::from_secs(60);
 /// Windows remembered. The one whose strip changed the longest ago goes first.
 const WINDOWS: usize = 200;
 
@@ -58,7 +61,8 @@ struct Strip {
 enum Condition {
     /// There are sessions beside it. If its block is gone nevertheless, the user closed it.
     Open,
-    /// No session is left, so it is about to leave by itself.
+    /// No session is left, or strips were just turned on again. If its block is gone, that is no wish of
+    /// the user. A strip that has sessions beside it says so again with its next look.
     Leaving,
     /// The user closed it and wants none in this window.
     Dismissed,
@@ -223,6 +227,8 @@ fn tend(store: &Store, cancelled: &AtomicBool) -> bool {
     let mut state = State::default();
     let mut looked: Option<Instant> = None;
     let mut grace = Grace::default();
+    // What could not be written yet.
+    let mut news: Option<Strip> = None;
     while !cancelled.load(Ordering::Relaxed) {
         if !store.is_strip_on() {
             return true;
@@ -230,11 +236,15 @@ fn tend(store: &Store, cancelled: &AtomicBool) -> bool {
         if looked.is_none_or(|looked| looked.elapsed() >= LOOK)
             && let Some(pane) = &pane
         {
-            let sight = look(store, pane, &mut reader, &mut state, cancelled);
+            let (sight, strip) = look(store, pane, &mut reader, &mut state, cancelled);
             looked = Some(Instant::now());
-            if sight == Sight::Gone || grace.is_over(&sight, Instant::now()) {
+            news = strip.or(news).filter(|strip| note(store, strip).is_err());
+            // Leaving without a word would look as if the user had closed it.
+            if sight == Sight::Gone || grace.is_over(&sight, news.is_none(), Instant::now()) {
                 return !cancelled.load(Ordering::Relaxed);
             }
+        } else {
+            news = news.filter(|strip| note(store, strip).is_err());
         }
         thread::park_timeout(GLANCE);
     }
@@ -252,64 +262,61 @@ enum Sight {
     Unknown,
 }
 
+/// Also returns what to write down about the strip, if its window is known.
 fn look(
     store: &Store,
     pane: &Pane,
     reader: &mut Reader,
     state: &mut State,
     cancelled: &AtomicBool,
-) -> Sight {
+) -> (Sight, Option<Strip>) {
     let (Pane::Rex { block, .. }, Some(rex)) = (pane, Rex::of(pane, cancelled)) else {
-        return Sight::Unknown;
+        return (Sight::Unknown, None);
     };
     let window = match rex.whereabouts() {
         Whereabouts::Window(window) => window,
-        Whereabouts::Gone => return Sight::Gone,
-        Whereabouts::NoWindow | Whereabouts::Unknown => return Sight::Unknown,
+        Whereabouts::Gone => return (Sight::Gone, None),
+        Whereabouts::NoWindow | Whereabouts::Unknown => return (Sight::Unknown, None),
     };
     let Some(blocks) = rex.blocks(&window) else {
-        return Sight::Unknown;
+        return (Sight::Unknown, None);
     };
     // Read after Rex answered, so that a session that just started counts.
     if reader.poll() {
         *state = State::fold(reader.logs());
     }
     let (now, Some(device)) = (store::now(), store.known_device()) else {
-        return Sight::Unknown;
+        return (Sight::Unknown, None);
     };
     let is_live = |host: &str, session: &str| state.is_live(&device, host, session, now);
     let Ok(panes) = store.panes_of(is_live) else {
-        return Sight::Unknown;
+        return (Sight::Unknown, None);
     };
     let is_here = |pane: &Pane| match pane {
         Pane::Rex { block, .. } => blocks.iter().any(|b| b.id == *block),
         Pane::Tmux { .. } => false,
     };
-    let is_alone = !panes.iter().any(is_here);
+    let (sight, state) = if panes.iter().any(is_here) {
+        (Sight::Sessions, Condition::Open)
+    } else {
+        (Sight::Nobody, Condition::Leaving)
+    };
+    let block = block.clone();
     let strip = Strip {
         window,
-        block: block.clone(),
-        state: if is_alone {
-            Condition::Leaving
-        } else {
-            Condition::Open
-        },
+        block,
+        state,
     };
-    let _ = note(store, strip);
-    if is_alone {
-        Sight::Nobody
-    } else {
-        Sight::Sessions
-    }
+    (sight, Some(strip))
 }
 
 /// Writes down how this strip is, if that is news.
-fn note(store: &Store, strip: Strip) -> io::Result<()> {
-    if load(store)?.contains(&strip) {
+fn note(store: &Store, strip: &Strip) -> io::Result<()> {
+    if load(store)?.contains(strip) {
         return Ok(());
     }
     let _lock = store.lock_strips(NOTING)?;
-    save(store, &with(load(store)?, strip))
+    save(store, &with(load(store)?, strip.clone()))
 }
 
 /// Since when a strip has been without a session, without a doubt in between.
@@ -317,19 +324,28 @@ fn note(store: &Store, strip: Strip) -> io::Result<()> {
 struct Grace(Option<Instant>);
 
 impl Grace {
-    fn is_over(&mut self, sight: &Sight, now: Instant) -> bool {
+    /// `is_noted` tells whether it is written down that the strip is leaving.
+    fn is_over(&mut self, sight: &Sight, is_noted: bool, now: Instant) -> bool {
         if *sight != Sight::Nobody {
             self.0 = None;
             return false;
         }
-        now.duration_since(*self.0.get_or_insert(now)) >= GRACE
+        let alone = now.duration_since(*self.0.get_or_insert(now));
+        alone >= if is_noted { GRACE } else { LONGEST_ALONE }
     }
 }
 
 /// Lets strips open on this device, also where the user closed one.
 pub fn on(store: &Store) -> io::Result<()> {
     let _lock = store.lock_strips(OPENING)?;
-    store.forget_strips()?;
+    let mut strips = load(store)?;
+    strips.retain(|s| s.state != Condition::Dismissed);
+    // Those that are still there must be recognized, whatever they are called now. Those that are not
+    // went with `off`, or the user closed them before this.
+    for strip in &mut strips {
+        strip.state = Condition::Leaving;
+    }
+    save(store, &strips)?;
     store.turn_strip_on()?;
     say("The strip is on. In Rex, it opens below an agent session with the session's next event.")
 }
@@ -408,7 +424,8 @@ mod tests {
     fn only_ten_seconds_without_a_doubt_end_the_grace() {
         let start = Instant::now();
         let mut grace = Grace::default();
-        let mut at = |second, sight| grace.is_over(&sight, start + Duration::from_secs(second));
+        let mut at =
+            |second, sight| grace.is_over(&sight, true, start + Duration::from_secs(second));
         assert!(!at(0, Sight::Nobody));
         assert!(!at(9, Sight::Nobody));
         // A session came back.
@@ -419,6 +436,18 @@ mod tests {
         assert!(!at(23, Sight::Nobody));
         assert!(!at(32, Sight::Nobody));
         assert!(at(33, Sight::Nobody));
+    }
+
+    #[test]
+    fn a_strip_that_cannot_say_that_it_leaves_stays_for_a_minute() {
+        let start = Instant::now();
+        for (second, is_noted, is_over) in [(59, false, false), (59, true, true), (60, false, true)]
+        {
+            let mut grace = Grace::default();
+            assert!(!grace.is_over(&Sight::Nobody, is_noted, start));
+            let now = start + Duration::from_secs(second);
+            assert_eq!(grace.is_over(&Sight::Nobody, is_noted, now), is_over);
+        }
     }
 
     #[test]

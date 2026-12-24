@@ -12,7 +12,7 @@ Buddy is a triage tool for people who run several coding agents at once, and it 
 - `buddy device-name` prints the name of this device in a bottle's text, and `buddy device-name <NAME>` sets it. Buddy never records the host name.
 - Buddy exchanges events with your other devices through a private git repository. Set it up once with `buddy sync git <URL>`, then it syncs by itself. It has been tried only with local repositories yet.
 - A mod shows the same pet inside Claude Code, above the prompt or in a side pane, with a line for each bottle.
-- In Rex, `buddy strip on` opens the pet by itself in a small pane below your agent sessions. It has not been tried in a live Rex yet.
+- In Rex, `buddy strip on` opens the pet by itself in a small pane below your agent sessions. Tried once in a live Rex 1.0.1. How it looks at its real size has not been judged yet.
 - In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex or tmux on this device, it also takes you to its pane. Codex sessions need [`codex --no-daemon`](docs/agent-integration.md#the-pane-of-a-codex-session) for that.
 
 ## Try it

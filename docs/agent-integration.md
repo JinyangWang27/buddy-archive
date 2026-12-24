@@ -241,7 +241,7 @@ It is off until you turn it on. The hooks have to be in place, for [Claude Code]
 
 **It opens** when a hook records an event of a session in a Rex pane, unless the event is the end of the session. Each window gets at most one, below the session that came first. It asks for 8 rows, but takes at most 40 percent of the pane. The focus stays where it is. In the strip, the keys work as in any `buddy watch`, and it goes to another pane only when you press Enter in it.
 
-**It closes** by itself about ten seconds after the last session in its window ended, its pane closed or moved away, or it recorded nothing for 12 hours. The strip looks every three seconds. If Rex does not answer, the strip stays.
+**It closes** by itself about ten seconds after the last session in its window ended, its pane closed or moved away, or it recorded nothing for 12 hours. The strip looks every three seconds. If Rex does not answer, the strip stays. It also stays while it cannot write down that it is leaving, for a minute at most.
 
 **If you close it**, with `q` or like any other pane, that window gets none again until `buddy strip on`. Buddy notices this at the next event, when a strip that had sessions beside it is gone. So one that crashed or was killed counts as closed by you too.
 
@@ -258,7 +258,7 @@ A strip is recognized by its label or by its block ID in `strips.json`, so you m
 
 ### Known limits of the strip
 
-- Opening one has been tested only against a stub. The shapes of the first three answers were checked with Rex 1.0.1, and `split` follows its help text. The strip relies on Rex to set `REX_BLOCK` in the new pane, also without a shell. Without it, the strip closes only with `buddy strip off` or by hand.
+- Tried once in a live Rex 1.0.1, in a tab in the background: a strip opened without taking the focus, a second session in the window opened no second one, it closed 13 seconds after the sessions ended, came back with a new prompt, and closed with `buddy strip off`. A tab in the background has no layout, so how the strip looks at its real size has not been judged. Closing it by hand and a restart of the Rex server have not been tried.
 - A Codex session in the shared background server [records no pane](#the-pane-of-a-codex-session), so it opens no strip and keeps none open.
 - Interrupting a turn in Codex counts as the end of the session. The strip then closes after ten seconds, and the next prompt opens it again.
 - An agent that was killed reports no end. The strip stays until its pane closes, or for 12 hours.
