@@ -1,8 +1,8 @@
 import type { Elements, EngineInterface, Register, RenderSurface } from 'claude-code'
 
 import { readBand, toggleBand, watchBand } from './band'
-import { bandSizes, cells, paneSize } from './cells'
-import { KEY, PROBE, type Stage, follow, followSession, imageOf, repaintSoon } from './follow'
+import { bandSizes, cells, desktopBandSize, desktopPaneSize, paneSize } from './cells'
+import { KEY, PROBE, type Stage, desktopPicture, follow, followSession, imageOf, repaintSoon } from './follow'
 import type { Size } from './mosaic'
 import { openNext } from './open'
 import type { Level, Picture } from './stream'
@@ -43,6 +43,7 @@ export const register: Register = (on, options) => {
     pressed: null,
     shown: null,
     sites: new Map(),
+    desktop: { picture: null, isResting: false, isDrawn: false },
   }
   const { sites } = stage
 
@@ -139,14 +140,27 @@ export const register: Register = (on, options) => {
     const line = summary(now)
     const text = <Text {...look(line)}>Buddy: {line.text}</Text>
     if (isCollapsed) return text
+    const still = e.surface === 'desktop' && hasStill(stage) ? desktopPicture($, stage) : null
+    const box = still && desktopBandSize(still, maxRows)
+    const size = box && box.columns + GAP + MIN_TEXT <= bodyColumns ? box : null
+    const room = bodyColumns - (size ? size.columns + GAP : 0)
     const taken = widthOf(`Buddy: ${line.text} `) + (canOpen(now) ? BUTTON : 0)
-    const level = levelPiece(ui, stage, bodyColumns - taken)
-    if (!canOpen(now) && !level) return text
+    const level = levelPiece(ui, stage, room - taken)
+    const row =
+      !canOpen(now) && !level ? (
+        text
+      ) : (
+        <Box flexDirection="row" gap={1}>
+          {text}
+          {level}
+          {canOpen(now) && <Box flexShrink={0}>{button($, stage, ui)}</Box>}
+        </Box>
+      )
+    if (!still || !size) return row
     return (
-      <Box flexDirection="row" gap={1}>
-        {text}
-        {level}
-        {canOpen(now) && <Box flexShrink={0}>{button($, stage, ui)}</Box>}
+      <Box flexDirection="row" alignItems="center" gap={GAP}>
+        <Box flexShrink={0}>{desktopImage(ui, still, size)}</Box>
+        {row}
       </Box>
     )
   })
@@ -161,8 +175,12 @@ export const register: Register = (on, options) => {
       const line = summary(now)
       const level = now.link === 'live' ? now.level : null
       const isNew = isRisen(stage, level)
+      const still = e.surface === 'desktop' && hasStill(stage) ? desktopPicture($, stage) : null
       return (
         <Box flexDirection="column">
+          {still && (
+            <Box marginBottom={1}>{desktopImage(ui, still, desktopPaneSize(still, e.props.bodyColumns))}</Box>
+          )}
           <Text {...look(line, 'wrap')}>{line.text}</Text>
           {level && (
             <Progress
@@ -265,6 +283,14 @@ function drawing({ Image, Raster }: Terminal, picture: Picture, size: Size, isIm
   if (isImage && picture.isPainted) return <Image key={KEY} {...size} source={imageOf(picture)} alt="Buddy" />
   return <Raster key={KEY} {...size} cells={cells(picture, size)} />
 }
+
+/** Whether the desktop app shows the pet. One that cannot be read is not replaced by a species there. */
+const hasStill = ({ pet }: Stage) => pet.link === 'live' && pet.notice === null
+
+/** The pet in the desktop app. Where that cannot draw it, the text beside it is enough, so `alt` is blank. */
+const desktopImage = ({ Image }: Elements[RenderSurface], picture: Picture, size: Size) => (
+  <Image key={KEY} {...size} source={imageOf(picture)} alt=" " />
+)
 
 /** An image nobody sees, in an empty place, to find out whether the terminal shows them. */
 const probe = ({ Image }: Terminal, picture: Picture, isImage: boolean) =>

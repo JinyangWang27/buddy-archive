@@ -1,4 +1,4 @@
-// Turns pictures into the cells of a `Raster` and decides how large they appear.
+// Turns pictures into the cells of a `Raster` and decides how large they appear, on the desktop too.
 
 import { DEFAULT, SPACE, type Size, mosaic } from './mosaic'
 import type { Picture } from './stream'
@@ -14,6 +14,10 @@ const BAND: Size[] = [{ columns: 20, rows: 10 }, { columns: 16, rows: 8 }]
 const PANE: Size = { columns: 40, rows: 20 }
 /** In a smaller box, a painted pet cannot be recognized. */
 const LEAST: Size = { columns: 16, rows: 8 }
+
+/** Boxes in the desktop app, for a species and a painted pet alike. The app draws real pixels, so fewer rows do. */
+const DESKTOP_BAND: Size = { columns: 16, rows: 4 }
+const DESKTOP_PANE: Size = { columns: 40, rows: 12 }
 
 /** The size of a species at a scale. A cell holds two of its pixels, one above the other. */
 const scaled = ({ width, height }: Picture, scale: number): Size => ({
@@ -42,6 +46,14 @@ export function paneSize(picture: Picture, room: Size): Size | undefined {
   const [columns, rows] = [Math.min(room.columns, PANE.columns), Math.min(room.rows, PANE.rows)]
   return fit(picture, { columns, rows })
 }
+
+/** The size above the prompt of the desktop app. */
+export const desktopBandSize = (picture: Picture, maxRows: number): Size =>
+  fit(picture, { ...DESKTOP_BAND, rows: Math.max(1, Math.min(DESKTOP_BAND.rows, maxRows)) })
+
+/** The size in a pane of the desktop app. The pane scrolls, so only its width counts. */
+export const desktopPaneSize = (picture: Picture, columns: number): Size =>
+  fit(picture, { ...DESKTOP_PANE, columns: Math.max(1, Math.min(DESKTOP_PANE.columns, columns)) })
 
 /** The mosaics of pictures that are still in use. Each takes some work and is shown again and again. */
 const known = new WeakMap<Picture, Map<string, string>>()

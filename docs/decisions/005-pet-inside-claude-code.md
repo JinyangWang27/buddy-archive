@@ -33,7 +33,7 @@ A pet of the user's own adds messages to this format, see [decision 006](006-you
 
 ## Limits
 
-- Pixels appear only in the terminal. The desktop app, VS Code and mobile apps get a line of text.
+- The pet appears only in the terminal and the desktop app. VS Code and mobile apps get a line of text. The desktop app takes no repaints, so each new picture is a redraw, at most four a second.
 - Claude Code paints at most 1,024 pairs of colors at once. One Buddy needs a few dozen.
 - In fullscreen, the band and the prompt share at most half of the terminal's rows. The pet takes eight, so short terminals get one line of text.
 - The mod API is new and may change with any Claude Code release.
