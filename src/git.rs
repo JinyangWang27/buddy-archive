@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::store::is_device_id;
-use crate::sync::{LARGEST_LOG, MOST_DEVICES, Received, Transport, too_many_devices};
+use crate::store::new_id;
+use crate::sync::{LARGEST_LOG, Transport};
 
 /// How long a command may take that only touches this device's disk.
 const LOCAL: Duration = Duration::from_secs(30);
@@ -85,13 +85,21 @@ pub fn parse_url(text: &str) -> Result<String, &'static str> {
 pub struct Git {
     folder: PathBuf,
     url: String,
+    /// A new name every time. Settings of the user for a remote, such as a second address to push to,
+    /// can then never apply to this one.
+    remote: String,
 }
 
 impl Git {
     /// Prepares the local repository. `url` was returned by `parse_url`.
     pub fn open(folder: PathBuf, url: String) -> io::Result<Self> {
         fs::create_dir_all(&folder)?;
-        let git = Self { folder, url };
+        let remote = format!("buddy-{}", new_id());
+        let git = Self {
+            folder,
+            url,
+            remote,
+        };
         // Harmless if it exists, and it completes one that was interrupted.
         let init = ["init", "--quiet", "--bare", "--template="];
         git.local(&[&init[..], &["--object-format=sha1"]].concat(), b"")?;
@@ -109,7 +117,9 @@ impl Git {
             .args(["-c", "core.hooksPath=/dev/null"])
             .args(["-c", "protocol.ext.allow=never"])
             .args(["-c", "i18n.commitEncoding=UTF-8"])
-            .arg(format!("--config-env=remote.origin.url={ADDRESS}"))
+            // The user's options for pushes are not meant for this one.
+            .args(["-c", "push.pushOption="])
+            .arg(format!("--config-env=remote.{}.url={ADDRESS}", self.remote))
             .env(ADDRESS, &self.url)
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_AUTHOR_NAME", NAME)
@@ -132,7 +142,7 @@ impl Git {
                     let seconds = patience.as_secs();
                     format!("git {} was given up after {seconds} seconds", args[0])
                 }
-                _ => format!("git {} failed: {}", args[0], self.without_secret(&e)),
+                _ => format!("git {} failed: {e}", args[0]),
             };
             io::Error::new(e.kind(), text)
         })
@@ -142,23 +152,30 @@ impl Git {
         let answer = self.run(args, input, (LOCAL, ANSWER))?;
         Ok(String::from_utf8_lossy(&answer).trim_end().into())
     }
+}
 
-    /// Git leaves out passwords itself, but not in every message.
-    fn without_secret(&self, error: &io::Error) -> String {
-        let text = error.to_string();
-        let login = self
-            .url
-            .split_once("://")
-            .and_then(|(_, rest)| rest.split('/').next()?.rsplit_once('@'));
-        match login {
-            Some((login, _)) => text.replace(&format!("{login}@"), ""),
-            None => text,
-        }
+impl Transport for Git {
+    fn devices(&mut self) -> io::Result<Vec<String>> {
+        let branches = format!("+{BRANCHES}*:{FETCHED}*");
+        let fetch = [
+            "fetch",
+            "--quiet",
+            "--prune",
+            "--no-tags",
+            "--no-recurse-submodules",
+            "--no-write-fetch-head",
+            &self.remote,
+            &branches,
+        ];
+        self.run(&fetch, b"", (NETWORK, ANSWER))?;
+        let refs = self.local(&["for-each-ref", "--format=%(refname)", FETCHED], b"")?;
+        let device = |name: &str| name.strip_prefix(FETCHED).map(Into::into);
+        Ok(refs.lines().filter_map(device).collect())
     }
 
-    /// The log in a commit, or why there is none. Its size is known before it is read.
-    fn log(&self, commit: &str) -> Result<Vec<u8>, String> {
-        let file = format!("{commit}:{FILE}");
+    fn receive(&mut self, device: &str) -> Result<Vec<u8>, String> {
+        let file = format!("{FETCHED}{device}:{FILE}");
+        // The size is known before anything is read.
         let size = self
             .local(&["cat-file", "-s", &file], b"")
             .map_err(|_| format!("its branch has no {FILE}"))?;
@@ -169,40 +186,6 @@ impl Git {
         self.run(&["cat-file", "blob", &file], b"", limits)
             .map_err(|e| e.to_string())
     }
-}
-
-impl Transport for Git {
-    fn receive(&mut self) -> io::Result<Vec<Received>> {
-        let branches = format!("+{BRANCHES}*:{FETCHED}*");
-        let fetch = [
-            "fetch",
-            "--quiet",
-            "--prune",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--no-write-fetch-head",
-            "origin",
-            &branches,
-        ];
-        self.run(&fetch, b"", (NETWORK, ANSWER))?;
-        let format = "--format=%(objectname) %(refname)";
-        let refs = self.local(&["for-each-ref", format, FETCHED], b"")?;
-        let found: Vec<(&str, &str)> = refs
-            .lines()
-            .filter_map(|line| line.split_once(' '))
-            .filter_map(|(commit, name)| Some((commit, name.strip_prefix(FETCHED)?)))
-            .filter(|(_, device)| is_device_id(device))
-            .collect();
-        // One of them may be this device.
-        if found.len() > MOST_DEVICES + 1 {
-            return Err(too_many_devices());
-        }
-        let received = found.into_iter().map(|(commit, device)| Received {
-            device: device.into(),
-            log: self.log(commit),
-        });
-        Ok(received.collect())
-    }
 
     fn send(&mut self, device: &str, log: &[u8]) -> io::Result<bool> {
         let blob = self.local(&["hash-object", "-w", "--stdin"], log)?;
@@ -210,14 +193,23 @@ impl Transport for Git {
         let tree = self.local(&["mktree"], entry.as_bytes())?;
         let commit = ["commit-tree", "--no-gpg-sign", "-m", "Buddy events", &tree];
         let commit = self.local(&commit, b"")?;
-        // What the remote held when `receive` looked.
+        // What the remote held when `devices` looked.
         let fetched = format!("{FETCHED}{device}");
         let current = ["for-each-ref", "--format=%(objectname)", &fetched];
         if self.local(&current, b"")? == commit {
             return Ok(false);
         }
         let branch = format!("{commit}:{BRANCHES}{device}");
-        let push = ["push", "--quiet", "--force", "origin", &branch];
+        let push = [
+            "push",
+            "--quiet",
+            "--force",
+            "--no-follow-tags",
+            // A signature would carry the user's identity.
+            "--no-signed",
+            &self.remote,
+            &branch,
+        ];
         self.run(&push, b"", (NETWORK, ANSWER))?;
         Ok(true)
     }
@@ -285,7 +277,8 @@ fn talk(child: &mut Child, input: Vec<u8>, deadline: Instant, longest: u64) -> i
                     thread::sleep(Duration::from_millis(2));
                 }
                 let heard = complaint.lock().unwrap_or_else(PoisonError::into_inner);
-                let reason = reason(&String::from_utf8_lossy(&heard));
+                let is_complete = listener.is_finished() && heard.len() < COMPLAINT;
+                let reason = reason(&String::from_utf8_lossy(&heard), is_complete);
                 return Err(io::Error::other(
                     reason.unwrap_or_else(|| status.to_string()),
                 ));
@@ -302,7 +295,15 @@ fn talk(child: &mut Child, input: Vec<u8>, deadline: Instant, longest: u64) -> i
 }
 
 /// The first line that explains a failure, safe to print. Parts of it may come from the remote.
-fn reason(complaint: &str) -> Option<String> {
+/// If the end is missing, the last line may stop within a login and does not count.
+fn reason(complaint: &str, is_complete: bool) -> Option<String> {
+    let end = if is_complete {
+        complaint.len()
+    } else {
+        complaint.rfind('\n').unwrap_or(0)
+    };
+    // Before anything is shortened, or a part of a login could stay.
+    let complaint = without_logins(&complaint[..end]);
     let noise = ["warning:", "hint:", "remote:", "to "];
     let line = complaint.lines().map(str::trim).find(|line| {
         let start = line.to_lowercase();
@@ -311,6 +312,20 @@ fn reason(complaint: &str) -> Option<String> {
     let line = line.strip_prefix("fatal: ").unwrap_or(line);
     let clean = |c: char| if c.is_control() { '?' } else { c };
     Some(line.chars().take(SHOWN).map(clean).collect())
+}
+
+/// Drops what comes before the last `@` in every address. Git leaves out passwords itself, but not in
+/// every message, and a token can also be the user name.
+fn without_logins(text: &str) -> String {
+    let mut parts = text.split("://");
+    let mut clean: String = parts.next().unwrap_or_default().into();
+    for part in parts {
+        let end = part.find(char::is_whitespace).unwrap_or(part.len());
+        let start = part[..end].rfind('@').map_or(0, |at| at + 1);
+        clean.push_str("://");
+        clean.push_str(&part[start..]);
+    }
+    clean
 }
 
 /// Ends a command that still runs. Asked first, git removes its lock files.
@@ -374,16 +389,35 @@ mod tests {
     fn a_failure_is_one_clean_line_without_the_login() {
         let said =
             "Warning: noise\nremote: hello\n\nfatal: no 'https://me:t0ken@host/a'\x1b[2J\nmore";
-        let line = reason(said).unwrap();
-        assert_eq!(line, "no 'https://me:t0ken@host/a'?[2J");
-        let git = Git {
-            folder: PathBuf::new(),
-            url: "https://me:t0ken@host/a".into(),
-        };
-        let shown = git.without_secret(&io::Error::other(line));
-        assert_eq!(shown, "no 'https://host/a'?[2J");
-        assert_eq!(reason("\n"), None);
-        assert_eq!(reason(&"x".repeat(1000)).unwrap().len(), SHOWN);
+        assert_eq!(reason(said, true).unwrap(), "no 'https://host/a'?[2J");
+        let two = "no ssh://git@a/b or https://t0k/en@c/d, ask me@e";
+        assert_eq!(without_logins(two), "no ssh://a/b or https://c/d, ask me@e");
+        assert_eq!(reason("\n", true), None);
+        assert_eq!(reason(&"x".repeat(1000), true).unwrap().len(), SHOWN);
+    }
+
+    #[test]
+    fn a_login_that_crosses_a_limit_is_not_shown_in_part() {
+        // At every distance from the cut, so that it also falls within the login.
+        for before in SHOWN - 40..SHOWN {
+            let said = format!("{} https://me:t0ken@host/a\n", "x".repeat(before));
+            let line = reason(&said, true).unwrap();
+            assert!(!line.contains("me") && !line.contains("t0"), "{line}");
+        }
+        // The capture ended before the `@`.
+        let cut = "error: first\nfatal: no https://me:t0k";
+        assert_eq!(reason(cut, false).unwrap(), "error: first");
+        assert_eq!(reason("fatal: no https://me:t0k", false), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_complaint_longer_than_what_is_kept_shows_no_unfinished_line() {
+        // The limit falls within the only line, right behind the start of a login.
+        let filler = COMPLAINT - "https://me:t0k".len();
+        let script = format!("printf '%{filler}s%s' '' 'https://me:t0ken@host/a' >&2; exit 3");
+        let error = shell(&script, b"", LOCAL).unwrap_err().to_string();
+        assert!(error.contains("exit status: 3"), "{error}");
     }
 
     #[cfg(unix)]

@@ -14,27 +14,19 @@ use crate::store::{Store, is_device_id};
 /// Largest log that is sent or taken in. GitHub refuses files above 100 MB.
 pub const LARGEST_LOG: u64 = 32 * 1024 * 1024;
 /// Most other devices whose logs are taken in.
-pub const MOST_DEVICES: usize = 64;
+const MOST_DEVICES: usize = 64;
 
-/// A log as a transport found it. Nothing in it can be trusted yet.
-pub struct Received {
-    pub device: String,
-    /// Or why it could not be taken.
-    pub log: Result<Vec<u8>, String>,
-}
-
-/// Moves copies of logs between devices. `exchange` receives before it sends.
+/// Moves copies of logs between devices. `exchange` calls these in the order they have here. Nothing a
+/// transport returns is trusted.
 pub trait Transport {
-    /// The logs of all devices the transport knows, also this one if it holds it.
-    fn receive(&mut self) -> io::Result<Vec<Received>>;
+    /// The devices whose logs the other side holds now, also this one.
+    fn devices(&mut self) -> io::Result<Vec<String>>;
+
+    /// The log of one of these devices, or why it cannot be taken. The ID was checked.
+    fn receive(&mut self, device: &str) -> Result<Vec<u8>, String>;
 
     /// Replaces the copy of this device's log. Returns `false` if the other side already had it.
     fn send(&mut self, device: &str, log: &[u8]) -> io::Result<bool>;
-}
-
-pub fn too_many_devices() -> io::Error {
-    let text = format!("the other side holds logs of more than {MOST_DEVICES} devices");
-    io::Error::new(ErrorKind::InvalidData, text)
 }
 
 #[derive(Debug, PartialEq)]
@@ -58,15 +50,17 @@ struct Outcome {
 /// Takes in the logs of the other devices, then sends a copy of this device's log.
 fn exchange(store: &Store, transport: &mut dyn Transport) -> io::Result<Outcome> {
     let own = store.device()?;
-    let mut incoming = transport.receive()?;
+    let mut others = transport.devices()?;
     // This device's log is never taken from a transport.
-    incoming.retain(|received| is_device_id(&received.device) && received.device != own);
-    if incoming.len() > MOST_DEVICES {
-        return Err(too_many_devices());
+    others.retain(|device| is_device_id(device) && *device != own);
+    if others.len() > MOST_DEVICES {
+        let text = format!("the other side holds logs of more than {MOST_DEVICES} devices");
+        return Err(io::Error::new(ErrorKind::InvalidData, text));
     }
     let (mut received, mut changed, mut refused) = (0, 0, Vec::new());
-    for Received { device, log } in incoming {
-        let usable = log.and_then(|log| {
+    // One at a time, so that only one log is in memory.
+    for device in others {
+        let usable = transport.receive(&device).and_then(|log| {
             if log.len() as u64 > LARGEST_LOG {
                 return Err("it is too large".into());
             }
@@ -243,16 +237,19 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         copies: BTreeMap<String, Vec<u8>>,
+        /// The devices whose logs were read.
+        read: Vec<String>,
         sent: usize,
     }
 
     impl Transport for Fake {
-        fn receive(&mut self) -> io::Result<Vec<Received>> {
-            let copy = |(device, log): (&String, &Vec<u8>)| Received {
-                device: device.clone(),
-                log: Ok(log.clone()),
-            };
-            Ok(self.copies.iter().map(copy).collect())
+        fn devices(&mut self) -> io::Result<Vec<String>> {
+            Ok(self.copies.keys().cloned().collect())
+        }
+
+        fn receive(&mut self, device: &str) -> Result<Vec<u8>, String> {
+            self.read.push(device.into());
+            Ok(self.copies[device].clone())
         }
 
         fn send(&mut self, device: &str, log: &[u8]) -> io::Result<bool> {
@@ -330,6 +327,8 @@ mod tests {
             refused: Vec::new(),
         };
         assert_eq!(exchange(&store, &mut fake).unwrap(), expected);
+        // No other log was even read.
+        assert_eq!(fake.read, [OTHER]);
         assert_eq!(log(&dir, &own), Some(line(&own, "1")));
         assert_eq!(log(&dir, OTHER), Some(good.clone()));
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -363,12 +362,14 @@ mod tests {
         assert_eq!(log(&dir, OTHER), None);
 
         fake.copies.clear();
+        fake.read.clear();
         for n in 0..=MOST_DEVICES {
             let device = format!("00000000-0000-4000-8000-{n:012}");
             fake.copies
                 .insert(device.clone(), line(&device, "1").into());
         }
         assert!(exchange(&store, &mut fake).is_err());
+        assert!(fake.read.is_empty());
         assert!(!dir.path().join("home/events").exists());
         fake.copies.pop_last();
         let outcome = exchange(&store, &mut fake).unwrap();

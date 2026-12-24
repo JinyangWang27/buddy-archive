@@ -6,7 +6,7 @@ The first [transport](../sync.md) is a private git repository. A synced folder, 
 
 ## Copies, not the directory
 
-A transport receives the logs of the other devices and sends a copy of this device's log. It decides nothing about their content. One function, `exchange`, builds the outgoing copy, checks what arrives and writes it to `events/`. A new transport cannot forget the [label rule](../sync.md#labels) or a check.
+A transport lists the devices the other side holds, reads the log of one of them, and sends a copy of this device's log. It decides nothing about their content. One function, `exchange`, builds the outgoing copy, checks what arrives and writes it to `events/`. It takes one log at a time, so that memory does not grow with the number of devices. A new transport cannot forget the [label rule](../sync.md#labels) or a check.
 
 **Syncing `events/` itself** would need no code for a folder that is already synced. It was not chosen, because:
 
@@ -21,6 +21,8 @@ Each device has the branch `device/<device-id>` with one file in one commit with
 - Only one device writes a branch, so a push never conflicts. No merge, rebase or retry is needed.
 - The history does not grow, on no device and not in the branches of the remote.
 - Author and date are fixed. The commit names neither the user nor the machine, and an unchanged log gives the same commit.
+
+**The remote has a new random name in every run.** Git adds the settings of the user to those of Buddy. With a fixed name, a global `remote.origin.pushurl` would send the logs to another repository. Emptying the inherited keys was not chosen, because that does not work for all of them, such as `vcs`. The address does not take the place of the name, because it can hold a token and would then be an argument.
 
 **One shared branch with a rebase** is what a person would do. It was not chosen, because:
 

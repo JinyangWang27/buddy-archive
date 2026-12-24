@@ -45,10 +45,10 @@ The name of each session's working directory still travels with the log. Every d
 
 ## The contract of a transport
 
-A transport does two things. It **receives** the logs of the other devices, and it **sends** a copy of this device's log. Everything else is the same for all of them and happens in `exchange`, in this order:
+A transport does three things. It **lists** the devices whose logs the other side holds, **reads one** of these logs, and **sends** a copy of this device's log. Everything else is the same for all of them and happens in `exchange`, in this order:
 
-1. Receive. A log counts only if its device ID is a UUID in lowercase and not this device's own. This device's log is never taken from a transport.
-2. Refuse a log above 32 MiB. With more than 64 other devices, refuse them all and stop.
+1. List the devices. One counts only if its ID is a UUID in lowercase and not this device's own. This device's log is never taken from a transport. With more than 64 other devices, stop before any log is read.
+2. Read the logs one at a time, so that only one is in memory. Refuse one above 32 MiB.
 3. Keep only complete lines that are JSON objects written by that device. A log without any such line is refused.
 4. Replace `events/<device-id>.jsonl` as a whole, and only if it differs. A log the transport no longer has stays on the device.
 5. Send a copy of this device's log. It holds only its own complete lines, each under the [current name](#labels). Fields that this version does not know stay. The same log and name always give the same bytes. A copy above 32 MiB is not sent, and the command fails.
@@ -63,6 +63,8 @@ Each device has one branch, `device/<device-id>`. It holds one file, `events.jso
 - Buddy works in a bare repository of its own, `sync/git` in the data directory. It has no work tree and runs no hooks.
 - Commands on the local repository may take 30 seconds each, fetch and push 120 seconds each.
 - An address is refused if it starts with `-`, holds control characters or names a remote helper, as `ext::` does. It is kept in `sync.json`, which only the user may read, because it can hold a token.
+- Settings of yours for a git remote never apply, because Buddy gives its remote a new random name in every run. Neither do your push options or signing. Your credential helper, ssh setup and `url.*.insteadOf` still do.
+- Logins are removed from what git says before any of it is shown.
 - The size of a log is checked before it is read. Other branches are ignored.
 - The repository must allow forced pushes to `device/*`.
 

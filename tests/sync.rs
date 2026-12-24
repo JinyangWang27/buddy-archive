@@ -462,6 +462,66 @@ fn another_address_forgets_what_the_first_repository_held() {
 }
 
 #[test]
+fn remotes_and_push_settings_of_the_user_send_nothing_elsewhere() {
+    let world = World::new();
+    let (a, b) = (world.device("a"), world.device("b"));
+    let second = world.repository("second.git");
+    let second = second.to_str().unwrap();
+    // The second repository holds a log that must not arrive.
+    let args = ["push", "--quiet", second, "refs/heads/*:refs/heads/*"];
+    let good = line(OTHER, "1");
+    world.plant(&format!("device/{OTHER}"), "events.jsonl", good.as_bytes());
+    world.on_remote(&args, b"");
+    world.on_remote(
+        &["update-ref", "-d", &format!("refs/heads/device/{OTHER}")],
+        b"",
+    );
+    let refs = || world.git(&["--git-dir", second, "for-each-ref"], b"");
+    let before = refs();
+
+    let config = world.dir.path().join("gitconfig");
+    let mut text = String::new();
+    // Names Buddy could use, and patterns that git does not know.
+    for name in ["origin", "buddy", "buddy-", "buddy-*"] {
+        text += &format!(
+            "[remote \"{name}\"]\nurl = {second}\npushurl = {second}\nvcs = ext\nmirror = true\n\
+             fetch = +refs/*:refs/*\npush = +refs/*:refs/*\n"
+        );
+    }
+    text += "[remote]\npushDefault = origin\n";
+    text += "[push]\ndefault = matching\nfollowTags = true\ngpgSign = true\npushOption = x\n";
+    // Rewriting an address is the user's choice and keeps working.
+    let remote = world.remote();
+    text += &format!("[url \"{}\"]\ninsteadOf = ssh://events\n", remote.display());
+    fs::write(&config, text).unwrap();
+    let sync = |device: &Device, args: &[&str]| {
+        let mut command = device.command(args);
+        let output = command.env("GIT_CONFIG_GLOBAL", &config).output().unwrap();
+        let errors = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success() && errors.is_empty(), "{errors}");
+    };
+    a.ask("web");
+    b.ask("api");
+    sync(&a, &["sync", "git", "ssh://events"]);
+    sync(&b, &["sync", "git", remote.to_str().unwrap()]);
+    sync(&a, &["sync"]);
+    let mut branches = [a.branch(), b.branch()];
+    branches.sort();
+    assert_eq!(world.branches(), branches);
+    assert_eq!(a.events(&b.id()), b.events(&b.id()));
+    assert_eq!(b.events(&a.id()), a.events(&a.id()));
+    assert_eq!((a.log(OTHER), b.log(OTHER)), (None, None));
+    assert_eq!(refs(), before);
+    // Not even an object without a branch.
+    let count = ["--git-dir", second, "count-objects", "-v"];
+    let objects = world.git(&count, b"");
+    assert!(
+        objects.contains("count: 3") || objects.contains("in-pack: 3"),
+        "{objects}"
+    );
+}
+
+#[test]
 fn failures_are_one_line_and_cost_nothing() {
     let world = World::new();
     let a = world.device("a");
