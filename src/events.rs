@@ -24,7 +24,7 @@ pub struct Event {
     pub schema: u32,
     pub id: String,
     pub device: String,
-    /// The name the device had when it wrote the event. Never the host name.
+    /// The name the device had when it wrote the event. Older lines may hold the host name.
     pub device_label: String,
     /// Milliseconds since the Unix epoch, by the clock of the device that wrote it.
     pub at: u64,
@@ -48,6 +48,12 @@ pub enum Kind {
     },
 }
 
+/// The device that shows the events, as it is called now.
+pub struct OwnDevice {
+    pub id: String,
+    pub name: String,
+}
+
 impl Event {
     /// Reads one complete line. Anything this version does not understand is `None`.
     pub fn parse(line: &[u8]) -> Option<Self> {
@@ -65,14 +71,15 @@ impl Event {
         self.kind == Kind::NeedsYou
     }
 
-    /// The bottle's text from complete to shortest, so narrow panes can pick one that fits.
-    pub fn lines(&self, now: u64) -> Vec<String> {
+    /// The bottle's text from complete to shortest, so narrow panes can pick one that fits. An event of
+    /// this device shows its current name, whatever it was called when it wrote the event.
+    pub fn lines(&self, now: u64, own: Option<&OwnDevice>) -> Vec<String> {
+        let label = match own {
+            Some(own) if own.id == self.device => &own.name,
+            _ => &self.device_label,
+        };
         let clean = |label: &str| label.replace(char::is_control, "?");
-        let (host, project, device) = (
-            clean(&self.host),
-            clean(&self.project),
-            clean(&self.device_label),
-        );
+        let (host, project, device) = (clean(&self.host), clean(&self.project), clean(label));
         let news = if self.needs_you() {
             "waiting for you"
         } else {
@@ -449,9 +456,29 @@ mod tests {
         let mut ask = event("a", "s", "1", NOW - 2 * MINUTE, Kind::NeedsYou);
         ask.device_label = "mac-mini".into();
         let text = "claude · buddy · mac-mini — waiting for you · 2m ago";
-        assert_eq!(ask.lines(NOW)[0], text);
+        assert_eq!(ask.lines(NOW, None)[0], text);
         ask.project = "a\x1b[2J\nb".into();
-        assert!(!ask.lines(NOW).concat().contains(char::is_control));
+        assert!(!ask.lines(NOW, None).concat().contains(char::is_control));
+    }
+
+    #[test]
+    fn only_an_event_of_this_device_shows_its_current_name() {
+        let own = OwnDevice {
+            id: "a".into(),
+            name: "desk".into(),
+        };
+        let first_line = |device: &str| {
+            let done = event(device, "s", "1", NOW, Kind::Finished);
+            done.lines(NOW, Some(&own))[0].clone()
+        };
+        assert_eq!(
+            first_line("a"),
+            "claude · buddy · desk — finished · just now"
+        );
+        assert_eq!(
+            first_line("b"),
+            "claude · buddy · b-label — finished · just now"
+        );
     }
 
     #[test]

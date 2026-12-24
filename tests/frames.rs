@@ -244,6 +244,34 @@ fn the_stream_follows_the_logs_of_every_device() {
 }
 
 #[test]
+fn renaming_this_device_changes_its_bottles_in_a_running_stream() {
+    const DEVICE: &str = "00000000-0000-4000-8000-0000000000dd";
+    let home = tempdir().unwrap();
+    let home = home.path();
+    fs::write(home.join("device-id"), DEVICE).unwrap();
+    record(home, DEVICE, "s1", "needs_you", now());
+    record(home, "other", "s2", "finished", now());
+    let stream = Stream::start(home, &[]);
+    let expect = |own: &str| {
+        let state = stream.state();
+        let text = |i: usize| {
+            state["bottles"][i]["lines"][1]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        assert_eq!(text(0), format!("web · {own} — waiting for you · just now"));
+        assert_eq!(text(1), "web · other-label — finished · just now");
+    };
+    expect("device-0000");
+    for name in ["desk", "studio"] {
+        fs::write(home.join("device-name.new"), name).unwrap();
+        fs::rename(home.join("device-name.new"), home.join("device-name")).unwrap();
+        expect(name);
+    }
+}
+
+#[test]
 fn a_stream_that_starts_while_a_session_waits_waves_at_once() {
     let home = tempdir().unwrap();
     record(home.path(), "own", "s", "needs_you", now());

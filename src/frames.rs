@@ -16,7 +16,7 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
 use crate::beach;
-use crate::events::State;
+use crate::events::{OwnDevice, State};
 use crate::pet::{self, Mood, Pet};
 use crate::progression::{Progress, Rises};
 use crate::species::{Look, Species};
@@ -234,7 +234,9 @@ fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result
             last_progress = Some(progress);
         }
         if tick % POLL == 0 {
-            let news = Some(news(&state, now));
+            // The user may rename the device at any time.
+            let own = store.as_ref().and_then(Store::own_device);
+            let news = Some(news(&state, now, own.as_ref()));
             if news != last_news {
                 news.iter().try_for_each(send)?;
                 last_news = news;
@@ -286,12 +288,12 @@ fn frame(pixels: &[Option<[u8; 3]>]) -> Message {
     }
 }
 
-fn news(state: &State, now: u64) -> Message {
+fn news(state: &State, now: u64, own: Option<&OwnDevice>) -> Message {
     let bottles = state.bottles(now);
     let bottles = bottles.iter().take(MOST_BOTTLES).map(|bottle| Bottle {
         urgent: bottle.needs_you(),
         at: bottle.at,
-        lines: bottle.lines(now),
+        lines: bottle.lines(now, own),
     });
     Message::State {
         waiting: state.waiting(now).len(),
