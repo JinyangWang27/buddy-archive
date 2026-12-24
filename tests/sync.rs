@@ -896,6 +896,15 @@ impl Device<'_> {
         serde_json::from_slice(&text).unwrap()
     }
 
+    /// Makes it look as if this many attempts had failed, the last one now.
+    fn pretend_failures(&self, count: u64) {
+        let mut record = self.record();
+        record["failures"] = json!(count);
+        let draft = self.home.join("pretended");
+        fs::write(&draft, record.to_string()).unwrap();
+        fs::rename(&draft, self.home.join("sync-status.json")).unwrap();
+    }
+
     /// Makes the last attempt look this much older. This stands in for the time that passes, so that
     /// Buddy needs no setting for its intervals.
     fn age(&self, seconds: u64) {
@@ -1144,4 +1153,71 @@ fn the_status_never_shows_or_keeps_a_login() {
     assert!(!said.contains("t0ken") && !record.contains("t0ken"));
     a.ok(&["sync", "off"]);
     assert_eq!(files(&a.home), ["device-id", "events", "sync.lock"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_request_that_a_failed_sync_by_hand_took_is_tried_again() {
+    let world = World::new();
+    let git = Git::new(&world);
+    let a = git.device(&world, "a");
+    a.set_up();
+    // A pause that is long enough for all that follows.
+    a.pretend_failures(1);
+    a.hook("web");
+    wait_until("a process that waits", || is_syncing(&a.home));
+    git.hold();
+    let before = git.fetches();
+    let by_hand = spawn(&mut a.command(&["sync"]));
+    wait_until("the sync by hand", || git.fetches() > before);
+    // It took the request, so nothing is left to wait for.
+    wait_until("the end of the process", || !is_syncing(&a.home));
+    let (remote, away) = (world.remote(), world.dir.path().join("away.git"));
+    fs::rename(&remote, &away).unwrap();
+    git.let_go();
+    assert!(failure(by_hand.wait_with_output().unwrap()).contains("git fetch failed"));
+    fs::rename(&away, &remote).unwrap();
+    wait_until("another process that waits", || is_syncing(&a.home));
+    assert!(!world.holds(&a, "web"));
+    a.age(30);
+    wait_until("the event", || world.holds(&a, "web"));
+    a.settle();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interrupted_sync_by_hand_does_not_hide_the_last_failure() {
+    use rustix::process::{Pid, Signal, kill_process};
+    let world = World::new();
+    let git = Git::new(&world);
+    let a = git.device(&world, "a");
+    a.set_up();
+    let (remote, away) = (world.remote(), world.dir.path().join("away.git"));
+    fs::rename(&remote, &away).unwrap();
+    a.fails(&["sync"]);
+    a.pretend_failures(3);
+    let failed = a.record();
+    git.hold();
+    let before = git.fetches();
+    let by_hand = spawn(&mut a.command(&["sync"]));
+    wait_until("the sync by hand", || git.fetches() > before);
+    let shows_failure = || {
+        let output = a.run(&["sync", "status"]);
+        assert_eq!(output.status.code(), Some(1));
+        let said = String::from_utf8(output.stdout).unwrap();
+        assert!(said.contains("git fetch failed: "), "{said}");
+        for key in ["failures", "failed", "error", "success"] {
+            assert_eq!(a.record()[key], failed[key], "{key}");
+        }
+    };
+    // Neither while it runs nor after it was stopped.
+    shows_failure();
+    kill_process(Pid::from_child(&by_hand), Signal::INT).unwrap();
+    assert!(failure(by_hand.wait_with_output().unwrap()).contains("stopped by a signal"));
+    shows_failure();
+
+    git.let_go();
+    fs::rename(&away, &remote).unwrap();
+    a.ok(&["sync"]);
+    assert!(!a.ok(&["sync", "status"]).contains("failed"));
 }

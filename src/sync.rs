@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::env;
+use std::fs::File;
 use std::io::{self, ErrorKind, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -179,32 +180,34 @@ impl Setup {
 /// Remembers a git repository as the transport and exchanges logs with it.
 pub fn use_git(store: &Store, url: &str) -> io::Result<()> {
     let url = git::parse_url(url).map_err(io::Error::other)?;
-    let _lock = store.lock_sync()?;
+    let lock = store.lock_sync()?;
     let setup = serde_json::to_vec(&Setup::Git { url })?;
     // First what was fetched, so that it can never be taken for the new repository's.
     store.clear_sync_folder()?;
     store.forget_sync_status()?;
     store.set_sync_setup(&setup)?;
-    run_locked(store)
+    run_locked(store, lock)
 }
 
 /// Exchanges logs once over the remembered transport, whatever happened before.
 pub fn run(store: &Store) -> io::Result<()> {
     // Without a setup, nothing is written.
     Setup::load(store)?;
-    let _lock = store.lock_sync()?;
-    run_locked(store)
+    let lock = store.lock_sync()?;
+    run_locked(store, lock)
 }
 
-fn run_locked(store: &Store) -> io::Result<()> {
+/// Lets go of the lock from `lock_sync` when the exchange is over.
+fn run_locked(store: &Store, lock: File) -> io::Result<()> {
     let cancelled = cancelled_by_signals()?;
-    // The user asked, so earlier failures do not count.
-    let before = Status {
-        failures: 0,
-        error: None,
-        ..Status::load(store)
-    };
-    let outcome = attempt(store, before, &cancelled)??;
+    let result = attempt(store, Asker::User, &cancelled).flatten();
+    drop(lock);
+    // The background process that waited with a request may have ended when this run took it. If it
+    // was put back, somebody has to see to it again.
+    if result.is_err() && store.is_sync_requested() {
+        start(store);
+    }
+    let outcome = result?;
     for (device, reason) in &outcome.refused {
         let _ = writeln!(
             io::stderr(),
@@ -228,18 +231,24 @@ fn cancelled_by_signals() -> io::Result<Arc<AtomicBool>> {
     Ok(cancelled)
 }
 
+/// Who wants an attempt.
+#[derive(Clone, Copy, PartialEq)]
+enum Asker {
+    User,
+    Background,
+}
+
 /// Exchanges logs once and keeps a record of it. The caller holds the lock from `lock_sync`. The outer
 /// error means that there may be no record, the inner one is why the exchange failed.
 fn attempt(
     store: &Store,
-    before: Status,
+    asker: Asker,
     cancelled: &Arc<AtomicBool>,
 ) -> io::Result<io::Result<Outcome>> {
     // Recorded before anything starts. If that is impossible, runs could follow each other endlessly.
-    let mut status = Status {
-        attempt: Some(store::now()),
-        ..before
-    };
+    // How the last one ended stays until this one has ended too.
+    let mut status = Status::load(store);
+    status.attempt = Some(store::now());
     status.save(store)?;
     let was_requested = store.take_sync_request()?;
     let result = Setup::load(store)
@@ -269,7 +278,12 @@ fn attempt(
         // That says nothing about the transport.
         Err(_) if is_cancelled => {}
         Err(e) => {
-            status.failures = status.failures.saturating_add(1);
+            status.failures = match asker {
+                // The pauses start over.
+                Asker::User => 1,
+                Asker::Background => status.failures.saturating_add(1),
+            };
+            status.failed = Some(now);
             status.error = Some(e.to_string());
         }
     }
@@ -298,7 +312,9 @@ struct Status {
     success: Option<u64>,
     /// Attempts that failed since the last one that worked, or since the user last asked for one.
     failures: u32,
-    /// Why the last of them failed, in one line.
+    /// When the last of them failed.
+    failed: Option<u64>,
+    /// Why it did, in one line.
     error: Option<String>,
 }
 
@@ -445,7 +461,7 @@ fn work(store: &Store, cancelled: &Arc<AtomicBool>) -> io::Result<()> {
                 // The user may just have done it, or turned sync off.
                 if next_step(store) == Step::Run {
                     // The record holds why it failed.
-                    let _ = attempt(store, Status::load(store), cancelled)?;
+                    let _ = attempt(store, Asker::Background, cancelled)?;
                 }
             }
         }
@@ -512,7 +528,7 @@ impl Status {
             Some(at) => format!("It last worked {}.", since(at)),
             None => "It has not worked yet.".into(),
         };
-        if let (Some(at), Some(error)) = (self.attempt, &self.error) {
+        if let (Some(at), Some(error)) = (self.failed, &self.error) {
             text += &format!("\nThe latest attempt failed {}: {error}", since(at));
         }
         text

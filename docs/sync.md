@@ -41,7 +41,7 @@ A background sync is another run of the same binary with a hidden command. It ho
 
 **One at a time** A request is an empty file, `sync.wanted`. A sync removes it before it reads the log, so an event recorded later asks again. Any number of requests during a sync make exactly one more follow. One background process holds `sync-background.lock` and does them all. Others that start meanwhile end at once.
 
-**Without a network** An event is recorded as always and stays requested. The background process waits for the pauses after a failure and tries again, for about 15 minutes in total. Once the pause is 10 minutes long, it ends. After that, the next event or an open view tries again, but only when the pause is over. A sync by hand never waits for a pause, and the pauses start over after it.
+**Without a network** An event is recorded as always and stays requested. The background process waits for the pauses after a failure and tries again, for about 15 minutes in total. Once the pause is 10 minutes long, it ends. After that, the next event or an open view tries again, but only when the pause is over. A sync by hand never waits for a pause, and the pauses start over if it fails. An event that it could not send is tried again in the background. If you interrupt it, the last result still counts.
 
 ### What `buddy sync status` shows
 
