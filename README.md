@@ -9,6 +9,7 @@ Buddy is a triage tool for people who run several coding agents at once, and it 
 - `buddy hook claude` records when a Claude Code session works, needs you, finishes or ends. It stores no prompts, messages, tool input or full paths.
 - `buddy hook codex` does the same for Codex sessions. It has not been tried with a live session yet.
 - `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
+- `buddy device-name` prints the name of this device in a bottle's text, and `buddy device-name <NAME>` sets it. Buddy never records the host name.
 - A mod shows the same pet inside Claude Code, above the prompt or in a side pane, with a line for each bottle.
 - In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex or tmux on this device, it also takes you to its pane. Codex sessions need [`codex --no-daemon`](docs/agent-integration.md#the-pane-of-a-codex-session) for that.
 

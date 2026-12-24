@@ -697,6 +697,21 @@ fn open_does_what_enter_does_and_says_so() {
 }
 
 #[test]
+fn an_opened_event_carries_the_name_of_this_device() {
+    for (name, label) in [(None, "device-0000"), (Some("desk"), "desk")] {
+        let desk = Desk::new("other", "[]");
+        if let Some(name) = name {
+            fs::write(desk.path("home/device-name"), name).unwrap();
+        }
+        assert_eq!(desk.answer(&[])["type"], "opened");
+        let log = fs::read_to_string(desk.path(&format!("home/events/{OWN}.jsonl"))).unwrap();
+        let event: Value = serde_json::from_str(&log).unwrap();
+        assert_eq!(event["kind"], "opened");
+        assert_eq!(event["device_label"], label);
+    }
+}
+
+#[test]
 fn open_says_the_jump_failed_when_rex_names_no_session_to_select() {
     let desk = Desk::new(OWN, &rex_pane(BLOCK));
     desk.stub(

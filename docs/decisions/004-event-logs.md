@@ -21,7 +21,7 @@ Each device appends events to its own file, `events/<device-id>.jsonl`. These fi
 
 ## Consequences
 
-- Sync becomes a file copy. See the [sync specification](../sync.md).
+- Sync becomes a file copy, with one change: the copy that leaves carries the [current device name](../sync.md#labels) in every line. See the [sync specification](../sync.md).
 - SQLite from [decision 002](002-local-first-storage.md) becomes at most a local cache derived from the logs, added when folding them is too slow.
 - Exactly-once XP accounting is deferred. A fold that ignores duplicate IDs covers awards that are events. Awards tied to a skill execution need their own design.
 - Logs only grow until compaction is designed.

@@ -57,7 +57,7 @@ Use the full path to the binary if `buddy` is not on the `PATH` that Claude Code
 
 Each event holds the [fields in the domain model](domain-model.md#events) and nothing else. Of the payload, Buddy uses `hook_event_name`, `session_id`, `notification_type` and the last part of `cwd`.
 
-Never stored: the full path, prompts, notification text, assistant messages, tool names, tool input and output, and the transcript path. A bottle's text is composed from its kind, host, project and device label.
+Never stored: the host name, the full path, prompts, notification text, assistant messages, tool names, tool input and output, and the transcript path. A bottle's text is composed from its kind, host, project and device name.
 
 ### Several sessions
 

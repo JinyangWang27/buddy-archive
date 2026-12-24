@@ -4,7 +4,7 @@
 
 ## What syncs
 
-Only `events/` in the [data directory](architecture.md#data-directory). Each device writes one file there, named after its device ID. Never sync the whole data directory. It holds the device ID, and two devices with the same ID would write to the same file. It also holds the terminal panes of this device's sessions, which mean nothing elsewhere.
+Only `events/` in the [data directory](architecture.md#data-directory). Each device writes one file there, named after its device ID. Never sync the whole data directory. It holds the device ID, and two devices with the same ID would write to the same file. It also holds the device name, which reaches other devices only [inside events](#labels), and the terminal panes of this device's sessions, which mean nothing elsewhere.
 
 ## Why any file transport is safe
 
@@ -15,10 +15,18 @@ Only `events/` in the [data directory](architecture.md#data-directory). Each dev
 
 The [merge rules](decisions/004-event-logs.md#merge-rules) are the contract every transport relies on.
 
+## Labels
+
+Buddy never records the host name. Each device has a name instead, which its events carry as `device_label`. By default it is `device-` and the first four characters of the device ID. `buddy device-name <NAME>` sets another one, and `buddy device-name` prints it.
+
+Logs from before this rule still hold the host name. Buddy does not rewrite them on the device. **Every transport must therefore follow one rule: what leaves the device carries the current device name in every line, also in lines written earlier.** So a transport sends a copy of this device's log with the label replaced, never the log itself. No transport exists yet, so nothing does this today.
+
+The name of each session's working directory still travels with the log. Every device that receives the log can see it, and so can the provider of the transport. That is accepted for a private repository of the user's own.
+
 ## Planned transports
 
-1. A folder the user already syncs, such as Syncthing or iCloud Drive, holding `events/`.
-2. `buddy sync <ssh host>`, which copies the files in both directions.
+1. A folder the user already syncs, such as Syncthing or iCloud Drive, holding copies of the logs.
+2. `buddy sync <ssh host>`, which copies the logs in both directions.
 3. A hosted relay, only if the first two prove too slow.
 
 ## Open questions
@@ -30,4 +38,4 @@ The [merge rules](decisions/004-event-logs.md#merge-rules) are the contract ever
 - **Copied devices** A machine restored from a backup of another starts with the same device ID. How does Buddy notice?
 - **Forged device IDs** Device IDs are visible in synced logs, so another device could write an event that carries this device's ID. Today that can only select a [pane this device recorded](agent-integration.md#jump-to-the-pane), and only when the user opens a bottle. Should a reader reject events whose device does not match the file name? That would also drop the copies of a file that sync tools leave, which [decision 004](decisions/004-event-logs.md#merge-rules) accepts.
 - **Unreadable logs** A reader skips a log it cannot read and tries again at its next look. `buddy open` looks once, so with a log that a sync tool has not fetched yet it may answer that nothing waits, or open a less urgent bottle. Should the one-shot commands fail instead, and how does a reader tell a file that is still arriving from one that is broken?
-- **Labels** The host name and the name of each session's working directory become visible on every device that receives the files, and to the provider of the synced folder. Is that acceptable by default?
+- **Working directories** The [names of working directories](#labels) are visible to the provider of the transport. Is that also acceptable for transports other than a private repository of the user's own?

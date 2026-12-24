@@ -24,6 +24,7 @@ pub struct Event {
     pub schema: u32,
     pub id: String,
     pub device: String,
+    /// The name the device had when it wrote the event. Never the host name.
     pub device_label: String,
     /// Milliseconds since the Unix epoch, by the clock of the device that wrote it.
     pub at: u64,
