@@ -159,6 +159,15 @@ impl State {
         self.sessions.insert(key, Session { last, bottle });
     }
 
+    /// Drops the finished bottle of a session, for a view inside that session: its user has just read the
+    /// reply. A bottle that waits for them stays.
+    pub fn hide_finished(&mut self, device: &str, host: &str, session: &str) {
+        let key = (device.into(), host.into(), session.into());
+        if let Some(session) = self.sessions.get_mut(&key) {
+            session.bottle.take_if(|bottle| !bottle.needs_you());
+        }
+    }
+
     /// Unopened bottles, most urgent first.
     pub fn bottles(&self, now: u64) -> Vec<&Event> {
         let mut bottles: Vec<&Event> = self
@@ -269,6 +278,31 @@ mod tests {
         assert!(ids(&state, NOW).is_empty());
         let state = fold(vec![done, event("a", "s", "4", NOW, Kind::Working)]);
         assert!(ids(&state, NOW).is_empty());
+    }
+
+    #[test]
+    fn a_session_hides_its_own_finished_bottle_and_nothing_else() {
+        let mut codex = event("a", "s1", "3", NOW, Kind::Finished);
+        codex.host = "codex".into();
+        let events = vec![
+            event("a", "s1", "1", NOW, Kind::Finished),
+            event("a", "s2", "2", NOW, Kind::Finished),
+            codex,
+            // A copy of the session that was resumed on another device.
+            event("b", "s1", "4", NOW, Kind::Finished),
+        ];
+        let mut state = fold(events);
+        state.hide_finished("a", "claude", "s1");
+        assert_eq!(ids(&state, NOW), ["2", "3", "4"]);
+
+        let mut state = fold(vec![event("a", "s1", "1", NOW, Kind::NeedsYou)]);
+        state.hide_finished("a", "claude", "s1");
+        assert_eq!(ids(&state, NOW), ["1"]);
+        assert!(state.needs_you(NOW));
+
+        let mut state = fold(vec![event("a", "s1", "1", NOW, Kind::Working)]);
+        state.hide_finished("a", "claude", "s1");
+        assert_eq!(state.working(NOW), 1);
     }
 
     #[test]

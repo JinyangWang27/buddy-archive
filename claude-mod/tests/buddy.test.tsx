@@ -72,8 +72,15 @@ type World = { installed?: (binary: string) => boolean; stored?: Record<string, 
 function engine(on: On, { installed = () => true, stored = {} }: World = {}) {
   const clock = mock.clock(on)
   const saved = { ...stored }
-  on('store.get', (_, e) => ({ value: saved[e.key] }))
+  const disk = { isLocked: false, reads: 0, delay: Promise.resolve() }
+  on('store.get', async (_, e) => {
+    const value = saved[e.key]
+    disk.reads++
+    await disk.delay
+    return { value }
+  })
   on('store.set', (_, e) => {
+    if (disk.isLocked) throw new Error('locked')
     saved[e.key] = e.value
     return { value: undefined }
   })
@@ -107,7 +114,7 @@ function engine(on: On, { installed = () => true, stored = {} }: World = {}) {
     if (child === undefined) throw new Error('nothing was started')
     return child
   }
-  return { clock, children, blits, tried, screen, saved, latest }
+  return { clock, children, blits, tried, screen, saved, disk, latest }
 }
 
 type Pixel = number | null
@@ -292,6 +299,98 @@ describe('the band', () => {
     expect(saved).toEqual({ isBandOff: true })
     expect((await toggle()).text).toBe('Buddy is shown above the prompt.')
     expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('follows /pet-band of another session, and is redrawn only then', SLOW, async ($, on) => {
+    const { clock, latest, saved } = engine(on)
+    let redraws = 0
+    on('ui.invalidate', (_, e, next) => {
+      redraws++
+      return next(e)
+    })
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    redraws = 0
+    await clock.advance(30_000)
+    expect(redraws).toBe(0)
+    for (const isBandOff of [true, false]) {
+      saved.isBandOff = isBandOff
+      await clock.advance(3_000)
+      expect((await ui.find({ type: 'Raster' })) === undefined).toBe(isBandOff)
+    }
+    expect(redraws).toBe(2)
+    await ui.unmount()
+  })
+
+  test('keeps its own choice when that cannot be saved or was just saved', SLOW, async ($, on) => {
+    const { clock, latest, disk } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    const toggle = () =>
+      $.command.run({
+        command: 'pet-band',
+        args: '',
+        origin: { kind: 'composer' },
+        presentation: { isFullscreen: true, columns: 100 },
+      })
+    disk.isLocked = true
+    expect((await toggle()).text).toMatch(/could not be saved/)
+    await clock.advance(3_000)
+    expect(await wordsOf(ui)).toEqual([])
+    await toggle()
+    disk.isLocked = false
+    // This look reads the old value and is slow to say so.
+    let answer = () => {}
+    disk.delay = new Promise(resolve => (answer = resolve))
+    const { reads } = disk
+    await clock.advance(3_000)
+    expect(disk.reads).toBe(reads + 1)
+    await toggle()
+    answer()
+    await clock.settle()
+    expect(await wordsOf(ui)).toEqual([])
+    await ui.unmount()
+  })
+
+  test('looks at the store once at a time, and drops what it read before a newer choice', SLOW, async ($, on) => {
+    const { clock, latest, disk, saved } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    const toggle = () =>
+      $.command.run({
+        command: 'pet-band',
+        args: '',
+        origin: { kind: 'composer' },
+        presentation: { isFullscreen: true, columns: 100 },
+      })
+    // Another session has hidden the band. The look that reads this is slow to say so.
+    saved.isBandOff = true
+    let answer = () => {}
+    disk.delay = new Promise(resolve => (answer = resolve))
+    const { reads } = disk
+    await clock.advance(9_000)
+    expect(disk.reads).toBe(reads + 1)
+
+    // Meanwhile the user hides the band here and shows it again.
+    await toggle()
+    expect((await toggle()).text).toBe('Buddy is shown above the prompt.')
+    expect(saved.isBandOff).toBe(false)
+    answer()
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+
+    // Later looks go on as before.
+    saved.isBandOff = true
+    await clock.advance(3_000)
+    expect(disk.reads).toBe(reads + 2)
+    expect(await ui.find({ type: 'Raster' })).toBeUndefined()
     await ui.unmount()
   })
 
@@ -810,7 +909,7 @@ describe('the stream', () => {
 describe('the program', () => {
   test('is looked for in ~/.cargo/bin too, and told missing when it is nowhere', SLOW, async ($, on) => {
     const world = { isInstalled: false }
-    const { clock, tried, latest } = engine(on, {
+    const { clock, children, tried, latest } = engine(on, {
       installed: binary => world.isInstalled && binary === '/home/me/.cargo/bin/buddy',
     })
     await $.session.start(START)
@@ -824,14 +923,32 @@ describe('the program', () => {
     // The pauses grow: 1, 2, 4 and so on up to 60 seconds.
     await clock.advance(7_000)
     expect(tried).toHaveLength(8)
+    // The band says it for a minute, the pane for as long as it is so.
+    await clock.advance(52_999)
+    expect(await wordsOf(ui)).toHaveLength(1)
+    await clock.advance(1)
+    expect(await wordsOf(ui)).toEqual([])
+    const pane = await $.ui.mount(PANE)
+    expect((await wordsOf(pane))[0]).toMatch(/^buddy not found/)
     await clock.advance(600_000)
     expect(tried.length).toBeLessThan(50)
+    expect(await wordsOf(ui)).toEqual([])
+    expect(await wordsOf(pane)).toHaveLength(1)
+    await pane.unmount()
 
     world.isInstalled = true
-    await clock.advance(60_000)
+    for (let i = 0; i < 60 && children.length === 0; i++) await clock.advance(1_000)
     latest().write(...CALM)
     await clock.settle()
     expect(await ui.find({ type: 'Raster' })).toBeDefined()
+
+    // Gone once more in the same session, it was told already. One that stops is still news.
+    latest().exit(1)
+    await clock.settle()
+    expect((await wordsOf(ui))[0]).toMatch(/stopped, trying again/)
+    world.isInstalled = false
+    await clock.advance(60_000)
+    expect(await wordsOf(ui)).toEqual([])
     await ui.unmount()
   })
 
@@ -841,6 +958,92 @@ describe('the program', () => {
     await clock.settle()
     expect(tried).toEqual(['/home/me/bin/pet'])
     expect(latest().argv).toEqual(['/home/me/bin/pet', 'frames', '--species', 'ember'])
+  })
+
+  test('is told the session, and started again at once when another takes its place', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    const [first, second] = ['00000000-0000-4000-8000-0000000000aa', '00000000-0000-4000-8000-0000000000bb']
+    let session = first
+    on('session.id', () => ({ value: session }))
+    // The kit takes no other answer than `skip` from a test. The mod looks only at the ID it finds afterwards.
+    on('session.load', (_, e) => {
+      session = e.id ?? second
+      return { skip: 'not in a test' }
+    })
+    await $.session.start(START)
+    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout', `--from=${first}`])
+    latest().write(...WAITING)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+
+    // A rewind keeps the ID.
+    await $.session.load({ id: first })
+    await clock.settle()
+    expect(children).toHaveLength(1)
+
+    // `/clear` does not. The pet stays on screen in between.
+    await $.session.load({})
+    await clock.settle()
+    expect(children).toHaveLength(2)
+    expect(children[0]?.isKilled).toBe(true)
+    expect(latest().argv.at(-1)).toBe(`--from=${second}`)
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    expect(await wordsOf(ui)).toEqual([ASK, DONE])
+    latest().write(...CALM)
+    await clock.settle()
+    expect(await wordsOf(ui)).toEqual(['nothing waiting · 2 working'])
+    await ui.unmount()
+  })
+
+  test('has to send a picture of its own after another session took over', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on, { installed: binary => binary === 'buddy' })
+    let session = '00000000-0000-4000-8000-0000000000aa'
+    on('session.id', () => ({ value: session }))
+    on('session.load', () => {
+      session = '00000000-0000-4000-8000-0000000000bb'
+      return { skip: 'not in a test' }
+    })
+    await $.session.start(START)
+    latest().write(...WAITING)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    await $.session.load({})
+    await clock.settle()
+    expect(children).toHaveLength(2)
+
+    // A state alone does not count, although the old picture is still there.
+    latest().write(stateLine({ waiting: 0, working: 0, bottles: [] }))
+    await clock.advance(9_999)
+    expect(children[1]?.isKilled).toBe(false)
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    expect(await wordsOf(ui)).toEqual([ASK, DONE])
+    await clock.advance(1)
+    await clock.settle()
+    expect(children[1]?.isKilled).toBe(true)
+    expect(await ui.find({ type: 'Raster' })).toBeUndefined()
+    expect((await wordsOf(ui))[0]).toMatch(/stopped, trying again/)
+
+    await clock.advance(1_000)
+    expect(children).toHaveLength(3)
+    latest().write(...CALM)
+    await clock.settle()
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('from before `--from` still shows the pet', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    on('session.id', () => ({ value: '00000000-0000-4000-8000-0000000000aa' }))
+    await $.session.start(START)
+    children[0]?.exit(2)
+    await clock.settle()
+    expect(children).toHaveLength(2)
+    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout'])
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await ui.find({ type: 'Raster' })).toBeDefined()
+    await ui.unmount()
   })
 
   test('is started again when it dies, soon if it had run well', SLOW, async ($, on) => {

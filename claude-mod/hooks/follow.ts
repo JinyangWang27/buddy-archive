@@ -4,6 +4,7 @@ import type { EngineInterface } from 'claude-code'
 
 import { cells } from './cells'
 import type { Size } from './mosaic'
+import { sessionId } from './session'
 import { Lines, type News, type Picture } from './stream'
 
 const FIRST_PAUSE = 1000
@@ -13,6 +14,9 @@ const STEADY = 10_000
 
 /** A child that has not sent a picture and the state by then is not a buddy that works. */
 const STARTUP = 10_000
+
+/** For this long, once while Claude Code runs, the band says that the program is missing. `/clear` does not start it again. */
+const TELLING = 60_000
 
 /** After this many refused repaints in a row, a drawing is probably off screen. */
 const PATIENCE = 8
@@ -52,11 +56,25 @@ export type Stage = {
   ownPet: string
   isFollowing: boolean
   isBandOff: boolean
+  /** The stored choice as this session last read or wrote it. */
+  wasBandOff: boolean
+  isWatchingBand: boolean
+  isReadingBand: boolean
+  /** How often `/pet-band` was used here, to tell that a look began before the latest choice. */
+  bandToggles: number
+  /** Choices that are being saved. */
+  bandSaves: number
   pet: Pet
+  /** The band has said for long enough that the program is missing. */
+  isMissingTold: boolean
   /** The latest one, or `null` while no child runs. */
   picture: Picture | null
   /** The program behind the stream, or `null` while there is none. */
   program: string | null
+  /** The session whose own finished bottle the stream leaves out. */
+  session: string | null
+  /** Ends the running child so that another starts at once, or `null` while none runs. */
+  restart: (() => void) | null
   /** A bottle is being opened. */
   opening: Promise<string> | null
   /** When the button was last pressed or answered, to tell the second click of a double click. */
@@ -77,11 +95,16 @@ export async function follow($: EngineInterface, stage: Stage): Promise<void> {
     const binaries = [binary]
     if (binary === 'buddy' && home) binaries.push(`${home}/.cargo/bin/buddy`)
     let pause = FIRST_PAUSE
-    for (;;) {
+    let isTelling = false
+    next: for (;;) {
       let link: 'missing' | 'failing' = 'missing'
       for (const binary of binaries) {
         const start = await $.clock.now()
-        const end = await listen($, stage, binary)
+        stage.session = await sessionId($)
+        let end = await listen($, stage, binary, stage.session)
+        // A program from before `--from` still shows the pet, with this session's own bottle.
+        if (end === 'refused' && stage.session !== null) end = await listen($, stage, binary, null)
+        if (end === 'moved') continue next
         if (end !== 'missing') link = 'failing'
         if (end !== 'ended') continue
         // Only a stream that drew counts. Waiting for one that never came says nothing good.
@@ -89,6 +112,16 @@ export async function follow($: EngineInterface, stage: Stage): Promise<void> {
         break
       }
       stage.pet = { link }
+      if (link === 'missing' && !isTelling) {
+        isTelling = true
+        $.clock.sleep(TELLING).then(
+          () => {
+            stage.isMissingTold = true
+            if (stage.pet.link === 'missing') $.ui.invalidate('ui.render')
+          },
+          () => {},
+        )
+      }
       $.ui.invalidate('ui.render')
       // Rejects once the module is unloaded, which ends this loop.
       await $.clock.sleep(pause)
@@ -99,17 +132,34 @@ export async function follow($: EngineInterface, stage: Stage): Promise<void> {
   }
 }
 
+/** Starts the stream again if `/clear`, `/resume` or the like has put another session in this one's place. */
+export async function followSession($: EngineInterface, stage: Stage): Promise<void> {
+  if ((await sessionId($)) !== stage.session) stage.restart?.()
+}
+
+type End = 'missing' | 'refused' | 'silent' | 'ended' | 'moved'
+
 /** Runs one child until it ends and says how that went. Leaving the loop kills it. */
-async function listen($: EngineInterface, stage: Stage, binary: string): Promise<'missing' | 'silent' | 'ended'> {
+async function listen($: EngineInterface, stage: Stage, binary: string, from: string | null): Promise<End> {
   const stream = new Lines()
+  /** Only from this child. The one on screen may still be from the child before it. */
+  let picture: Picture | null = null
   let news: News | null = null
   let notice: string | null = null
   let drawn = ''
   let isRunning = false
+  let isMoved = false
+  let code: number | null = null
   const argv = [binary, 'frames', '--species', stage.species]
   // One argument, so that nothing in it can be taken for another option.
   if (stage.ownPet !== '') argv.push(`--pet=${stage.ownPet}`)
+  if (from !== null) argv.push(`--from=${from}`)
   const output = $.process.spawn({ argv })
+  const kill = () => void output.return(undefined as never).catch(() => {})
+  stage.restart = () => {
+    isMoved = true
+    kill()
+  }
   const startup = new AbortController()
   const late = $.clock.sleep(STARTUP, { signal: startup.signal }).then(
     () => 'late' as const,
@@ -128,7 +178,10 @@ async function listen($: EngineInterface, stage: Stage, binary: string): Promise
       }
       // It ran, even if it never wrote anything.
       isRunning = true
-      if (step.done) break
+      if (step.done) {
+        code = step.value?.code ?? null
+        break
+      }
       const { stream: pipe, text } = step.value
       if (pipe !== 'stdout') continue
       let frame: Picture | null = null
@@ -137,9 +190,10 @@ async function listen($: EngineInterface, stage: Stage, binary: string): Promise
         else if (message.type === 'state') news = message.news
         else notice = message.text
       }
-      stage.picture = frame ?? stage.picture
-      if (stage.picture === null || news === null) continue
-      const { width, height } = stage.picture
+      picture = frame ?? picture
+      if (picture === null || news === null) continue
+      const { width, height } = picture
+      stage.picture = picture
       stage.program = binary
       stage.pet = { link: 'live', width, height, news, notice }
       const wanted = JSON.stringify(stage.pet)
@@ -152,10 +206,15 @@ async function listen($: EngineInterface, stage: Stage, binary: string): Promise
   }
   startup.abort()
   // Kills the child if it still runs.
-  output.return(undefined as never).catch(() => {})
+  kill()
+  stage.restart = null
+  // The pet stays on screen until the next child has sent its own.
+  if (isMoved) return 'moved'
   stage.picture = null
   stage.program = null
   if (drawn !== '') return 'ended'
+  // The exit code of a program that does not know one of the arguments.
+  if (code === 2) return 'refused'
   return isRunning ? 'silent' : 'missing'
 }
 
