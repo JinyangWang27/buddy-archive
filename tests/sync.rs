@@ -174,6 +174,7 @@ impl Device<'_> {
             "TMUX",
             "CMUX_SURFACE_ID",
             "CMUX_SOCKET_PATH",
+            "TERM_PROGRAM",
         ] {
             command.env_remove(name);
         }

@@ -136,6 +136,7 @@ impl Desk {
         command
             .env_remove("TMUX_PANE")
             .env_remove("TMUX")
+            .env("TERM_PROGRAM", "rex")
             .env("REX_BLOCK", block)
             .env("REX_SERVER", SERVER)
             .env("BUDDY_HOME", self.path("home"))
@@ -392,6 +393,7 @@ fn a_session_that_ends_or_is_not_in_rex_opens_nothing() {
     let mut hook = desk.buddy(&id("block", ONE));
     let mut child = hook
         .args(["hook", "claude"])
+        .env("TERM_PROGRAM", "tmux")
         .env("TMUX_PANE", "%1")
         .env("TMUX", "/tmp/tmux/default,1,0")
         .stdin(Stdio::piped())
