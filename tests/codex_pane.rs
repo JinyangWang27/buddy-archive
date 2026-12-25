@@ -19,7 +19,7 @@ const SECRET: &str = "do-not-store-this";
 const SESSION: &str = "00000000-0000-7000-8000-0000000000c1";
 const SERVER: &str = "unix:///tmp/rex/server.sock";
 /// The variables that decide about the pane. Those of the real terminal are never passed on.
-const TERMINALS: [&str; 7] = [
+const TERMINALS: [&str; 9] = [
     "TERM_PROGRAM",
     "REX_BLOCK",
     "REX_SERVER",
@@ -27,6 +27,8 @@ const TERMINALS: [&str; 7] = [
     "TMUX",
     "CMUX_SURFACE_ID",
     "CMUX_SOCKET_PATH",
+    "CMUX_WORKSPACE_ID",
+    "CMUX_SOCKET_CAPABILITY",
 ];
 
 fn block(number: u32) -> String {
@@ -369,6 +371,63 @@ fn a_session_that_ends_during_the_search_gets_no_pane_and_no_strip() {
     // A strip would ask Rex within a moment.
     thread::sleep(Duration::from_millis(300));
     assert!(!device.path("calls").exists());
+}
+
+/// The server was started in Rex or in another surface of cmux.
+#[test]
+fn a_strip_in_cmux_opens_in_the_workspace_of_the_process_that_was_found() {
+    let id = |number: u32| format!("00000000-0000-4000-8000-{number:012}");
+    let (surface, workspace, other) = (id(1), id(2), id(9));
+    let mut device = Device::new();
+    device.script(
+        "cmux",
+        r#"echo "$* $CMUX_WORKSPACE_ID $TERM_PROGRAM [$REX_BLOCK$REX_SERVER$CMUX_SOCKET_CAPABILITY]" >> calls; exit 1"#,
+    );
+    let on = device.buddy().args(["strip", "on"]).output().unwrap();
+    assert!(on.status.success());
+    let block = block(9);
+    let of_server = [
+        ("TERM_PROGRAM", "rex"),
+        ("REX_BLOCK", block.as_str()),
+        ("REX_SERVER", SERVER),
+        ("CMUX_SURFACE_ID", other.as_str()),
+        ("CMUX_SOCKET_PATH", "/tmp/other.sock"),
+        ("CMUX_WORKSPACE_ID", other.as_str()),
+    ];
+    let environment = format!(
+        "TERM_PROGRAM=ghostty CMUX_SURFACE_ID={surface} CMUX_SOCKET_PATH=/tmp/a b.sock CMUX_SOCKET_CAPABILITY={SECRET}"
+    );
+    let panes = json!([{
+        "host": "codex", "session": SESSION,
+        "terminal": "cmux", "surface": surface, "socket": "/tmp/a b.sock", "inferred": true,
+    }]);
+
+    // Without a proper workspace, the pane is good for a jump only.
+    for unknown in ["", " CMUX_WORKSPACE_ID=workspace:1"] {
+        device.processes.clear();
+        device.codex(1, "here").environment = format!("{environment}{unknown}");
+        device.hook("codex", "Stop", &of_server);
+        assert_eq!(device.panes(), panes);
+    }
+    thread::sleep(Duration::from_millis(300));
+    assert!(!device.path("calls").exists());
+
+    device.processes[0].environment = format!("{environment} CMUX_WORKSPACE_ID={workspace}");
+    device.hook("codex", "Stop", &of_server);
+    assert_eq!(device.panes(), panes);
+    let start = Instant::now();
+    let calls = loop {
+        let calls = fs::read_to_string(device.path("calls")).unwrap_or_default();
+        if calls.ends_with('\n') {
+            break calls;
+        }
+        assert!(start.elapsed() < Duration::from_secs(10), "no strip");
+        thread::sleep(Duration::from_millis(20));
+    };
+    let expected = format!(
+        "--socket /tmp/a b.sock --json --id-format uuids list-panes --workspace {workspace} {workspace} ghostty []\n"
+    );
+    assert_eq!(calls, expected);
 }
 
 /// A script that runs another hook of the session, once, with these variables. That one is in the process

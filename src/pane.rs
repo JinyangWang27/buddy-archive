@@ -24,8 +24,11 @@ pub const PATIENCE: Duration = Duration::from_secs(5);
 const NOT_TEXT: &str = "\0";
 /// Longest server address or socket path worth keeping.
 const LONGEST: usize = 1024;
-/// Every variable that decides about a pane. Nothing else is taken from the environment of another process.
-pub const VARIABLES: [&str; 7] = [
+/// The workspace in which the shell of a cmux surface started. Only the strip needs it.
+pub const WORKSPACE: &str = "CMUX_WORKSPACE_ID";
+/// Every variable that decides about a pane or the place of its strip. Nothing else is taken from the
+/// environment of another process.
+pub const VARIABLES: [&str; 8] = [
     "TERM_PROGRAM",
     "TMUX_PANE",
     "TMUX",
@@ -33,6 +36,7 @@ pub const VARIABLES: [&str; 7] = [
     "REX_SERVER",
     "CMUX_SURFACE_ID",
     "CMUX_SOCKET_PATH",
+    WORKSPACE,
 ];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -132,6 +136,34 @@ impl Pane {
             .find(|terminal| var(terminal.marker).is_some())
             .and_then(|terminal| (terminal.read)(&var))
             .filter(Self::is_valid)
+    }
+
+    /// What a process has to find in its environment to open a strip beside this pane: each of `VARIABLES`
+    /// with its value, or without one if it must not be set. `None` if there can be no strip.
+    pub fn variables<'a>(
+        &'a self,
+        workspace: Option<&'a str>,
+    ) -> Option<[(&'static str, Option<&'a str>); VARIABLES.len()]> {
+        let values = match self {
+            Self::Rex { block, server } => [
+                ("TERM_PROGRAM", Some("rex")),
+                ("REX_BLOCK", Some(block.as_str())),
+                ("REX_SERVER", server.as_deref()),
+            ]
+            .to_vec(),
+            Self::Cmux { surface, socket } => [
+                ("TERM_PROGRAM", Some("ghostty")),
+                ("CMUX_SURFACE_ID", Some(surface.as_str())),
+                ("CMUX_SOCKET_PATH", socket.as_deref()),
+                (WORKSPACE, Some(workspace.filter(|id| is_id(id))?)),
+            ]
+            .to_vec(),
+            Self::Tmux { .. } => return None,
+        };
+        Some(VARIABLES.map(|name| {
+            let value = values.iter().find(|(known, _)| *known == name);
+            (name, value.and_then(|(_, value)| *value))
+        }))
     }
 
     /// The Rex block a process belongs to that Buddy started itself, where tmux cannot be in between.
@@ -387,6 +419,36 @@ mod tests {
             let found = pane(&[inner, vars].concat());
             assert_eq!(found.as_ref().map(Pane::terminal), terminal, "{inner:?}");
         }
+    }
+
+    #[test]
+    fn a_strip_is_told_its_pane_and_nothing_of_other_terminals() {
+        let rex = Pane::Rex {
+            block: BLOCK.into(),
+            server: None,
+        };
+        let cmux = Pane::Cmux {
+            surface: SURFACE.into(),
+            socket: Some("/tmp/cmux.sock".into()),
+        };
+        for (pane, workspace) in [(&rex, None), (&cmux, Some(SURFACE))] {
+            let variables = pane.variables(workspace).unwrap();
+            let value = |name: &str| {
+                let (_, value) = variables.iter().find(|(known, _)| *known == name)?;
+                value.map(Into::into)
+            };
+            assert_eq!(Pane::from_vars(value).as_ref(), Some(pane));
+            assert_eq!(value(WORKSPACE).as_deref(), workspace);
+            for name in ["REX_BLOCK", "CMUX_SURFACE_ID"] {
+                let is_own = name.to_lowercase().starts_with(pane.terminal());
+                assert_eq!(value(name).is_some(), is_own, "{name}");
+            }
+        }
+        for workspace in [None, Some(""), Some("--help")] {
+            assert_eq!(cmux.variables(workspace), None);
+        }
+        let tmux = pane(&[("TMUX_PANE", "%1"), ("TMUX", "/tmp/default,1,0")]).unwrap();
+        assert_eq!(tmux.variables(Some(SURFACE)), None);
     }
 
     #[test]

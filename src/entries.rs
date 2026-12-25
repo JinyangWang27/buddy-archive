@@ -39,13 +39,17 @@ pub enum Change {
 
 /// The command of an entry that runs this program.
 pub fn command(program: &str, host: &str) -> String {
+    format!("{} hook {host}{TAIL}", quoted(program))
+}
+
+/// A text as one word of a shell command. In fish, that only holds without a backslash in it.
+pub fn quoted(text: &str) -> String {
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "/._-+,@%:".contains(c);
-    let program = if program.chars().all(is_plain) {
-        program.into()
+    if text.chars().all(is_plain) {
+        text.into()
     } else {
-        format!("'{}'", program.replace('\'', r"'\''"))
-    };
-    format!("{program} hook {host}{TAIL}")
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
 }
 
 /// Whether a command does nothing but run a program called `buddy` with the arguments `hook` and the

@@ -11,7 +11,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::pane::Pane;
+use crate::pane::{Pane, WORKSPACE};
 
 /// How long the list of processes may take.
 const GLANCE: Duration = Duration::from_millis(500);
@@ -24,6 +24,13 @@ const MOST: usize = 8;
 /// The name of the program, and the command that makes it a server.
 const PROGRAM: &str = "codex";
 const SERVER: &str = "app-server";
+
+/// Where a session was found.
+pub struct Found {
+    pub pane: Pane,
+    /// Of cmux, as the process has it in its environment. Not checked yet.
+    pub workspace: Option<String>,
+}
 
 /// The processes of this device at one moment, as far as a hook of Codex has to know them.
 pub struct Processes {
@@ -48,7 +55,7 @@ impl Processes {
     }
 
     /// Blocks for as long as the file system does, so only `pane_in` calls it.
-    fn search(&self, folder: &Path) -> Option<Pane> {
+    fn search(&self, folder: &Path) -> Option<Found> {
         if is_terminal(self.host_terminal()?) {
             return None;
         }
@@ -61,10 +68,13 @@ impl Processes {
         let is_server = |pid| is_server(&system::arguments(pid, self.deadline)?);
         let pid = only_one_in(&folder, &folders, self.deadline, resolve, is_server)?;
         let variables = system::variables(pid, self.deadline)?;
-        Pane::from_vars(|wanted| {
+        let value = |wanted: &str| {
             let (_, value) = variables.iter().find(|(name, _)| *name == wanted)?;
             Some(value.clone())
-        })
+        };
+        let pane = Pane::from_vars(value)?;
+        let workspace = value(WORKSPACE);
+        Some(Found { pane, workspace })
     }
 
     fn host_terminal(&self) -> Option<&str> {
@@ -78,7 +88,7 @@ impl Processes {
 /// Returns within `PATIENCE`, counted from an earlier look if there was one. Reading a directory on a
 /// dead network drive can take forever, and nothing can stop that. So the search runs on a thread of its
 /// own, which only reads. If it is stuck, it is left behind and ends with this process.
-pub fn pane_in(folder: &Path, processes: Option<Processes>) -> Option<Pane> {
+pub fn pane_in(folder: &Path, processes: Option<Processes>) -> Option<Found> {
     let deadline = processes
         .as_ref()
         .map_or_else(|| Instant::now() + PATIENCE, |known| known.deadline);
@@ -177,7 +187,7 @@ fn is_server(arguments: &[String]) -> Option<bool> {
     }
 }
 
-/// The variables that decide about a pane, and nothing else of an environment.
+/// The variables in `VARIABLES`, and nothing else of an environment.
 type Variables = Vec<(&'static str, String)>;
 
 #[cfg(unix)]

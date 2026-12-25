@@ -1,5 +1,6 @@
 //! Turns one hook payload from an agent host into at most one event.
 
+use std::env;
 use std::error::Error;
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -8,7 +9,7 @@ use serde::Deserialize;
 
 use crate::codex::{self, Processes};
 use crate::events::{Event, Kind, SCHEMA, work_is_news};
-use crate::pane::Pane;
+use crate::pane::{Pane, WORKSPACE};
 use crate::store::{self, KnownPane, Store};
 use crate::{strip, sync};
 
@@ -133,6 +134,7 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
     let search = matches!((host, is_over), (Host::Codex, false)).then(store::new_id);
     let mut processes = None;
     let mut pane = None;
+    let mut workspace = env::var(WORKSPACE).ok();
     // Before the event, so that nobody opens the bottle while the record still names an older pane.
     // Whatever goes wrong here must not cost the event, so the error waits until it is written.
     let recorded = match &search {
@@ -174,9 +176,11 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
         let last = store.last_state(&device, name, session);
         match found.filter(|_| last.is_none_or(|last| last.kind != Kind::Ended)) {
             Some(found) => {
-                let known = KnownPane::inferred(found.clone());
+                let known = KnownPane::inferred(found.pane.clone());
                 if store.end_search(name, session, &id, known)? {
-                    pane = Some(found);
+                    // Not that of the server.
+                    workspace = found.workspace;
+                    pane = Some(found.pane);
                 }
             }
             None => store.cancel_search(name, session, &id)?,
@@ -184,7 +188,7 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
     }
     // A strip that does not find the session on record would close again.
     if let Some(pane) = pane.filter(|_| !is_over) {
-        strip::request(&store, &pane);
+        strip::request(&store, &pane, workspace.as_deref());
     }
     Ok(())
 }

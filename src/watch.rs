@@ -61,7 +61,10 @@ pub fn run(species: Species, is_strip: bool) -> io::Result<()> {
     let start = Instant::now();
     let mut watch = Watch::new(Store::from_env());
     if is_strip && let Some(store) = Store::from_env() {
-        lock(&watch.helpers).tending = Tending::start(store, Arc::clone(&stop));
+        lock(&watch.helpers).tending = Tending::start(store, Arc::clone(&stop), || {
+            let (_, rows) = ratatui::crossterm::terminal::size().ok()?;
+            Some(rows.into())
+        });
     }
     let helpers = Arc::clone(&watch.helpers);
     let (guarded, asked) = (Arc::clone(&helpers), Arc::clone(&stop));
