@@ -27,12 +27,12 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      # The repository uses SHA-256 objects, which actions/checkout@v4 cannot fetch.
+      # git itself, as actions/checkout@v4 cannot fetch a repository with SHA-256 objects. The first fetch
+      # is that of a clone, which takes the object format of the repository, whichever it has.
       - name: Check out
         shell: bash
         run: |
-          git init --quiet --object-format=sha256 .
-          git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
+          git clone --quiet --depth 1 --no-checkout "https://github.com/${GITHUB_REPOSITORY}.git" .
           git fetch --quiet --depth 1 origin "${GITHUB_SHA}"
           git checkout --quiet FETCH_HEAD
       - name: Install Rust
