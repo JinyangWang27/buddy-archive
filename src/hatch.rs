@@ -22,18 +22,19 @@ const DAY: u64 = 24 * 60 * 60_000;
 /// Hatches a Buddy unless the logs hold one. Then it writes nothing.
 pub fn hatch(name: &str, species: Species) -> io::Result<()> {
     let store = open_store()?;
-    if let Some(text) = present(&store) {
-        return say(&text);
+    if let Some(text) = present(&store)? {
+        return say(&format!("{text} Nothing was changed."));
     }
     // Of two that hatch at once, the second one finds the Buddy of the first.
     let _lock = store.lock_hatch()?;
-    if let Some(text) = present(&store) {
-        return say(&text);
+    if let Some(text) = present(&store)? {
+        return say(&format!("{text} Nothing was changed."));
     }
+    let id = store::new_id();
     let device = store.device()?;
     store.append(&Event {
         schema: SCHEMA,
-        id: store::new_id(),
+        id: id.clone(),
         device_label: store.device_name(&device),
         device,
         at: store::now(),
@@ -48,20 +49,39 @@ pub fn hatch(name: &str, species: Species) -> io::Result<()> {
         },
     })?;
     sync::request(&store);
-    say(&format!("{name} the {} has hatched.", species.key()))
+    // The logs decide who it is. An older hatch may have come with a sync, or was a last line without its
+    // line break, which counts only since another line follows it.
+    let mut reader = store.reader();
+    reader.read().map_err(|e| {
+        let text = format!("{name} was recorded, but may not be your Buddy: {e}");
+        io::Error::new(e.kind(), text)
+    })?;
+    match Buddy::find(reader.logs()) {
+        Some(buddy) if buddy.hatched.id != id => say(&format!(
+            "{} The new hatch counts for nothing.",
+            already_here(&store, &buddy)
+        )),
+        Some(_) => say(&format!("{name} the {} has hatched.", species.key())),
+        None => Err(io::Error::other(
+            "the hatch was recorded, but is not in the logs",
+        )),
+    }
 }
 
-/// What to say if there is a Buddy already.
-fn present(store: &Store) -> Option<String> {
+/// What to say if there is a Buddy already. Fails if a log that may hold one cannot be read.
+fn present(store: &Store) -> io::Result<Option<String>> {
     let mut reader = store.reader();
-    reader.poll();
-    let buddy = Buddy::find(reader.logs())?;
-    let hatched = hatched(buddy.hatched, store.own_device().as_ref(), store::now());
-    Some(format!(
-        "{} the {} is already here, {hatched}. Nothing was changed.",
+    reader.read()?;
+    Ok(Buddy::find(reader.logs()).map(|buddy| already_here(store, &buddy)))
+}
+
+fn already_here(store: &Store, buddy: &Buddy) -> String {
+    format!(
+        "{} the {} is already here, {}.",
         buddy.name,
-        buddy.species.key()
-    ))
+        buddy.species.key(),
+        hatched(buddy.hatched, store.own_device().as_ref(), store::now())
+    )
 }
 
 /// The answer with `--json`.
@@ -84,11 +104,14 @@ struct Identity<'a> {
     hatched_on: String,
 }
 
-/// Reads the logs once and writes nothing but the answer.
+/// Reads the logs once and writes nothing but the answer. What cannot be read is told on stderr, because
+/// the answer may be another one without it.
 pub fn status(json: bool) -> io::Result<()> {
     let store = open_store()?;
     let mut reader = store.reader();
-    reader.poll();
+    if let Err(e) = reader.read() {
+        let _ = writeln!(io::stderr(), "buddy status: incomplete, {e}");
+    }
     let buddy = Buddy::find(reader.logs());
     let progress = Progress::fold(reader.logs());
     let own = store.own_device();

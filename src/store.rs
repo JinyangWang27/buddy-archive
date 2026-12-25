@@ -669,13 +669,27 @@ impl Reader {
         &self.logs
     }
 
-    /// Catches up with the directory. Returns whether anything changed.
+    /// Catches up with the directory. Returns whether anything changed. What cannot be read now is tried
+    /// again on the next poll.
     pub fn poll(&mut self) -> bool {
-        let paths = match fs::read_dir(&self.dir) {
-            Ok(entries) => entries.flatten().map(|e| e.path()).collect(),
+        self.catch_up_all().0
+    }
+
+    /// Catches up like `poll`, and fails if anything that is there could not be read. The rest is known
+    /// then all the same.
+    pub fn read(&mut self) -> io::Result<()> {
+        self.catch_up_all().1
+    }
+
+    fn catch_up_all(&mut self) -> (bool, io::Result<()>) {
+        let explain =
+            |what: &str, e: io::Error| io::Error::new(e.kind(), format!("cannot read {what}: {e}"));
+        let entries = fs::read_dir(&self.dir).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+        let paths = match entries {
+            Ok(entries) => entries.into_iter().map(|e| e.path()).collect(),
             Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
             // Keep what is known until the directory can be read again.
-            Err(_) => return false,
+            Err(e) => return (false, Err(explain("the event logs", e))),
         };
         let mut found = BTreeMap::new();
         for path in paths {
@@ -687,11 +701,16 @@ impl Reader {
         self.logs.retain(|name, _| found.contains_key(name));
         self.files.retain(|name, _| found.contains_key(name));
         let mut changed = self.logs.len() != before;
+        let mut result = Ok(());
         for (name, path) in found {
-            // A file that cannot be read now is tried again on the next poll.
-            changed |= self.catch_up(name, &path).unwrap_or(false);
+            // Escaped, because a sync tool may have chosen the name.
+            let file = format!("the event log {:?}", format!("{name}.jsonl"));
+            match self.catch_up(name, &path) {
+                Ok(is_new) => changed |= is_new,
+                Err(e) => result = result.and(Err(explain(&file, e))),
+            }
         }
-        changed
+        (changed, result)
     }
 
     fn catch_up(&mut self, name: String, path: &Path) -> io::Result<bool> {

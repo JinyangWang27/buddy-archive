@@ -132,6 +132,88 @@ fn a_second_hatch_writes_nothing_and_says_who_is_there() {
 }
 
 #[test]
+fn an_older_hatch_without_its_line_break_is_reported_and_not_the_new_one() {
+    let home = home(&[]);
+    let home = home.path();
+    fs::write(home.join("device-id"), A).unwrap();
+    let log = home.join(format!("events/{A}.jsonl"));
+    // Long ago by any clock, and cut short right before the line break.
+    fs::write(&log, hatched(A, "1", 1, "Momo").to_string()).unwrap();
+    assert_eq!(status(home)["buddy"], Value::Null);
+
+    let said = ok(home, &["hatch", "Other"]);
+    assert!(said.starts_with("Momo the ember is already here"), "{said}");
+    assert!(
+        said.ends_with(" The new hatch counts for nothing.\n"),
+        "{said}"
+    );
+    assert_eq!(name(home), "Momo");
+
+    // From then on it is an ordinary second hatch.
+    let before = files(home);
+    let said = ok(home, &["hatch", "Other"]);
+    assert!(said.ends_with(" Nothing was changed.\n"), "{said}");
+    assert_eq!(files(home), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_read_stops_a_hatch_and_is_told_by_the_status() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let momo = hatched(A, "1", AT, "Momo");
+    let home = home(&[(A, &[momo]), (B, &[hatched(B, "2", AT + 1, "Late")])]);
+    let home = home.path();
+    let events = home.join("events");
+    let log = events.join(format!("{A}.jsonl"));
+    let names = || {
+        let entries = fs::read_dir(home).unwrap();
+        entries.map(|e| e.unwrap().file_name()).collect::<Vec<_>>()
+    };
+    let before = files(home);
+    for (path, mode, what, seen) in [
+        (&log, 0o644, "the event log", json!("Late")),
+        (&events, 0o755, "the event logs", Value::Null),
+    ] {
+        let allow = |mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        // Without the other log, only the file that cannot be read may hold a Buddy.
+        let other = events.join(format!("{B}.jsonl"));
+        let away = home.join("away");
+        fs::rename(&other, &away).unwrap();
+        allow(0o000);
+        let hatch = run(home, &["hatch", "Other"]);
+        let left = names();
+        allow(mode);
+        fs::rename(&away, &other).unwrap();
+        assert_eq!(hatch.status.code(), Some(1));
+        assert!(hatch.stdout.is_empty());
+        let errors = String::from_utf8(hatch.stderr).unwrap();
+        assert!(
+            errors.starts_with(&format!("buddy hatch: cannot read {what}")),
+            "{errors}"
+        );
+        assert_eq!(errors.lines().count(), 1, "{errors}");
+        assert_eq!(left.len(), 2, "{left:?}");
+        assert_eq!(files(home), before);
+
+        // The status shows what it has.
+        allow(0o000);
+        let output = run(home, &["status", "--json"]);
+        allow(mode);
+        assert!(output.status.success());
+        let errors = String::from_utf8(output.stderr).unwrap();
+        let start = format!("buddy status: incomplete, cannot read {what}");
+        assert!(errors.starts_with(&start), "{errors}");
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(answer["buddy"]["name"], seen);
+    }
+    assert_eq!(name(home), "Momo");
+}
+
+#[test]
 fn a_buddy_from_another_device_is_adopted_without_writing() {
     let home = home(&[(A, &[hatched(A, "1", AT, "Momo")])]);
     let before = files(home.path());
