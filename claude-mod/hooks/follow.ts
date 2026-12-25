@@ -3,6 +3,7 @@
 import type { EngineInterface } from 'claude-code'
 
 import { cells } from './cells'
+import type { Choice } from './choices'
 import type { Size } from './mosaic'
 import { sessionId } from './session'
 import { type Level, Lines, type News, type Picture } from './stream'
@@ -88,15 +89,11 @@ export type Stage = {
   /** The ID of the user's own pet. If empty, `buddy frames` decides, see `species`. */
   ownPet: string
   isFollowing: boolean
-  isBandOff: boolean
-  /** The stored choice as this session last read or wrote it. */
-  wasBandOff: boolean
-  isWatchingBand: boolean
-  isReadingBand: boolean
-  /** How often `/pet-band` was used here, to tell that a look began before the latest choice. */
-  bandToggles: number
-  /** Choices that are being saved. */
-  bandSaves: number
+  /** Whether the band is hidden, on every surface. */
+  band: Choice
+  /** Whether the picture in the band of terminals is hidden. The one line of text stays. */
+  bandPicture: Choice
+  isWatchingChoices: boolean
   pet: Pet
   /** The band has said for long enough that the program is missing. */
   isMissingTold: boolean

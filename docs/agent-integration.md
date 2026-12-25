@@ -465,7 +465,7 @@ claude plugin marketplace add JinyangWang27/buddy
 claude plugin install buddy@buddy
 ```
 
-Removing a marketplace uninstalls its plugins and deletes what they saved, here whether the pet is hidden. Buddy's own data is not touched.
+Removing a marketplace uninstalls its plugins and deletes what they saved, here whether the band or its picture is hidden. Buddy's own data is not touched.
 
 Then type `/reload-plugins` in sessions that are open, or start them again. Update the binary too. A newer binary with an older mod works, and so does the other way round, but each then shows only what both know.
 
@@ -475,6 +475,7 @@ Then type `/reload-plugins` in sessions that are open, or start them again. Upda
 | Side pane, with `/pet` | The same at double size if there is room, and the level with the XP. Fullscreen terminals from 110 columns dock it beside the chat, others place it above the prompt. |
 
 - `/pet-band` hides the band or shows it again. Later sessions keep the choice, and sessions that already run follow within about three seconds.
+- `/pet-picture` hides only the picture above the prompt in terminals, or shows it again, and holds for other sessions in the same way. The band is then the one line of text it also has without room: the name, how many sessions wait, have finished and work, the level and the button. Which sessions these are is no longer listed there, but still in the pane. The desktop app, VS Code, mobile apps and the pane stay as they are. While `/pet-band` hides the whole band, the choice is saved and counts once the band is back.
 - The band becomes one line of text when the pet and 12 columns of text beside it do not fit. For a species that is below 8 rows or 34 columns. [Your own pet](#your-own-pet) takes 10 rows if there is room, else 8, and as many columns as its shape needs at that height. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
 - VS Code and mobile apps get one line of text.
 - The desktop app gets the same line, with [the pet as a picture](#the-desktop-app) to its left. In the pane, a larger one stands above the text.
@@ -506,7 +507,7 @@ The band shows the [level](progression.md) and a bar of the way to the next one,
 - In the pane, it takes the rows below the bottles and the button. If they need all of them, it is left out.
 - On the desktop app, VS Code and mobile apps, the pane has a progress bar in place of the characters. This has not been tried there.
 - When the level rises, `Level 7!` stands in its place for ten seconds, in the color for success. Bottles and the waving pet stay as they are. See [the moment](progression.md#where-it-shows).
-- `/pet-band` hides it with the band.
+- `/pet-band` hides it with the band. `/pet-picture` leaves it in the line of text.
 
 ### Open a bottle
 
@@ -581,9 +582,9 @@ Without `--species` and a [pet of your own](#your-own-pet), the frames show the 
 
 ### What the mod reads
 
-The mod reads the stream, the answers of [`buddy open`](#open-from-a-program), the ID of its session, its three options, its own stored choice about the band and `HOME`. It does not read prompts, messages, tool calls, files (also not those of a pet) or the event logs, and it uses no network. If [sync](sync.md#syncing-by-itself) is set up, `buddy frames` and `buddy open` start syncs, which do.
+The mod reads the stream, the answers of [`buddy open`](#open-from-a-program), the ID of its session, its three options, its own stored choices about the band and its picture, and `HOME`. It does not read prompts, messages, tool calls, files (also not those of a pet) or the event logs, and it uses no network. If [sync](sync.md#syncing-by-itself) is set up, `buddy frames` and `buddy open` start syncs, which do.
 
-The model never sees the pet or the text of a bottle. After a command, its next request holds the name of the command, and for `/pet` and `/pet-band` also the answer.
+The model never sees the pet or the text of a bottle. After a command, its next request holds the name of the command, and for `/pet`, `/pet-band` and `/pet-picture` also the answer.
 
 ### Lifecycle
 
@@ -592,6 +593,7 @@ The model never sees the pet or the text of a bottle. After a command, its next 
 - If the child ends, cannot start, does not send a stream of version 1, or has not sent a picture and the state ten seconds after it started, a line of text says so. If there is no binary, the band says it for one minute and then shows nothing until Claude Code is started again, also after `/clear` or `/resume`, while `/pet` goes on saying why. The mod tries again after one second, then after twice as long each time, up to a minute.
 - The child [ends with its session](architecture.md#the-stream), also when Claude Code is killed.
 - When `/clear`, `/resume` or a branch puts another session in place of this one, the mod starts the child again with the new ID. The previous session is then one like any other, so its finished bottle appears.
+- With the picture hidden by `/pet-picture`, the child runs on, because the pane and the desktop app may need its pictures at any time. The band then gets no mosaic, no image and no repaint, and is redrawn only for news.
 - When repaints are refused because the drawing is off screen, the mod soon tries only one in eight. The same goes for finding out whether the terminal shows images.
 - A binary from before `--pet` exits when a pet is set, which ends in the line about being up to date. Without a pet in the option, old and new versions of both work together. A binary from before it looked for a single pet shows the species then. A binary from before `--from` is started again without it and lists the session's own finished bottle. With a binary from before `level`, no level is shown, and a mod from before it skips the message. A binary from before `buddy open` still shows the pet, and opening asks whether it is up to date.
 - `buddy open` runs only when asked, once at a time, with the program that sends the stream. The mod stops it after ten seconds.
@@ -607,7 +609,7 @@ The model never sees the pet or the text of a bottle. After a command, its next 
 
 Detect conflicting shortcuts and leave them intact.
 
-The mod's commands are `/pet`, `/pet-open` and `/pet-band`. It does not register `/buddy`. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback. Test a missing host and connection loss. A broken adapter must leave standalone use available.
+The mod's commands are `/pet`, `/pet-open`, `/pet-band` and `/pet-picture`. It does not register `/buddy`. Document the verified invocation and tested host version for each adapter. Always provide a shell fallback. Test a missing host and connection loss. A broken adapter must leave standalone use available.
 
 ### MCP and workspace grants
 
