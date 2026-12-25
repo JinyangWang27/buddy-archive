@@ -34,8 +34,10 @@ impl Counts {
         let mut opened = HashSet::new();
         for event in in_order(logs) {
             if let Kind::Opened { bottle } = &event.kind {
-                // It may come before its bottle, and it is no step of the session it names.
+                // It may come before its bottle.
                 opened.insert(bottle.as_str());
+            }
+            if !event.kind.is_of_session() {
                 continue;
             }
             let previous = last.insert((&event.device, &event.host, &event.session), &event.kind);
@@ -200,6 +202,20 @@ mod tests {
         assert_eq!(counts(&[Working, opened("0")]), (0, 0, 0));
         assert_eq!(counts(&[Finished, opened("0"), opened("1")]), (1, 0, 1));
         assert_eq!(counts(&[opened("0")]), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_hatch_earns_nothing_and_stands_between_no_events() {
+        use Kind::{Finished, NeedsYou, Working};
+        let hatched = Kind::Hatched {
+            buddy: "b".into(),
+            name: "Levey".into(),
+            species: "sprout".into(),
+        };
+        assert_eq!(counts(std::slice::from_ref(&hatched)), (0, 0, 0));
+        let kinds = [Finished, hatched.clone(), Finished, opened("1")];
+        assert_eq!(counts(&kinds), (1, 0, 0));
+        assert_eq!(counts(&[NeedsYou, hatched, Working]), (0, 1, 0));
     }
 
     #[test]

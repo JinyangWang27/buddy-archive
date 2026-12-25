@@ -10,6 +10,8 @@ Buddy is a triage tool for people who run several coding agents at once, and it 
 - `buddy connect claude` and `buddy connect codex` add the hooks to the settings of Claude Code and Codex after they showed them and asked. `buddy disconnect` removes them. No live session of Claude Code has run entries written this way yet.
 - `buddy hook codex` does the same for Codex sessions. Tried live with Codex CLI 0.180.0 on macOS.
 - `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
+- `buddy hatch [NAME] --species ember` gives your Buddy its name and species, once. Your other devices get the same Buddy [when they sync](docs/decisions/011-identity-from-the-event-logs.md).
+- `buddy status` prints who your Buddy is, where it hatched and its level. The views do not show its name and species yet.
 - `buddy level` prints the level of your Buddy. It earns [XP](docs/progression.md) when an agent finishes a turn, when you answer one that waits and when you open a bottle. `buddy watch` and the pet inside Claude Code show it too, and tell when it rises.
 - `buddy device-name` prints the name of this device in a bottle's text, and `buddy device-name <NAME>` sets it. Buddy never records the host name.
 - Buddy exchanges events with your other devices through a private git repository. Set it up once with `buddy sync git <URL>`, then it syncs by itself. Tried with a private repository on GitHub and two Macs.

@@ -8,7 +8,9 @@ mod entries;
 mod events;
 mod frames;
 mod git;
+mod hatch;
 mod hook;
+mod identity;
 mod json;
 mod level;
 mod open;
@@ -42,7 +44,7 @@ struct Cli {
 enum Command {
     /// Watch your Buddy on the beach. Press Enter to open a bottle and q, Esc or Ctrl-C to leave.
     Watch {
-        // shortcut: read this from storage once `buddy hatch` exists
+        // shortcut: the views do not show the species of the hatched Buddy yet
         #[arg(long, value_enum, default_value_t = Species::Sprout)]
         species: Species,
         /// Leave when no agent session is left beside it. The strip runs this.
@@ -70,6 +72,20 @@ enum Command {
         /// The Claude Code session that shows the stream. Its own finished bottle is left out.
         #[arg(long, value_name = "ID", value_parser = id)]
         from: Option<String>,
+    },
+    /// Hatch your Buddy. If there is one already, here or on a device that has synced, it stays as it is.
+    Hatch {
+        /// 1 to 32 characters.
+        #[arg(value_name = "NAME", value_parser = store::parse_name, default_value = hatch::DEFAULT_NAME)]
+        name: String,
+        #[arg(long, value_enum, default_value_t = Species::Sprout)]
+        species: Species,
+    },
+    /// Print who your Buddy is, when and where it hatched, and its level.
+    Status {
+        /// Print one JSON object instead.
+        #[arg(long)]
+        json: bool,
     },
     /// Print the level of your Buddy and what earned it, worked out from the event logs.
     Level {
@@ -206,6 +222,20 @@ fn main() -> io::Result<()> {
         }
         Command::Frames { species, pet, from } => {
             frames::run(species, pet.as_deref(), from.as_deref())
+        }
+        Command::Hatch { name, species } => {
+            if let Err(e) = hatch::hatch(&name, species) {
+                let _ = writeln!(io::stderr(), "buddy hatch: {e}");
+                process::exit(1);
+            }
+            Ok(())
+        }
+        Command::Status { json } => {
+            if let Err(e) = hatch::status(json) {
+                let _ = writeln!(io::stderr(), "buddy status: {e}");
+                process::exit(1);
+            }
+            Ok(())
         }
         Command::Level { json } => {
             if let Err(e) = level::run(json) {

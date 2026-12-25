@@ -5,7 +5,7 @@ use clap::ValueEnum;
 type Rgb = [f32; 3];
 
 /// One species for each of the five elements.
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
 pub enum Species {
     /// Metal: a little bell with a golden ring
     Glint,
@@ -51,6 +51,16 @@ impl Look {
 }
 
 impl Species {
+    /// Its name on the command line and in the logs. It must never change.
+    pub fn key(self) -> String {
+        self.to_possible_value()
+            .map_or_else(String::new, |value| value.get_name().into())
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::from_str(key, false).ok()
+    }
+
     pub fn look(self) -> &'static Look {
         match self {
             Self::Glint => &GLINT,
@@ -210,6 +220,18 @@ const PEBBLE: Look = Look {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keys_in_the_logs_stay_as_they_are() {
+        let keys = Species::value_variants()
+            .iter()
+            .map(|species| species.key());
+        let expected = ["glint", "sprout", "ripple", "ember", "pebble"];
+        assert!(keys.eq(expected));
+        for key in expected {
+            assert_eq!(Species::from_key(key).unwrap().key(), key);
+        }
+    }
 
     #[test]
     fn every_picture_is_complete() {

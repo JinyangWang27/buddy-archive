@@ -325,6 +325,64 @@ fn a_bottle_reaches_the_other_device_and_opening_it_there_clears_it_here() {
 }
 
 #[test]
+fn two_devices_agree_on_the_earlier_buddy_after_a_sync() {
+    let world = World::new();
+    let (a, b, c) = (world.device("a"), world.device("b"), world.device("c"));
+    let buddy = |device: &Device| -> Value {
+        let answer: Value = serde_json::from_str(&device.ok(&["status", "--json"])).unwrap();
+        answer["buddy"].clone()
+    };
+    a.ok(&["hatch", "Early", "--species", "pebble"]);
+    // The next one hatches later by the clock too.
+    thread::sleep(Duration::from_millis(5));
+    b.ok(&["hatch", "Late"]);
+    let mut early = buddy(&a);
+    assert_eq!(buddy(&b)["name"], "Late");
+
+    a.set_up();
+    b.set_up();
+    a.ok(&["sync"]);
+    // The later hatch is on both devices and counts for nothing.
+    assert_eq!(a.events(&b.id())[0]["name"], "Late");
+    for device in [&a, &b] {
+        assert_eq!(buddy(device), early);
+    }
+
+    // A device that never hatched one has it too, and hatching there writes nothing.
+    c.set_up();
+    assert_eq!(buddy(&c), early);
+    let said = c.ok(&["hatch", "Third"]);
+    assert!(
+        said.starts_with("Early the pebble is already here"),
+        "{said}"
+    );
+    assert!(c.log(&c.id()).is_none());
+
+    // The device appears under its new name everywhere, and nothing else changes.
+    a.ok(&["device-name", "studio"]);
+    a.ok(&["sync"]);
+    b.ok(&["sync"]);
+    early["hatched_on"] = "studio".into();
+    assert_eq!(buddy(&a), early);
+    assert_eq!(buddy(&b), early);
+}
+
+#[test]
+fn a_hatch_is_sent_by_itself() {
+    let world = World::new();
+    let a = world.device("a");
+    a.set_up();
+    a.ok(&["hatch", "Momo"]);
+    wait_until("the hatch arrives", || {
+        let branch = a.branch();
+        world.branches().contains(&branch)
+            && world
+                .on_remote(&["show", &format!("{branch}:events.jsonl")], b"")
+                .contains("Momo")
+    });
+}
+
+#[test]
 fn what_leaves_has_the_current_name_a_fixed_identity_and_one_file() {
     let world = World::new();
     let a = world.device("a");
