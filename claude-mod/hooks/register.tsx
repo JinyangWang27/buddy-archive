@@ -2,7 +2,18 @@ import type { Elements, EngineInterface, Register, RenderSurface } from 'claude-
 
 import { readBand, toggleBand, watchBand } from './band'
 import { bandSizes, cells, desktopBandSize, desktopPaneSize, paneSize } from './cells'
-import { KEY, PANE, PROBE, type Stage, desktopPicture, follow, followSession, imageOf, repaintSoon } from './follow'
+import {
+  KEY,
+  PANE,
+  PROBE,
+  type Stage,
+  desktopPicture,
+  follow,
+  followSession,
+  imageOf,
+  repaintSoon,
+  retitle,
+} from './follow'
 import type { Size } from './mosaic'
 import { openNext } from './open'
 import type { Level, Picture } from './stream'
@@ -181,7 +192,15 @@ export const register: Register = (on, options) => {
     )
   })
 
+  /** The title last asked for from the pane's own drawing. */
+  let askedTitle: string | null = null
   on('ui.render', { component: 'Pane', requestId: PANE },  ($, e) => {
+    // A pane that waited for room when the name changed still has its old title. Asked once for each.
+    const title = nameOf(stage.pet)
+    if (e.props.title !== title && askedTitle !== title) {
+      askedTitle = title
+      void retitle($, stage)
+    }
     const wasImage = sites.get(e.requestId)?.isImage
     if (e.surface === 'terminal') sites.delete(e.requestId)
     const { pet: now, picture } = stage

@@ -270,7 +270,7 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
 }
 
 /** Gives the pane the name of the Buddy if it is open. */
-async function retitle($: EngineInterface, stage: Stage): Promise<void> {
+export async function retitle($: EngineInterface, stage: Stage): Promise<void> {
   try {
     const pane = (await $.ui.panes()).find(({ id }) => id === PANE)
     const title = nameOf(stage.pet)

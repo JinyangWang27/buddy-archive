@@ -863,6 +863,14 @@ describe('the hatched Buddy', () => {
     latest().write(buddyLine('Kiki'))
     await clock.settle()
     expect(titles).toHaveLength(3)
+    // Once it has room, its own drawing asks for the new name, once.
+    pane.isPlaced = true
+    for (let i = 0; i < 2; i++) {
+      const shown = await $.ui.mount({ ...PANE, props: { ...PANE.props, title: 'Buddy' } })
+      await clock.settle()
+      expect(titles).toEqual(['Early', 'Momo', 'Buddy', 'Kiki'])
+      await shown.unmount()
+    }
   })
 
   test('has a name that gives way to the news', SLOW, async ($, on) => {
