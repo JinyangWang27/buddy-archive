@@ -20,6 +20,7 @@ const LOCAL: Duration = Duration::from_secs(30);
 /// How long a command may take that talks to the remote.
 const NETWORK: Duration = Duration::from_secs(120);
 /// How long killed processes may take to vanish. Usually milliseconds, and longer on a busy machine.
+#[cfg(unix)]
 const VANISH: Duration = Duration::from_secs(5);
 /// Longest answer of a command that prints no log.
 const ANSWER: u64 = 1024 * 1024;
@@ -487,7 +488,11 @@ mod tests {
             "ssh://git@[::1]:22/buddy.git",
             "git@github.com:someone/buddy-events.git",
             "file:///tmp/a.git",
+            // Windows puts a drive in front of it, and allows no colon in a name.
+            #[cfg(unix)]
             "/tmp/a::b.git",
+            #[cfg(windows)]
+            r"C:\tmp\a.git",
         ] {
             assert_eq!(parse_url(url).as_deref(), Ok(url));
         }

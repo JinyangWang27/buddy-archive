@@ -1,5 +1,8 @@
 //! Runs the real binary the way Claude Code and Codex run hooks.
 
+#[cfg(unix)]
+mod executable;
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -7,6 +10,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
+
+#[cfg(unix)]
+use executable::write_script;
 
 const SECRET: &str = "do not store this";
 /// The variables that decide about the pane.
@@ -476,13 +482,16 @@ const REX: [(&str, &str); 2] = [
     ("REX_BLOCK", BLOCK),
     ("REX_SERVER", "unix:///tmp/rex/server.sock"),
 ];
+#[cfg(unix)]
 const TMUX: [(&str, &str); 2] = [("TMUX_PANE", "%12"), ("TMUX", "/tmp/tmux/default,77,0")];
 const SURFACE: &str = "00000000-0000-4000-8000-0000000000AB";
 const CMUX: [(&str, &str); 2] = [
     ("CMUX_SURFACE_ID", SURFACE),
     ("CMUX_SOCKET_PATH", "/tmp/cmux/cmux.sock"),
 ];
+#[cfg(unix)]
 const IN_TMUX: [(&str, &str); 1] = [("TERM_PROGRAM", "tmux")];
+#[cfg(unix)]
 const IN_CMUX: [(&str, &str); 1] = [("TERM_PROGRAM", "ghostty")];
 
 fn stop_in(terminal: &[(&str, &str)], home: &Path) -> String {
@@ -490,6 +499,8 @@ fn stop_in(terminal: &[(&str, &str)], home: &Path) -> String {
     hook_in(terminal, home, &["claude"], input.to_string().as_bytes())
 }
 
+// The sockets of tmux and cmux exist only there.
+#[cfg(unix)]
 #[test]
 fn the_pane_is_recorded_outside_the_synced_log() {
     let rex = json!([{
@@ -568,7 +579,6 @@ fn a_pane_that_cannot_be_recorded_does_not_cost_the_event() {
 /// reports `terminal` for the process that started it.
 #[cfg(unix)]
 fn codex_stop_below(terminal: &str, vars: &[(&str, &str)], home: &TempDir) {
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
 
     let bin = tempdir().unwrap();
@@ -576,8 +586,7 @@ fn codex_stop_below(terminal: &str, vars: &[(&str, &str)], home: &TempDir) {
     // The hook started `ps`, so it is the parent. Its own parent is made up.
     let script =
         format!("#!/bin/sh\necho \"1 0 ??\"\necho \"$PPID 4242 ??\"\necho \"4242 1 {terminal}\"\n");
-    fs::write(&ps, script).unwrap();
-    fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&ps, &script);
     // macOS takes up to half a second for the first start of a new script, which is all the time the
     // hook gives `ps`. The second start takes a hundredth of a second.
     Command::new(&ps).output().unwrap();

@@ -4,13 +4,17 @@ Choose a small outcome from the [roadmap](docs/roadmap.md). Describe how a user 
 
 For documentation changes, check relative links, command spelling and consistency across the specs. Clearly distinguish planned behavior from released features.
 
-Once the Cargo package exists, run the following for Rust changes.
+Run the following for Rust changes.
 
 ```sh
 cargo fmt --all -- --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo test --all-features
 ```
+
+[CI](.github/workflows/ci.yml) runs these three on Linux, macOS and Windows for every pull request and every push to `main`, with the current stable Rust. The job for Windows may fail without failing the run, because [Windows is not supported yet](README.md#platforms).
+
+CI has no live terminal program, no Rex, tmux or cmux, no Claude Code and no Codex. The tests use stand-ins for them. A test that needs something only one system has carries a `cfg` for it. The checks for `claude-mod/` below are not in CI, so run them yourself.
 
 For changes to `claude-mod/`, run these with a current Claude Code. The tests take up to a minute and a half.
 

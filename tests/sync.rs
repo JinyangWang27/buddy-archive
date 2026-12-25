@@ -1,11 +1,17 @@
 //! Runs the real binary with real git against repositories in temporary directories.
 
+#[cfg(unix)]
+mod executable;
+
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
+#[cfg(unix)]
+use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+#[cfg(unix)]
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Mutex, PoisonError};
 use std::thread;
@@ -13,6 +19,9 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
+
+#[cfg(unix)]
+use executable::write_script;
 
 const OTHER: &str = "00000000-0000-4000-8000-00000000000b";
 
@@ -656,7 +665,12 @@ fn remotes_and_push_settings_of_the_user_send_nothing_elsewhere() {
     text += "[push]\ndefault = matching\nfollowTags = true\ngpgSign = true\npushOption = x\n";
     // Rewriting an address is the user's choice and keeps working.
     let remote = world.remote();
-    text += &format!("[url \"{}\"]\ninsteadOf = ssh://events\n", remote.display());
+    let target = remote.to_str().unwrap();
+    text += &format!("[url \"{target}\"]\ninsteadOf = ssh://events\n");
+    // Git reads a backslash as the start of an escape.
+    if cfg!(windows) {
+        text = text.replace('\\', "/");
+    }
     fs::write(&config, text).unwrap();
     let sync = |device: &Device, args: &[&str]| {
         let mut command = device.command(args);
@@ -686,6 +700,7 @@ fn remotes_and_push_settings_of_the_user_send_nothing_elsewhere() {
 }
 
 /// A web server on this machine that lets nobody in. Returns its address and the logins it is sent.
+#[cfg(unix)]
 fn closed_server() -> (String, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/", listener.local_addr().unwrap());
@@ -712,9 +727,7 @@ fn closed_server() -> (String, Receiver<String>) {
 
 #[cfg(unix)]
 fn script(path: &Path, text: &str) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::write(path, format!("#!/bin/sh\n{text}\n")).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(path, &format!("#!/bin/sh\n{text}\n"));
 }
 
 #[cfg(unix)]
@@ -1021,6 +1034,7 @@ impl Device<'_> {
     }
 
     /// Makes it look as if this many attempts had failed, the last one now.
+    #[cfg(unix)]
     fn pretend_failures(&self, count: u64) {
         let mut record = self.record();
         record["failures"] = json!(count);
@@ -1031,6 +1045,7 @@ impl Device<'_> {
 
     /// Makes the last attempt look this much older. This stands in for the time that passes, so that
     /// Buddy needs no setting for its intervals.
+    #[cfg(unix)]
     fn age(&self, seconds: u64) {
         let mut record = self.record();
         record["attempt"] = json!(record["attempt"].as_u64().unwrap() - seconds * 1000);
@@ -1051,6 +1066,31 @@ fn an_event_is_sent_by_itself_and_so_is_the_next_one() {
     }
     a.settle();
     assert!(a.ok(&["sync"]).contains("log was unchanged"));
+}
+
+#[test]
+fn a_hook_ends_at_once_while_a_remote_says_nothing() {
+    let world = World::new();
+    let a = world.device("a");
+    a.hook("before");
+    // Takes connections, and git waits for the first word. It gives up once this is dropped.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}/events.git", silent.local_addr().unwrap());
+    let setup = json!({"transport": "git", "url": url});
+    fs::write(a.home.join("sync.json"), setup.to_string()).unwrap();
+    let start = Instant::now();
+    let file = a.home.join("sync.json");
+    let _give_up = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(8));
+        // Without a setup, nothing tries again.
+        let _ = fs::remove_file(file);
+        drop(silent);
+    });
+    // Returns once both pipes of the hook are closed, also by whatever it started.
+    a.hook("web");
+    let took = start.elapsed();
+    wait_until("a sync", || is_syncing(&a.home));
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
 #[cfg(unix)]
@@ -1104,11 +1144,13 @@ fn requests_during_a_sync_make_exactly_one_more_follow() {
 }
 
 /// What `buddy frames` says about the bottles, for as long as this lives.
+#[cfg(unix)]
 struct Stream {
     child: Child,
     states: Receiver<String>,
 }
 
+#[cfg(unix)]
 impl Drop for Stream {
     fn drop(&mut self) {
         let _ = self.child.kill();
@@ -1116,6 +1158,7 @@ impl Drop for Stream {
     }
 }
 
+#[cfg(unix)]
 impl Stream {
     fn start(device: &Device) -> Self {
         let mut child = spawn(&mut device.command(&["frames"]));

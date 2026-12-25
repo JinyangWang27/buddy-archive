@@ -74,7 +74,7 @@ Introduce a trait where substitution or testing needs one. There are two, `Trans
 
 ## Data directory
 
-`BUDDY_HOME` if set. Otherwise `~/Library/Application Support/buddy` on macOS, and `$XDG_DATA_HOME/buddy` or `~/.local/share/buddy` elsewhere.
+`BUDDY_HOME` if set. Otherwise `~/Library/Application Support/buddy` on macOS, `%LOCALAPPDATA%\buddy` on Windows, and `$XDG_DATA_HOME/buddy` or `~/.local/share/buddy` elsewhere.
 
 | Path | Content | Leaves the device |
 | --- | --- | --- |
@@ -98,6 +98,23 @@ Introduce a trait where substitution or testing needs one. There are two, `Trans
 An append is a single write to a file opened in append mode, so lines from concurrent hooks stay whole. If an earlier write was cut off, the next one starts on a new line. [Decision 004](decisions/004-event-logs.md) records the merge rules.
 
 `panes.json` is replaced as a whole, so readers never see a part. A hook waits at most about 0.2 seconds each time it takes the lock, and an error there never costs the event. A damaged file counts as empty. The same goes for `strips.json`, which hooks never touch themselves.
+
+## Windows
+
+Windows is not a supported platform. Buddy compiles there with Rust 1.101 or later, and CI runs the tests that need no Unix terminal, signals or shell scripts.
+
+| Part | State |
+| --- | --- |
+| Hook, event log, locks, hatch, level | Tested in CI |
+| Sync with git | Tested in CI, also that a hook does not wait for it. A command that is given up ends, but not what it started, such as git's helper for https. That needs a job object. |
+| `buddy connect claude` | Tested in CI through Git Bash. Without Git for Windows, Claude Code uses PowerShell, where the entries fail. That needs entries without a shell. |
+| `buddy connect codex` | Refuses. It needs a command for the shell that Codex uses there. |
+| `buddy frames` | Tested in CI only that it starts and ends with its reader. It does not notice the end of its parent. |
+| `buddy watch` | Compiles, never tried in a terminal. Its tests need a Unix one. |
+| Time of day and journal | Always noon, and the days of UTC. Windows has no time zone files, so Buddy would have to bring them. |
+| Jump and strip | None. Buddy knows no terminal program there. |
+| The pane of a Codex session | None. Nobody looks into other processes there. |
+| The mod | Never tried |
 
 ## The live view
 

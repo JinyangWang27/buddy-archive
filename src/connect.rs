@@ -141,10 +141,19 @@ impl Host {
     /// What is left to the user after the change.
     fn next_steps(self, changes: &[Change]) -> Vec<&'static str> {
         match self {
-            Self::Claude => vec![
-                "Claude Code sessions that are already open may keep their old hooks until you restart \
-                 them or open /hooks in them once.",
-            ],
+            Self::Claude => {
+                let mut steps = vec![
+                    "Claude Code sessions that are already open may keep their old hooks until you \
+                     restart them or open /hooks in them once.",
+                ];
+                if cfg!(windows) && !changes.iter().all(|c| matches!(c, Change::Remove { .. })) {
+                    steps.push(
+                        "These entries need Git Bash, which Claude Code uses for hooks if Git for \
+                         Windows is installed. They do not work in PowerShell.",
+                    );
+                }
+                steps
+            }
             Self::Codex => {
                 let mut steps = Vec::new();
                 if !changes.iter().all(|c| matches!(c, Change::Remove { .. })) {
@@ -179,6 +188,11 @@ pub struct Request {
 
 pub fn connect(request: &Request) -> io::Result<()> {
     let host = request.host.name();
+    if cfg!(windows) && matches!(request.host, Host::Codex) {
+        return Err(io::Error::other(
+            "Buddy has no entries for Codex on Windows yet. Its own are for a Unix shell",
+        ));
+    }
     // As it was started, so that a link that survives updates stays in the path. Linux resolves it.
     let program = path::absolute(env::current_exe()?)?;
     let program = program

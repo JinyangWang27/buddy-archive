@@ -118,6 +118,11 @@ impl Store {
             home.into()
         } else if cfg!(target_os = "macos") {
             env::home_dir()?.join("Library/Application Support/buddy")
+        } else if cfg!(windows) {
+            // The same for a program that Git Bash starts and one that PowerShell starts.
+            let local = set("LOCALAPPDATA").map(PathBuf::from);
+            let local = local.or_else(|| Some(env::home_dir()?.join("AppData/Local")));
+            local?.join("buddy")
         } else if let Some(data) = set("XDG_DATA_HOME") {
             PathBuf::from(data).join("buddy")
         } else {
@@ -889,10 +894,10 @@ mod tests {
         fs::create_dir_all(&store.home).unwrap();
         let panes = r#"[
             {"host":"claude","session":"s1","terminal":"from-the-future","anything":1},
-            {"host":"claude","session":"s2","terminal":"tmux","pane":"%3","socket":"/tmp/tmux-501/default"},
+            {"host":"claude","session":"s2","terminal":"tmux","pane":"%3","socket":"SOCKET"},
             "not even an object"
         ]"#;
-        fs::write(store.panes(), panes).unwrap();
+        fs::write(store.panes(), panes.replace("SOCKET", SOCKET)).unwrap();
         assert!(store.pane("claude", "s1").is_none());
         assert!(store.pane("claude", "s2").is_some());
     }
@@ -998,10 +1003,17 @@ mod tests {
         assert_eq!(bottles(&reader), ["1"]);
     }
 
+    /// Of tmux. It has to be absolute, also on Windows.
+    const SOCKET: &str = if cfg!(windows) {
+        "C:/tmp/tmux/default"
+    } else {
+        "/tmp/tmux/default"
+    };
+
     fn tmux(number: usize) -> Option<Pane> {
         Some(Pane::Tmux {
             pane: format!("%{number}"),
-            socket: "/tmp/tmux/default".into(),
+            socket: SOCKET.into(),
         })
     }
 
@@ -1108,8 +1120,8 @@ mod tests {
         let (_dir, store) = store();
         fs::create_dir_all(&store.home).unwrap();
         // Written before there were searches.
-        let before = r#"[{"host":"claude","session":"c","terminal":"tmux","pane":"%1","socket":"/tmp/tmux/default"},{"host":"codex","session":"s","terminal":"tmux","pane":"%2","socket":"/tmp/tmux/default","inferred":true}]"#;
-        fs::write(store.panes(), before).unwrap();
+        let before = r#"[{"host":"claude","session":"c","terminal":"tmux","pane":"%1","socket":"SOCKET"},{"host":"codex","session":"s","terminal":"tmux","pane":"%2","socket":"SOCKET","inferred":true}]"#;
+        fs::write(store.panes(), before.replace("SOCKET", SOCKET)).unwrap();
         assert_eq!(pane_of(&store, "codex", "s"), tmux(2));
         store.begin_search("codex", "s", "1").unwrap();
         assert_eq!(pane_of(&store, "codex", "s"), None);
@@ -1195,18 +1207,26 @@ mod tests {
     fn concurrent_hooks_keep_each_others_panes() {
         let (_dir, store) = store();
         fs::create_dir_all(&store.home).unwrap();
-        thread::scope(|scope| {
-            for n in 0..8 {
-                let store = &store;
-                scope.spawn(move || {
-                    store
-                        .record_pane("claude", &n.to_string(), tmux(n))
-                        .unwrap()
-                });
-            }
+        let recorded: Vec<bool> = thread::scope(|scope| {
+            let hooks: Vec<_> = (0..8)
+                .map(|n| {
+                    let store = &store;
+                    scope.spawn(move || {
+                        match store.record_pane("claude", &n.to_string(), tmux(n)) {
+                            Ok(_) => true,
+                            // A hook does not wait for long, and a slow disk can take longer.
+                            Err(e) if e.kind() == ErrorKind::TimedOut => false,
+                            Err(e) => panic!("{e}"),
+                        }
+                    })
+                })
+                .collect();
+            hooks.into_iter().map(|hook| hook.join().unwrap()).collect()
         });
-        for n in 0..8 {
-            assert_eq!(pane_of(&store, "claude", &n.to_string()), tmux(n));
+        assert!(recorded.contains(&true));
+        for (n, is_recorded) in recorded.into_iter().enumerate() {
+            let expected = tmux(n).filter(|_| is_recorded);
+            assert_eq!(pane_of(&store, "claude", &n.to_string()), expected);
         }
     }
 

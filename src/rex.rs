@@ -238,8 +238,8 @@ mod tests {
     #[test]
     fn only_an_absolute_home_names_the_known_place() {
         assert_eq!(
-            known_place_in("/home/pat".into()),
-            Some(PathBuf::from("/home/pat").join(IN_HOME))
+            known_place_in(env::temp_dir()),
+            Some(env::temp_dir().join(IN_HOME))
         );
         for relative in ["", ".", "home/pat", "../pat"] {
             assert_eq!(known_place_in(relative.into()), None, "{relative:?}");
