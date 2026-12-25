@@ -2,7 +2,7 @@ import type { On, ProcessSpawnResult } from 'claude-code'
 import type { Engine, FoundElement } from 'claude-code/testing'
 import { describe, expect, mock, test } from 'claude-code/testing'
 
-import { bandSizes, cells, fit, paneSize } from '../hooks/cells'
+import { bandSizes, cells, desktopBandSizes, desktopSource, fit, paneSize } from '../hooks/cells'
 import { parse } from '../hooks/open'
 import { Lines, type Picture } from '../hooks/stream'
 import { ANSWERS, CALM, HATCHED, NO_ANSWER, NO_PET, ODD_ANSWER, OWN_PET, WAITING } from './recorded'
@@ -506,9 +506,16 @@ describe('the desktop app', () => {
   const imageIn = async (ui: Drawing) => (await ui.findAll({ type: 'Image' }))[0]
   const sourceIn = async (ui: Drawing) => (await imageIn(ui))?.props.source as Source | undefined
   const bytesIn = (source: Source | undefined) => atob(source?.rgba ?? '').length
+  /** What the app gets for a picture in the stream. */
+  const sharp = (line: string) => {
+    const [message] = new Lines().push(line)
+    if (message?.type !== 'frame') throw new Error('no frame')
+    return desktopSource(message.picture).rgba
+  }
   /** Frames that all differ, of one pixel each. */
   const pixel = (n: number) => btoa(String.fromCharCode(n, 0, 0, 255))
   const frame = (n: number) => `${JSON.stringify({ v: 1, type: 'frame', width: 1, height: 1, pixels: pixel(n) })}\n`
+  const shownPixel = (n: number) => sharp(frame(n))
   const calm = stateLine({ waiting: 0, working: 0, bottles: [] })
   /** Counts the redraws the mod asks for. */
   const counted = (on: On) => {
@@ -527,24 +534,24 @@ describe('the desktop app', () => {
     await clock.settle()
     const calmBand = await $.ui.mount(DESKTOP_BAND)
     const resting = await sourceIn(calmBand)
-    expect(resting?.rgba).toBe(JSON.parse(String(framesOf(CALM).at(-1))).pixels)
+    expect(resting?.rgba).toBe(sharp(String(framesOf(CALM).at(-1))))
     await calmBand.unmount()
 
     latest().write(...WAITING)
     await clock.settle()
     await clock.advance(250)
     for (const [site, size, text] of [
-      [DESKTOP_BAND, { columns: 10, rows: 4 }, LINE],
+      [DESKTOP_BAND, { columns: 15, rows: 6 }, LINE],
       [DESKTOP_PANE, { columns: 30, rows: 12 }, LINE.replace('Buddy: ', '')],
     ] as const) {
       const ui = await $.ui.mount(site)
       expect(await ui.findAll({ type: 'Image' })).toHaveLength(1)
       expect((await imageIn(ui))?.props).toMatchObject({ ...size, key: 'pet', alt: ' ' })
       const source = await sourceIn(ui)
-      expect(source).toMatchObject({ width: 20, height: 16 })
-      expect(bytesIn(source)).toBe(1280)
+      expect(source).toMatchObject({ width: 240, height: 192 })
+      expect(bytesIn(source)).toBe(240 * 192 * 4)
       // The raised arm.
-      expect(source?.rgba).toBe(JSON.parse(String(framesOf(WAITING).at(-1))).pixels)
+      expect(source?.rgba).toBe(sharp(String(framesOf(WAITING).at(-1))))
       expect(source?.rgba).not.toBe(resting?.rgba)
       expect(await wordsOf(ui)).toEqual([text])
       expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
@@ -560,15 +567,62 @@ describe('the desktop app', () => {
     latest().write(...OWN_PET)
     await clock.settle()
     for (const [site, size] of [
-      [DESKTOP_BAND, { columns: 6, rows: 4 }],
+      [DESKTOP_BAND, { columns: 10, rows: 6 }],
       [DESKTOP_PANE, { columns: 19, rows: 12 }],
     ] as const) {
       const ui = await $.ui.mount(site)
       expect((await imageIn(ui))?.props).toMatchObject(size)
       const source = await sourceIn(ui)
-      expect(source).toMatchObject({ width: 32, height: 40 })
-      expect(bytesIn(source)).toBe(32 * 40 * 4)
+      expect(source).toMatchObject({ width: 192, height: 240 })
+      expect(bytesIn(source)).toBe(192 * 240 * 4)
       await ui.unmount()
+    }
+  })
+
+  test('gets small pictures enlarged by a whole factor, once, and large ones as they are', () => {
+    const pictureOf = (width: number, height: number): Picture => {
+      const pixels = Uint8Array.from({ length: width * height * 4 }, (_, i) => i % 251)
+      let bytes = ''
+      for (const byte of pixels) bytes += String.fromCharCode(byte)
+      return { width, height, pixels, rgba: btoa(bytes), isPainted: false }
+    }
+    const small = pictureOf(3, 2)
+    const source = desktopSource(small)
+    expect(source).toMatchObject({ width: 240, height: 160 })
+    const bytes = atob(source.rgba)
+    expect(bytes.length).toBe(240 * 160 * 4)
+    // Both sides of the edges between the squares, and the corners.
+    for (const [x, y, from] of [
+      [0, 0, 0], [79, 79, 0], [80, 79, 1], [159, 0, 1], [160, 0, 2], [239, 79, 2],
+      [0, 80, 3], [79, 159, 3], [80, 80, 4], [239, 159, 5],
+    ] as const) {
+      const at = (y * 240 + x) * 4
+      const pixel = [...bytes.slice(at, at + 4)].map(byte => byte.charCodeAt(0))
+      expect(pixel).toEqual([...small.pixels.subarray(from * 4, from * 4 + 4)])
+    }
+    // The same object, so it was not made again.
+    expect(desktopSource(small)).toBe(source)
+
+    for (const [width, height, factor] of [[20, 16, 12], [32, 40, 6], [100, 120, 2], [100, 121, 1]] as const) {
+      expect(desktopSource(pictureOf(width, height))).toMatchObject({ width: width * factor, height: height * factor })
+    }
+    // About the size of a real pet.
+    const own = pictureOf(178, 194)
+    expect(desktopSource(own)).toEqual({ rgba: own.rgba, width: 178, height: 194 })
+  })
+
+  test('has a larger and a smaller size for the band, in the shape of the pet', () => {
+    for (const [width, height, maxRows, sizes] of [
+      [20, 16, 14, [[15, 6], [10, 4]]],
+      [178, 194, 14, [[11, 6], [7, 4]]],
+      [192, 60, 14, [[24, 4], [16, 3]]],
+      [20, 16, 5, [[13, 5], [10, 4]]],
+      [20, 16, 0, [[3, 1], [3, 1]]],
+    ] as const) {
+      const picture = { width, height, pixels: new Uint8Array(), rgba: '', isPainted: false }
+      expect(desktopBandSizes(picture, maxRows).map(({ columns, rows }) => [columns, rows])).toEqual(
+        sizes.map(size => [...size]),
+      )
     }
   })
 
@@ -594,7 +648,7 @@ describe('the desktop app', () => {
     expect(count.redraws).toBeLessThan(6)
     expect(seen.size).toBeLessThan(5)
     await clock.advance(250)
-    expect((await sourceIn(ui))?.rgba).toBe(pixel(20))
+    expect((await sourceIn(ui))?.rgba).toBe(shownPixel(20))
 
     await clock.advance(1_000)
     count.redraws = 0
@@ -616,14 +670,14 @@ describe('the desktop app', () => {
     await clock.advance(1_000)
     latest().write(frame(1))
     await clock.settle()
-    expect((await sourceIn(ui))?.rgba).toBe(pixel(1))
+    expect((await sourceIn(ui))?.rgba).toBe(shownPixel(1))
     // Right after a picture, a session starts to wait. The pet then stands still.
     latest().write(frame(2), stateLine({ waiting: 1, working: 0, bottles: [] }))
     await clock.settle()
     expect(await wordsOf(ui)).toEqual(['Buddy: 1 waiting for you'])
-    expect((await sourceIn(ui))?.rgba).toBe(pixel(1))
+    expect((await sourceIn(ui))?.rgba).toBe(shownPixel(1))
     await clock.advance(250)
-    expect((await sourceIn(ui))?.rgba).toBe(pixel(2))
+    expect((await sourceIn(ui))?.rgba).toBe(shownPixel(2))
     await ui.unmount()
   })
 
@@ -649,28 +703,32 @@ describe('the desktop app', () => {
     await $.session.start({ ...START, surface: 'desktop' })
     latest().write(...WAITING, levelLine(6, 1610))
     await clock.settle()
-    // The pet and a gap take 12 columns, the line and the button 59, the level 13 or 4.
-    for (const [bodyColumns, levels, pets] of [
-      [84, ['Lv 6 ▰▱▱▱▱▱▱▱'], 1],
-      [83, ['Lv 6'], 1],
-      // The button, the name and 12 columns of the summary.
-      [40, [], 1],
-      [39, [], 0],
+    // The pet and a gap take 17 columns, or 12 if it is small, the line and the button 58, the level and a
+    // gap 14 or 5.
+    for (const [bodyColumns, levels, columns] of [
+      [89, ['Lv 6 ▰▱▱▱▱▱▱▱'], 15],
+      [88, ['Lv 6'], 15],
+      [75, [], 15],
+      [74, [], 10],
+      [70, [], 10],
+      // Here the pet would cut the line, so the level has its room.
+      [69, ['Lv 6'], null],
+      [40, [], null],
     ] as const) {
       const ui = await $.ui.mount({ ...DESKTOP_BAND, props: { ...BAND.props, bodyColumns } })
       expect(await levelsOf(ui)).toEqual([...levels])
       expect(await wordsOf(ui)).toEqual([LINE])
-      expect(await ui.findAll({ type: 'Image' })).toHaveLength(pets)
+      expect((await imageIn(ui))?.props.columns ?? null).toBe(columns)
       await ui.unmount()
     }
     // Without a button, its 9 columns are free.
     latest().write(calm)
     await clock.settle()
-    for (const [bodyColumns, pets] of [[31, 1], [30, 0]] as const) {
+    for (const [bodyColumns, columns] of [[39, 15], [38, 10], [34, 10], [33, null]] as const) {
       const ui = await $.ui.mount({ ...DESKTOP_BAND, props: { ...BAND.props, bodyColumns } })
       expect(await wordsOf(ui)).toEqual(['Buddy: nothing waiting'])
       expect(await ui.findAll({ type: 'Button' })).toHaveLength(0)
-      expect(await ui.findAll({ type: 'Image' })).toHaveLength(pets)
+      expect((await imageIn(ui))?.props.columns ?? null).toBe(columns)
       await ui.unmount()
     }
     const narrow = await $.ui.mount({ ...DESKTOP_PANE, props: { ...PANE.props, bodyColumns: 20 } })
@@ -698,7 +756,7 @@ describe('the desktop app', () => {
     expect(await move(1)).toBe(0)
     const pane = await $.ui.mount(DESKTOP_PANE)
     expect(await move(6)).toBeGreaterThan(3)
-    expect((await sourceIn(pane))?.rgba).toBe(pixel(10))
+    expect((await sourceIn(pane))?.rgba).toBe(shownPixel(10))
     expect(await imageIn(band)).toBeUndefined()
     await pane.unmount()
     await band.unmount()
@@ -885,11 +943,11 @@ describe('the hatched Buddy', () => {
       expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
       await ui.unmount()
     }
-    // It never costs the desktop its picture, which needs 40 columns under any name.
-    for (const [columns, pets] of [[40, 1], [39, 0]] as const) {
+    // It never costs the desktop its picture, which needs 70 columns under any name.
+    for (const [columns, name, pets] of [[70, 'Maxi…', 1], [69, 'Maximiliane…', 0]] as const) {
       const ui = await $.ui.mount(wide(columns, { ...BAND, surface: 'desktop' }))
       expect(await ui.findAll({ type: 'Image' })).toHaveLength(pets)
-      expect((await wordsOf(ui))[0]).toBe(`Maxi…: ${TEXT}`)
+      expect((await wordsOf(ui))[0]).toBe(`${name}: ${TEXT}`)
       await ui.unmount()
     }
     // A character of two columns is not cut in half.

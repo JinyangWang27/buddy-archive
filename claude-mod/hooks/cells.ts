@@ -15,8 +15,11 @@ const PANE: Size = { columns: 40, rows: 20 }
 /** In a smaller box, a painted pet cannot be recognized. */
 const LEAST: Size = { columns: 16, rows: 8 }
 
-/** Boxes in the desktop app, for a species and a painted pet alike. The app draws real pixels, so fewer rows do. */
-const DESKTOP_BAND: Size = { columns: 16, rows: 4 }
+/**
+ * Boxes in the desktop app, for a species and a painted pet alike. The app draws real pixels, so fewer rows do.
+ * The band takes the first that leaves its text whole.
+ */
+const DESKTOP_BAND: Size[] = [{ columns: 24, rows: 6 }, { columns: 16, rows: 4 }]
 const DESKTOP_PANE: Size = { columns: 40, rows: 12 }
 
 /** The size of a species at a scale. A cell holds two of its pixels, one above the other. */
@@ -47,13 +50,48 @@ export function paneSize(picture: Picture, room: Size): Size | undefined {
   return fit(picture, { columns, rows })
 }
 
-/** The size above the prompt of the desktop app. */
-export const desktopBandSize = (picture: Picture, maxRows: number): Size =>
-  fit(picture, { ...DESKTOP_BAND, rows: Math.max(1, Math.min(DESKTOP_BAND.rows, maxRows)) })
+/** Sizes above the prompt of the desktop app, the best one first. */
+export const desktopBandSizes = (picture: Picture, maxRows: number): Size[] =>
+  DESKTOP_BAND.map(({ columns, rows }) => fit(picture, { columns, rows: Math.max(1, Math.min(rows, maxRows)) }))
 
 /** The size in a pane of the desktop app. The pane scrolls, so only its width counts. */
 export const desktopPaneSize = (picture: Picture, columns: number): Size =>
   fit(picture, { ...DESKTOP_PANE, columns: Math.max(1, Math.min(DESKTOP_PANE.columns, columns)) })
+
+/**
+ * Pixels along the longer side up to which a picture is enlarged for the desktop app. That app smooths what
+ * it enlarges itself, which blurs a species of 20 by 16. A picture stays below 240 KB, of the 2 MB that all
+ * images of one drawing may have.
+ */
+const SHARP = 240
+
+type Source = { rgba: string; width: number; height: number }
+
+/** What the desktop app gets of the pictures that were enlarged and are still in use. */
+const enlarged = new WeakMap<Picture, Source>()
+
+/** A picture as the desktop app gets it: each pixel a square, as large as `SHARP` allows. */
+export function desktopSource(picture: Picture): Source {
+  const { width, height, rgba } = picture
+  const factor = Math.floor(SHARP / Math.max(width, height))
+  if (factor < 2) return { rgba, width, height }
+  const known = enlarged.get(picture)
+  if (known) return known
+  // Repeating text is fast here, unlike a loop over every new pixel.
+  const bytes = atob(rgba)
+  let text = ''
+  for (let y = 0; y < height; y++) {
+    let line = ''
+    for (let x = 0; x < width; x++) {
+      const at = (y * width + x) * 4
+      line += bytes.slice(at, at + 4).repeat(factor)
+    }
+    text += line.repeat(factor)
+  }
+  const source = { rgba: btoa(text), width: width * factor, height: height * factor }
+  enlarged.set(picture, source)
+  return source
+}
 
 /** The mosaics of pictures that are still in use. Each takes some work and is shown again and again. */
 const known = new WeakMap<Picture, Map<string, string>>()

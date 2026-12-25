@@ -487,12 +487,16 @@ Then type `/reload-plugins` in sessions that are open, or start them again. Upda
 
 The desktop app shows the same pet in the same poses as the terminal, a species or [your own pet](#your-own-pet).
 
-- The picture is up to 4 rows high in the band and up to 12 in the pane, as wide as the pet's shape needs. The sizes are constants in `claude-mod/hooks/cells.ts`. The band leaves the pet out if the button and 12 columns of text after the name do not fit beside it. For a species that is below 40 columns, or 31 without the button.
+- The picture is up to 6 rows high in the band and up to 12 in the pane, as wide as the pet's shape needs. The sizes are constants in `claude-mod/hooks/cells.ts`.
+- The pet never cuts the news in the band. If the news and the button do not fit beside 6 rows, the pet gets 4, and if they still do not fit, it is left out. So in a narrow window it can come and go with the length of the news. For a species beside `1 waiting for you · 1 finished · 1 working` and the button, 6 rows need 75 columns and 4 rows need 70. The name and the level do give way to the pet.
+- Small pictures are enlarged before the app gets them, by the largest whole factor that keeps the longer side within 240 pixels. Each pixel becomes a square with sharp edges. A species of 20 by 16 becomes 240 by 192. A pet of your own with a side of more than 120 pixels goes out as it is.
 - It changes at most four times a second, because the app replaces the whole picture each time. A new pose appears within a quarter of a second. The text beside it changes at once.
 - Where the app cannot draw a picture, the place stays empty and the text says everything. By the types of the mod API, that is so in a cloud session and for a remote viewer.
 - If the pet named in the option cannot be read, there is no picture. The reason is shown only in the terminal. `buddy status` gives it for a pet that is not named.
 
-The picture was built from the description in the types of the mod API (Claude Code 2.1.357), and the tests check only what the mod hands over. The line of text, the level and the button have been seen in the app. The picture has not been looked at there yet: its size, its sharpness, and whether it changes without flicker.
+**Seen in the app** on 2026-12-25, with a species in the band: the picture, the line, the level and the button stand in one row. The picture was blurry, because the app got 20 by 16 pixels and smoothed them when it enlarged them. It was also small, at 4 rows. Since then, the mod enlarges small pictures itself and the band has 6 rows. The types of the mod API (Claude Code 2.1.357) have no property that asks for sharp scaling. An image may have 2048 pixels a side, and all images of one drawing 2 MiB together.
+
+The result still has to be looked at: whether the picture is sharp in the band and the pane, whether 6 rows suit the band, and whether it changes without flicker. The tests check only what the mod hands over.
 
 ### The level
 
