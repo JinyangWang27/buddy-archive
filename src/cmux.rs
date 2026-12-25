@@ -14,7 +14,7 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::entries::quoted;
-use crate::pane::{PATIENCE, Pane, outcome};
+use crate::pane::{PATIENCE, Pane, WORKSPACE, outcome};
 use crate::program::find;
 use crate::store::is_id;
 use crate::strip::{ARGS, Around, Block, Fit, LARGEST_SHARE, Launch, ROWS, Terminal};
@@ -111,11 +111,11 @@ enum Plan {
 }
 
 impl<'a> Beside<'a> {
-    /// The surface has to be the one this process, or the hook that started it, runs in. Its workspace is
-    /// in the environment only.
+    /// The surface has to be the one this process runs in, or the one `strip::request` named. Its workspace
+    /// is in the environment only.
     pub fn of(pane: &'a Pane, cancelled: &'a AtomicBool) -> Option<Self> {
         let cmux = Cmux::of(pane, cancelled)?;
-        let workspace = env::var("CMUX_WORKSPACE_ID").ok().filter(|id| is_id(id))?;
+        let workspace = env::var(WORKSPACE).ok().filter(|id| is_id(id))?;
         Some(Self {
             block: block(cmux.surface),
             workspace: workspace.to_ascii_uppercase(),

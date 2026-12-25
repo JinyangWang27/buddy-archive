@@ -388,7 +388,7 @@ impl Receiving {
 pub const BACKGROUND: &str = "background";
 
 fn start(store: &Store) {
-    background::start(store, &["sync", BACKGROUND]);
+    background::start(store, &["sync", BACKGROUND], &[]);
 }
 
 /// Syncs for as long as there is a reason to. At most one such process does so, and it prints nothing.

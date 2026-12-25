@@ -9,7 +9,7 @@
 | Event | Unique event ID and schema version | Never changes once written. Counts once, however often it is read. |
 | Session | Device, host and host session ID | All its events come from one device, in the order of that device's file. |
 | Bottle | ID of the event that left it | At most one per session, for its latest needs-you or finished state. |
-| Pane | Host and host session ID, on one device | Comes only from the environment of this device's own hook, for Codex only if [that environment is the session's own](agent-integration.md#the-pane-of-a-codex-session). Never syncs, and never part of an event. |
+| Pane | Host and host session ID, on one device | Comes only from the environment of this device's own processes: the hook's or, for Codex in its shared server, that of [the one Codex process in the session's folder](agent-integration.md#the-pane-of-a-codex-session), and is then marked as inferred. Never syncs, and never part of an event. |
 | Progression | The event logs a device holds | XP and level follow from the events alone, under a numbered [rule set](progression.md). Never stored, never an event, and never a permission. |
 | Species | Stable catalog key | Appearance and animations never grant permissions. |
 

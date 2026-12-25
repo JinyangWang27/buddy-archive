@@ -1,6 +1,6 @@
 # Coding agent integration
 
-`buddy hook claude`, `buddy hook codex`, [`buddy connect`](#set-it-up), `buddy open`, the [jump to a session's pane](#jump-to-the-pane), the [strip](#the-strip) in Rex and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
+`buddy hook claude`, `buddy hook codex`, [`buddy connect`](#set-it-up), `buddy open`, the [jump to a session's pane](#jump-to-the-pane), the [strip](#the-strip) in Rex and cmux and the [pet inside Claude Code](#inside-claude-code) are implemented. Everything under [Planned](#planned) is not.
 
 ## Claude Code hook
 
@@ -139,7 +139,7 @@ With each event it records, the hook also notes the terminal pane it runs in. It
 
 Elsewhere, or when a value does not have the expected shape, nothing is recorded and an older entry of the session is removed. A pane that cannot be recorded never costs the event. Codex sessions have [a condition of their own](#the-pane-of-a-codex-session).
 
-The record is `panes.json` in the [data directory](architecture.md#data-directory), outside `events/`, and **never syncs**. It keeps the 200 sessions with the latest events.
+The record is `panes.json` in the [data directory](architecture.md#data-directory), outside `events/`, and **never syncs**. It keeps the 200 sessions with the latest events. A pane that was [found by the folder of a Codex session](#the-pane-of-a-codex-session) has the field `inferred`. Older versions ignore it and use the pane like any other. If an older hook rewrites the file, the field is gone until the session's next event. While a hook looks for the pane of a Codex session, the session's entry holds only an ID named `search`. Older versions skip that entry. It stays only if the hook was stopped, and never takes the place of a pane.
 
 Opening a bottle looks up its host and session ID there, but only if the bottle's device is this one. Files in `events/` may come from other devices, so nothing in them becomes a command, an argument or a path. They can only select a pane this device recorded itself. Its shape is checked again before use, and the commands run without a shell:
 
@@ -205,6 +205,7 @@ Both take a UUID and nothing else. They are only compared with what the logs hol
 | `lines` | The text from complete to shortest. Not with `nothing`. |
 | `jump` | `done`, `failed`, `here` for the calling session, `elsewhere` for another device's, or `unknown` without a known pane. Not with `nothing`. |
 | `terminal` | `rex`, `tmux` or `cmux`, only after a jump that is `done` or `failed` |
+| `inferred` | `true` if the jump went to the pane of the one Codex process in the session's folder, which [can be the wrong one](#the-pane-of-a-codex-session). Otherwise left out. |
 | `id` | The event shown, for `--after`. Left out if it is not a UUID, because events may come from other devices. |
 | `working` | Sessions that work, only with `nothing` |
 
@@ -225,7 +226,7 @@ Both take a UUID and nothing else. They are only compared with what the logs hol
 
 Codex runs `buddy hook codex` in the same way, and the same rules hold: at most one event per payload, nothing on stdout, always exit 0. Its sessions appear among the bottles as `codex · project · device`. Codex has no way to draw in its own interface, so nothing is shown there. The [strip](#the-strip) shows the pet beside it.
 
-The events and fields follow the [Codex hooks page](https://learn.chatgpt.com/docs/hooks), read in December 2026, and the source of Codex 0.179.0. **No payload of a real session has been captured yet.** Codex skips hooks until the user trusts them, and a test run with an untrusted hook confirmed only that.
+The events and fields follow the [Codex hooks page](https://learn.chatgpt.com/docs/hooks), read in December 2026, and the source of Codex 0.179.0. In the source of 0.180.0, nothing about hooks that Buddy relies on is different. **Tried live** with Codex CLI 0.180.0 on macOS on 2026-12-24: after the hooks were trusted, `working`, `finished` and, a minute after `/quit`, `ended` were recorded. The other events have not been seen live yet. A session in the shared server got the right pane in Rex, marked as inferred. `buddy open` selected its tab, but answered `failed`, because Remote Control was off and Rex refused [the last step](#jump-to-the-pane), as for any Rex pane. [The strip](#known-limits-of-the-strip) did not open by itself then, because `rex` was not found.
 
 | Hook event | Recorded as | Notes |
 | --- | --- | --- |
@@ -253,7 +254,7 @@ It works like [`buddy connect claude`](#set-it-up), with the same options, the s
 - Buddy's own entries have the arguments `hook codex`.
 - You have to trust the entries in Codex, see below.
 
-**Trust.** Codex runs a hook only after you have reviewed and trusted it. Start Codex, open `/hooks`, and review and trust the entries. **Buddy cannot do this for you and never records trust.** It never opens `config.toml`, where Codex keeps it. So it cannot see whether you trusted the entries, and `connect` reminds you of `/hooks` also when they are all there already.
+**Trust.** Codex runs a hook only after you have reviewed and trusted it. At its next start, Codex asks with "Hooks need review". Choose "Review hooks" to look at them first, or "Trust all and continue", which also trusts new hooks of others. With "Continue without trusting" they do not run. You can also open `/hooks` at any time. **Buddy cannot do this for you and never records trust.** It never opens `config.toml`, where Codex keeps it. So it cannot see whether you trusted the entries, and `connect` reminds you of `/hooks` also when they are all there already.
 
 - By the source of 0.179.0, Codex stores a hash of each trusted hook under the path of its file, its event and its place in the list. The hash covers the command, so an entry that `connect` changes, for example to another path, has to be trusted again. The preview says so before the question.
 - `connect` adds its entries at the end of an event's list, so hooks of others keep their place and their trust.
@@ -264,7 +265,7 @@ It works like [`buddy connect claude`](#set-it-up), with the same options, the s
 
 By the source, Codex runs hooks with your `$SHELL`. The end of the command needs one that understands `2>/dev/null || true`, as `sh`, `bash` and `zsh` do. For another shell, add the entries by hand.
 
-**Not tested:** no live Codex session has run these entries, and nobody has gone through the trust step with them. Neither page nor tests tell when open sessions notice a change, so restart them.
+Entries like these have run in a live session after they were trusted. Neither page nor tests tell when open sessions notice a change, so restart them.
 
 #### Codex hooks by hand
 
@@ -301,7 +302,7 @@ You can also merge this into the file yourself. `buddy connect codex` recognizes
 }
 ```
 
-Then [trust them](#add-the-codex-hooks) in `/hooks`. Codex skips them until then, and again after every change to an entry. `Interrupt` and `SessionEnd` allow three seconds at most. As with Claude Code, do not set `async`, and use the full path if Codex does not find `buddy`. To remove Buddy, delete these entries or run `buddy disconnect codex`.
+Then [trust them](#add-the-codex-hooks) when Codex asks, or in `/hooks`. Codex skips them until then, and again after every change to an entry. `Interrupt` and `SessionEnd` allow three seconds at most. As with Claude Code, do not set `async`, and use the full path if Codex does not find `buddy`. To remove Buddy, delete these entries or run `buddy disconnect codex`.
 
 Of the payload, Buddy uses `hook_event_name`, `session_id`, `tool_name` and the last part of `cwd`. It only compares `tool_name` and does not store it.
 
@@ -309,10 +310,29 @@ Of the payload, Buddy uses `hook_event_name`, `session_id`, `tool_name` and the 
 
 By default, interactive Codex sessions share a background server, which also runs their hooks. The server keeps the environment of the terminal that started it, so all [variables of the terminal](#jump-to-the-pane), also `TERM_PROGRAM`, may belong to the pane of another session. Codex users have reported this in [48500](https://github.com/openai/codex/issues/48500) and [67297](https://github.com/openai/codex/issues/67297). A jump to the wrong session is worse than none.
 
-So the hook asks `ps` whether the process that started it has a terminal. The server has none. Then no pane is recorded, an older entry of the session is removed, and opening the bottle only shows the text. The jump works for sessions with a process of their own:
+So the hook asks `ps` whether the process that started it has a terminal. If it has, Codex runs in a process of its own and the hook's variables count as they do for Claude Code. That is so for `codex exec` in a terminal and for `codex --no-daemon`, or for every session with `daemon_auto_start = false` under `[features]` in `config.toml`.
 
-- `codex --no-daemon`, or every session with `daemon_auto_start = false` under `[features]` in `config.toml`,
-- `codex exec` in a terminal.
+The server has no terminal, and nothing in the payload leads to one. **Then the pane is that of the one Codex process in the session's folder.** Buddy looks at your own processes that are called `codex`, have a terminal and are not the server. If exactly one of them has the `cwd` of the payload as its working directory, its pane is recorded and marked as `inferred`. The strip and the jump use it like any other. `buddy open` then says `"inferred": true`.
+
+With none or several in the folder, or with anything in doubt, for example a Codex process whose folder cannot be resolved, no pane is recorded, and opening the bottle only shows the text. This is what to expect:
+
+- **Two sessions in one folder get no pane**, neither of them, from the next event on. A session keeps the pane it already has until its own next event.
+- With `codex -C DIR`, or if the session changes its folder, the process stays in the folder it was started in. So no pane is found, or that of another session which runs alone in that folder.
+- **The pane is wrong** for a session without a terminal, for example of the ChatGPT desktop app, if one other Codex runs in a terminal in the same folder. The same goes for a session whose terminal was closed while it still worked.
+- With `codex --no-daemon` in every session, nothing is guessed.
+
+How Buddy looks:
+
+- On macOS it runs `ps` and `lsof`, on Linux it reads `/proc`. On other systems no pane is found.
+- Of the environment of the one process that was found, only the variables in [this table](#jump-to-the-pane), `TERM_PROGRAM` and, for the strip, `CMUX_WORKSPACE_ID` are taken. Everything else is dropped at once. It is never stored, logged or shown.
+- `ps` on macOS writes the arguments and the environment into one line, joined by spaces. Buddy takes off the arguments, which it asks for separately. A variable counts only if its name starts exactly one word, and its value ends before the next word that looks like `NAME=`. If a name occurs twice, if another word with a `=` follows the value, or if the value holds a backslash, which `ps` uses for characters it cannot show, there is no pane.
+- **A text in another variable can pass for a pane on macOS.** `ps` does not show where a value ends. With `NOTE=use TMUX_PANE=%3 TMUX=/tmp/default,7,0`, Buddy takes the last two for variables. This needs three things at once: the Codex process has none of the real variables for that terminal, its `TERM_PROGRAM` is not set or names that terminal, and the value of some other variable contains such a text after a space. The jump and the strip then go to the pane that the text names.
+- For the same reason, a socket path that contains a space and then something like `b=` is cut short on macOS. The jump then fails.
+- The server is the process whose first argument is `app-server`, alone or followed by an option. If other words follow, it may be a prompt that begins with that word, since `ps` on macOS does not show where an argument ends. Then, and if the word stands anywhere else, that process is in doubt and no pane is recorded.
+- With more than eight Codex processes in terminals, none is looked at.
+- **The event is written first and never waits for this**, also if Codex has a terminal of its own. So if the session ends while the hook still looks, the end is the later event and the session stays ended. Before the event, an older pane of the session is removed. Finding the pane usually takes about 0.15 seconds. A view that opens the bottle in between shows only the text, never the older pane. The search is left out when the session ends.
+- **After one second, the hook goes on without a pane**, whatever the search is waiting for, for example a folder on a network drive that does not answer. The search runs on a thread that only reads, and ends with the hook.
+- **A later hook of the same session wins.** Each hook puts an ID on record before it asks `ps` anything, also if Codex has a terminal of its own. The pane it finds counts only if that ID is still there and the session has not ended. So a slow hook cannot bring back the pane of a session that has ended or moved meanwhile, and opens no strip for it. A search without a result removes its own ID and nothing else.
 
 ### Known limits of Codex
 
@@ -322,9 +342,9 @@ So the hook asks `ps` whether the process that started it has a terminal. The se
 - A turn that ends with an error fires no `Stop`, so the session looks busy until it goes stale.
 - A `Stop` hook of someone else can make Codex continue. The finished bottle then appears early and goes away with the next tool call.
 - Tool calls and permission requests of subagents carry the session ID of their parent and count as its own, with the [same consequences](#subagents) as in Claude Code.
-- `SessionEnd` fires when Codex closes, or when nobody had the idle session open for 30 minutes.
+- In the shared server, `SessionEnd` fires about 60 seconds after nobody has the session open and it is idle. So the session shows as ended about a minute after `/quit`, or later if a turn was still running.
 - By the source, a resumed session keeps its ID. A fork gets a new one and is another session.
-- The ChatGPT desktop app reviews and runs the same hooks, so its Codex sessions should appear too, without a pane.
+- The ChatGPT desktop app reviews and runs the same hooks, so its Codex sessions should appear too, without a pane or with [the wrong one](#the-pane-of-a-codex-session).
 
 ## The strip
 
@@ -355,7 +375,7 @@ rex -S SERVER --autostart=false block call -s BLOCK -b BLOCK size
 rex -S SERVER --autostart=false split -s BLOCK -b BLOCK --split=below --focus=false --shell=none --ratio=PERCENT "--label=buddy strip" --env BUDDY_HOME=DIR --env PATH --env SSH_AUTH_SOCK --json -- /path/to/buddy watch --strip
 ```
 
-In cmux, the strip repeats the first one. `WORKSPACE` is `CMUX_WORKSPACE_ID`, which the process and the strip read from their own environment. It has to be a UUID, like every ID below.
+In cmux, the strip repeats the first one. `WORKSPACE` is `CMUX_WORKSPACE_ID`, which the process and the strip read from their own environment. The hook gives the process the variables of the recorded pane and removes those of other terminals. It has to be a UUID, like every ID below.
 
 ```sh
 cmux --socket SOCKET --json --id-format uuids list-panes --workspace WORKSPACE
@@ -406,7 +426,9 @@ cmux --socket SOCKET resize-pane --pane PANE_ABOVE --workspace WORKSPACE -D --am
 - A shell that asks something when it starts, or starts another program, may keep the strip in cmux from opening.
 
 - In Rex, tried once in a live 1.0.1, in a tab in the background: a strip opened without taking the focus, a second session in the window opened no second one, it closed 13 seconds after the sessions ended, came back with a new prompt, and closed with `buddy strip off`. A tab in the background has no layout, so how the strip looks at its real size has not been judged. Closing it by hand and a restart of the Rex server have not been tried.
-- A Codex session in the shared background server [records no pane](#the-pane-of-a-codex-session), so it opens no strip and keeps none open.
+- For a Codex session in the shared background server, the strip opens beside [the one Codex process in its folder](#the-pane-of-a-codex-session). With two in one folder, it opens none and keeps none open.
+  - In Rex, tried live with Codex CLI 0.180.0: it did not open by itself, because the server's `PATH` has no `rex`. Started by hand with the same variables, it opened in the right tab. Since then, Buddy also finds [the `rex` below the home directory](#jump-to-the-pane). Tried again with that: a prompt opened the strip in the session's tab within three seconds, `SessionEnd` came about a minute after `/quit`, and the strip left within half a minute after it.
+  - In cmux, not tried live. The workspace is the `CMUX_WORKSPACE_ID` of the Codex process that was found. Without one, the pane is recorded for the jump and no strip opens. Buddy does not take `CMUX_SOCKET_CAPABILITY` from that process, because it is a key. So [in the default mode](#access-to-cmux), cmux probably refuses the strip, unless the server was itself started in a terminal of cmux.
 - Interrupting a turn in Codex counts as the end of the session. The strip then closes after ten seconds, and the next prompt opens it again.
 - An agent that was killed reports no end. The strip stays until its pane closes, or for 12 hours.
 - Sessions in tmux inside Rex or cmux open no strip.

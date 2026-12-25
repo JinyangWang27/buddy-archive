@@ -13,11 +13,19 @@ use signal_hook::flag;
 use crate::store::Store;
 
 /// Runs a hidden command in a process of its own that holds none of this one's pipes. Never waits and
-/// never fails. The command has to call `leave_terminal` first.
-pub fn start(store: &Store, args: &[&str]) {
+/// never fails. The command has to call `leave_terminal` first. It inherits the environment, in which
+/// each of `variables` is set or, without a value, removed.
+pub fn start(store: &Store, args: &[&str], variables: &[(&str, Option<&str>)]) {
     let spawn = || -> io::Result<Child> {
         let home = store.absolute_home()?;
-        Command::new(env::current_exe()?)
+        let mut command = Command::new(env::current_exe()?);
+        for (name, value) in variables {
+            match value {
+                Some(value) => command.env(name, value),
+                None => command.env_remove(name),
+            };
+        }
+        command
             .args(args)
             // It may outlive the directory this process was started in.
             .current_dir(&home)

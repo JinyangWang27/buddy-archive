@@ -36,6 +36,8 @@ fn hook_in(terminal: &[(&str, &str)], home: &Path, args: &[&str], input: &[u8]) 
         .arg("hook")
         .args(args)
         .env("BUDDY_HOME", home)
+        // No program below the real home directory is ever found.
+        .env("HOME", home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -184,6 +186,7 @@ fn device_name(home: &TempDir, args: &[&str]) -> Result<String, String> {
         .arg("device-name")
         .args(args)
         .env("BUDDY_HOME", home.path())
+        .env("HOME", home.path())
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -250,8 +253,9 @@ fn events_carry_the_name_the_user_chose_from_then_on() {
     assert_eq!(labels(&home), expected);
     // What was written before stays as it is.
     assert!(log(&home).starts_with(&before));
-    // The ID, the name and the logs, without leftovers. The name is not among the logs.
-    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 3);
+    // The ID, the name, the logs, and the pane record of Codex with its lock, without leftovers. The
+    // name is not among the logs.
+    assert_eq!(fs::read_dir(home.path()).unwrap().count(), 5);
     assert_eq!(fs::read_dir(home.path().join("events")).unwrap().count(), 1);
 }
 
@@ -585,6 +589,7 @@ fn codex_stop_below(terminal: &str, vars: &[(&str, &str)], home: &TempDir) {
         .args(["hook", "codex"])
         .envs(vars.iter().copied())
         .env("BUDDY_HOME", home.path())
+        .env("HOME", home.path())
         .env("PATH", bin.path())
         .process_group(0)
         .stdin(Stdio::piped())
@@ -605,9 +610,8 @@ fn codex_stop_below(terminal: &str, vars: &[(&str, &str)], home: &TempDir) {
 #[test]
 fn a_codex_pane_counts_only_if_codex_itself_has_a_terminal() {
     let panes = |home: &TempDir| -> Value {
-        // Missing as long as no pane was ever recorded.
-        let panes = fs::read_to_string(home.path().join("panes.json"));
-        panes.map_or(Value::Null, |panes| serde_json::from_str(&panes).unwrap())
+        let panes = fs::read_to_string(home.path().join("panes.json")).unwrap();
+        serde_json::from_str(&panes).unwrap()
     };
     let rex = json!([{
         "host": "codex", "session": CODEX_SESSION,
@@ -623,7 +627,7 @@ fn a_codex_pane_counts_only_if_codex_itself_has_a_terminal() {
         ([&IN_CMUX[..], &REX, &CMUX].concat(), cmux),
         (
             [&REX[..], &[("TERM_PROGRAM", "vscode")]].concat(),
-            json!(null),
+            json!([]),
         ),
     ] {
         let home = tempdir().unwrap();
@@ -632,12 +636,7 @@ fn a_codex_pane_counts_only_if_codex_itself_has_a_terminal() {
         assert_eq!(panes(&home), expected, "{vars:?}");
         // Resumed through the shared server, whose variables belong to some other terminal.
         codex_stop_below("??", &vars, &home);
-        let nothing = if expected.is_null() {
-            Value::Null
-        } else {
-            json!([])
-        };
-        assert_eq!(panes(&home), nothing);
+        assert_eq!(panes(&home), json!([]));
         assert_eq!(kinds(&home), ["finished"; 2]);
     }
 }
