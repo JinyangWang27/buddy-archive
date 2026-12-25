@@ -170,7 +170,8 @@ Tried by hand in a live cmux 0.65.2:
 
 Not tried in cmux: a surface in another window or in a minimized one, a surface that was moved, password mode, `cmux claude-teams` and `cmux ssh`.
 
-- `rex` or `tmux` must be on the `PATH` of `buddy watch`, or of Claude Code for the mod.
+- `tmux` must be on the `PATH` of `buddy watch`, or of Claude Code for the mod.
+- For Rex, Buddy runs `rex` from the `PATH`, else the one below your home directory that Rex keeps there: on macOS `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`, elsewhere `~/.local/bin/rex`, where [its install script](https://www.superlogical.com/rex/docs/linux/installation) puts it with `--user`. On macOS, Rex puts its command on the `PATH` of its own terminals only. Buddy does not use `REX_BIN_DIR`, and no recorded pane decides which program runs. A file on the `PATH` counts only if you may start it, and the one below the home directory only if that directory is an absolute path.
 - Rex refuses `session.select` unless Remote Control is on in the app's settings. It is off by default. It also needs exactly one connected app, or `REX_CLIENT` to name one. Otherwise the pane has the focus in its session, but the app may keep showing another session.
 - tmux can only switch a terminal that is attached to the same server. With several attached, tmux chooses one. If tmux runs inside Rex, the Rex pane around it does not get the focus.
 - For cmux, Buddy runs `cmux` from the `PATH`, else `/Applications/cmux.app/Contents/Resources/bin/cmux`. cmux puts its command on the `PATH` of its own terminals only.
@@ -225,7 +226,7 @@ Both take a UUID and nothing else. They are only compared with what the logs hol
 
 Codex runs `buddy hook codex` in the same way, and the same rules hold: at most one event per payload, nothing on stdout, always exit 0. Its sessions appear among the bottles as `codex · project · device`. Codex has no way to draw in its own interface, so nothing is shown there. The [strip](#the-strip) shows the pet beside it.
 
-The events and fields follow the [Codex hooks page](https://learn.chatgpt.com/docs/hooks), read in December 2026, and the source of Codex 0.179.0. In the source of 0.180.0, nothing about hooks that Buddy relies on is different. **Tried live** with Codex CLI 0.180.0 on macOS on 2026-12-24: after the hooks were trusted, `working`, `finished` and, a minute after `/quit`, `ended` were recorded. The other events have not been seen live yet. A session in the shared server got the right pane in Rex, marked as inferred. `buddy open` selected its tab, but answered `failed`, because Remote Control was off and Rex refused [the last step](#jump-to-the-pane), as for any Rex pane. [The strip](#known-limits-of-the-strip) did not open by itself.
+The events and fields follow the [Codex hooks page](https://learn.chatgpt.com/docs/hooks), read in December 2026, and the source of Codex 0.179.0. In the source of 0.180.0, nothing about hooks that Buddy relies on is different. **Tried live** with Codex CLI 0.180.0 on macOS on 2026-12-24: after the hooks were trusted, `working`, `finished` and, a minute after `/quit`, `ended` were recorded. The other events have not been seen live yet. A session in the shared server got the right pane in Rex, marked as inferred. `buddy open` selected its tab, but answered `failed`, because Remote Control was off and Rex refused [the last step](#jump-to-the-pane), as for any Rex pane. [The strip](#known-limits-of-the-strip) did not open by itself then, because `rex` was not found.
 
 | Hook event | Recorded as | Notes |
 | --- | --- | --- |
@@ -423,12 +424,12 @@ cmux --socket SOCKET resize-pane --pane PANE_ABOVE --workspace WORKSPACE -D --am
 
 - In Rex, tried once in a live 1.0.1, in a tab in the background: a strip opened without taking the focus, a second session in the window opened no second one, it closed 13 seconds after the sessions ended, came back with a new prompt, and closed with `buddy strip off`. A tab in the background has no layout, so how the strip looks at its real size has not been judged. Closing it by hand and a restart of the Rex server have not been tried.
 - For a Codex session in the shared background server, the strip opens beside [the one Codex process in its folder](#the-pane-of-a-codex-session). With two in one folder, it opens none and keeps none open.
-  - In Rex, tried live with Codex CLI 0.180.0: it did not open by itself, because the server's `PATH` has no `rex`. Started by hand with the same variables, it opened in the right tab.
+  - In Rex, tried live with Codex CLI 0.180.0: it did not open by itself, because the server's `PATH` has no `rex`. Started by hand with the same variables, it opened in the right tab. Since then, Buddy also finds [the `rex` below the home directory](#jump-to-the-pane). That the strip now opens by itself has not been tried live yet.
   - In cmux, not tried live. The workspace is the `CMUX_WORKSPACE_ID` of the Codex process that was found. Without one, the pane is recorded for the jump and no strip opens. Buddy does not take `CMUX_SOCKET_CAPABILITY` from that process, because it is a key. So [in the default mode](#access-to-cmux), cmux probably refuses the strip, unless the server was itself started in a terminal of cmux.
 - Interrupting a turn in Codex counts as the end of the session. The strip then closes after ten seconds, and the next prompt opens it again.
 - An agent that was killed reports no end. The strip stays until its pane closes, or for 12 hours.
 - Sessions in tmux inside Rex or cmux open no strip.
-- `rex` must be on the `PATH` of the agent. **The shared server of Codex usually lacks it**, because Rex adds its folder only inside its own terminals. Then no strip opens for its sessions. `cmux` is found [as for the jump](#jump-to-the-pane).
+- `rex` and `cmux` are found [as for the jump](#jump-to-the-pane), so neither has to be on the `PATH` of the agent.
 - While a pane is zoomed, a new strip stays hidden behind it.
 - For about three seconds after `buddy strip on`, closing a strip that was already open may not count, and the next event opens it again. Close it once more.
 - If Rex restarts and brings back a window under its old ID but without the strip, that counts as closed by you.

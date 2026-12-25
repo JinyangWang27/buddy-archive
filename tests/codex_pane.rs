@@ -3,6 +3,8 @@
 //! of `src/codex.rs` cover.
 #![cfg(target_os = "macos")]
 
+mod rex_home;
+
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -12,6 +14,7 @@ use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rex_home::move_rex_home;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
@@ -57,7 +60,7 @@ impl Device {
             dir: tempdir().unwrap(),
             processes: Vec::new(),
         };
-        for name in ["bin", "home", "here", "elsewhere"] {
+        for name in ["bin", "home", "person", "here", "elsewhere"] {
             fs::create_dir(device.path(name)).unwrap();
         }
         // The answers are files, so that each script has to be started for the first time only once.
@@ -111,6 +114,8 @@ esac"#,
         }
         command
             .env("BUDDY_HOME", self.path("home"))
+            // Without a stand-in on the `PATH`, Buddy looks for `rex` below the home directory.
+            .env("HOME", self.path("person"))
             .env("PATH", self.path("bin"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -513,9 +518,22 @@ fn a_jump_to_such_a_pane_says_that_it_was_inferred() {
 
 #[test]
 fn the_strip_opens_beside_the_pane_that_was_found() {
+    strip_opens_beside_the_pane(|_| {});
+}
+
+/// The server of Codex has no `rex` on its `PATH`.
+#[test]
+fn the_strip_opens_too_if_rex_is_only_below_the_home_directory() {
+    strip_opens_beside_the_pane(|device| {
+        move_rex_home(&device.path("bin/rex"), &device.path("person"));
+    });
+}
+
+fn strip_opens_beside_the_pane(prepare: impl FnOnce(&Device)) {
     let mut device = Device::new();
     device.codex(1, "here");
     device.script("rex", "echo \"$*\" >> calls; exit 1");
+    prepare(&device);
     let on = device.buddy().args(["strip", "on"]).output().unwrap();
     assert!(on.status.success());
     let of_server = block(9);

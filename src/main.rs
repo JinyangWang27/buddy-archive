@@ -14,6 +14,7 @@ mod level;
 mod open;
 mod pane;
 mod pet;
+mod program;
 mod progression;
 mod rex;
 mod species;

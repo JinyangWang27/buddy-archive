@@ -2,6 +2,7 @@
 //! scripts. What holds in both is tested in both.
 #![cfg(unix)]
 
+mod rex_home;
 mod terminal;
 
 use std::fs::{self, File};
@@ -17,6 +18,7 @@ use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
+use rex_home::move_rex_home;
 use terminal::{LIMIT, read_in_background, spawn, wait, wait_for};
 
 const BUDDY: &str = env!("CARGO_BIN_EXE_buddy");
@@ -296,6 +298,7 @@ impl Desk {
             .env_remove("TMUX_PANE")
             .env_remove("TMUX")
             .env("BUDDY_HOME", self.path("home"))
+            .env("HOME", self.path("person"))
             .env("PATH", self.path("bin"))
             .env("REX_SERVER", SERVER);
         match self.kind {
@@ -568,6 +571,15 @@ fn a_window_gets_one_strip_below_the_session_without_the_focus() {
     let splits = desk.calls("|split|");
     assert_eq!(splits.len(), 2);
     assert!(splits[1].contains(&format!("|-b|{}|", id("block", TWO))));
+}
+
+#[test]
+fn a_strip_opens_and_looks_around_where_rex_is_not_on_the_path() {
+    let desk = Desk::with_strips(Rex);
+    move_rex_home(&desk.path("bin/rex"), &desk.path("person"));
+    let _strip = desk.show_beside_session();
+    assert_eq!(desk.splits(), 1);
+    desk.until_looked(101);
 }
 
 fn hooks_at_the_same_moment_open_one_strip(kind: Kind) {
