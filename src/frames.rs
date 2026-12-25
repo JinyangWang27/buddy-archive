@@ -314,5 +314,8 @@ fn parent() -> Option<rustix::process::Pid> {
     rustix::process::getppid()
 }
 
+/// Elsewhere only a closed stdout tells.
 #[cfg(not(unix))]
-fn parent() {}
+fn parent() -> Option<u32> {
+    None
+}

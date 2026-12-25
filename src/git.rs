@@ -20,6 +20,7 @@ const LOCAL: Duration = Duration::from_secs(30);
 /// How long a command may take that talks to the remote.
 const NETWORK: Duration = Duration::from_secs(120);
 /// How long killed processes may take to vanish. Usually milliseconds, and longer on a busy machine.
+#[cfg(unix)]
 const VANISH: Duration = Duration::from_secs(5);
 /// Longest answer of a command that prints no log.
 const ANSWER: u64 = 1024 * 1024;
