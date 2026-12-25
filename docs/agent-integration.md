@@ -457,7 +457,7 @@ claude plugin marketplace update buddy
 claude plugin update buddy@buddy
 ```
 
-**For this private repository, the update by hand failed** when tried with Claude Code 2.1.357, on a Mac where `git` itself could read the repository over HTTPS: "Fetching the marketplace from GitHub failed on both attempts", with "GitHub didn't say whether this is still the same repository" for HTTPS and a missing host key for SSH. Passing `GH_TOKEN` made no difference. What worked was to remove the marketplace and add it again:
+**For this private repository, the update by hand failed** when tried on 2026-12-24 (Claude Code 2.1.35x), on a Mac where `git` itself could read the repository over HTTPS: "Fetching the marketplace from GitHub failed on both attempts", with "GitHub didn't say whether this is still the same repository" for HTTPS and a missing host key for SSH. Passing `GH_TOKEN` made no difference. What worked was to remove the marketplace and add it again:
 
 ```sh
 claude plugin marketplace remove buddy
