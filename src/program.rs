@@ -25,8 +25,9 @@ fn can_run(file: &Path) -> bool {
     let Ok(meta) = file.metadata() else {
         return false;
     };
+    // Asked for this user: a file that only others may start must not hide the known one either.
     #[cfg(unix)]
-    let is_allowed = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
+    let is_allowed = rustix::fs::access(file, rustix::fs::Access::EXEC_OK).is_ok();
     #[cfg(not(unix))]
     let is_allowed = true;
     meta.is_file() && is_allowed
@@ -59,6 +60,9 @@ mod tests {
         assert_eq!(found(Some(&path)), known);
         assert_eq!(found(None), known);
         set(&on_path, 0o644);
+        assert_eq!(found(Some(&path)), known);
+        // Others may start it, this user may not.
+        set(&on_path, 0o611);
         assert_eq!(found(Some(&path)), known);
         set(&on_path, 0o755);
         assert_eq!(found(Some(&path)), bare);

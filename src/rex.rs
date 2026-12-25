@@ -207,7 +207,12 @@ impl Terminal for Rex<'_> {
 }
 
 fn known_place() -> Option<PathBuf> {
-    Some(env::home_dir()?.join(IN_HOME))
+    known_place_in(env::home_dir()?)
+}
+
+/// A relative home would let the folder Buddy was started in choose what runs.
+fn known_place_in(home: PathBuf) -> Option<PathBuf> {
+    home.is_absolute().then(|| home.join(IN_HOME))
 }
 
 /// The strip's part of a block with this many rows, in percent.
@@ -228,5 +233,16 @@ mod tests {
         }
         assert_eq!(share(None), USUAL_SHARE);
         assert_eq!(share(Some(0)), USUAL_SHARE);
+    }
+
+    #[test]
+    fn only_an_absolute_home_names_the_known_place() {
+        assert_eq!(
+            known_place_in("/home/pat".into()),
+            Some(PathBuf::from("/home/pat").join(IN_HOME))
+        );
+        for relative in ["", ".", "home/pat", "../pat"] {
+            assert_eq!(known_place_in(relative.into()), None, "{relative:?}");
+        }
     }
 }
