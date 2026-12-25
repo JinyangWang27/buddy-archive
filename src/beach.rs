@@ -139,6 +139,7 @@ struct View<'a> {
     bottles: &'a [Placed],
     /// The left edge and the row of the hull of each boat.
     boats: &'a [(f32, f32)],
+    boat_scale: f32,
     /// How far a bottle's wave lifts the water above its usual tide, from 0 to 1.
     surge: f32,
 }
@@ -182,33 +183,56 @@ fn own_room(w: f32, h: f32, quiet: bool) -> (f32, f32, f32) {
 /// How many boats a pane has room for.
 pub fn boat_room(area: Rect) -> usize {
     let (w, h) = pixels(drawn(area));
-    sea_room(w, h).0
+    sea_room(w, h).count
 }
 
-/// The number of boats, the left edge of the first place and the width of each. They lie to the right of the
-/// room for the Buddy, up to that for the number.
-fn sea_room(w: f32, h: f32) -> (usize, f32, f32) {
-    let (scale, buddy) = stance(w, h);
+/// Where boats lie: to the right of the room for the Buddy, up to that for the number.
+struct Sea {
+    /// Boats there is room for.
+    count: usize,
+    /// The left edge of the first place, and the width of each.
+    start: f32,
+    width: f32,
+    scale: f32,
+}
+
+fn sea_room(w: f32, h: f32) -> Sea {
+    let (mut scale, buddy) = stance(w, h);
     let start = buddy + 20.0 * scale;
     let free = w - MORE - start;
+    // A Buddy that has just grown leaves little sea. Then boats are smaller than it, so that one fits.
+    while scale > 1.0 && free < BERTH * scale {
+        scale -= 1.0;
+    }
     // A negative number becomes 0.
     let count = match h >= LOWEST_SEA {
         true => ((free / (BERTH * scale)) as usize).min(FLEET),
         false => 0,
     };
-    (count, start, (free / count.max(1) as f32).floor())
+    Sea {
+        count,
+        start,
+        width: (free / count.max(1) as f32).floor(),
+        scale,
+    }
 }
 
 /// Puts the boats just behind the horizon in a quiet pane, else at different distances. There they also bob,
 /// each at its own pace.
 fn sail(slots: &[usize], w: f32, h: f32, t: f32, quiet: bool) -> Vec<(f32, f32)> {
-    let (room, start, width) = sea_room(w, h);
-    let (scale, _) = stance(w, h);
+    let Sea {
+        count,
+        start,
+        width,
+        scale,
+    } = sea_room(w, h);
     let place = |&slot: &usize| {
         let left = start + slot as f32 * width + ((width - 5.0 * scale) / 2.0).floor();
         let near = horizon(h) + 1.0;
         if quiet {
-            return (left, near);
+            // In the lowest sea, bottles lie one row below the horizon.
+            let up = if h == LOWEST_SEA { 1.0 } else { 0.0 };
+            return (left, near - up);
         }
         let away = [2.0, 0.0, 3.0, 1.0, 2.0][slot % FLEET] * scale;
         let bob = (t * (0.5 + 0.07 * slot as f32)).sin().round();
@@ -216,13 +240,13 @@ fn sail(slots: &[usize], w: f32, h: f32, t: f32, quiet: bool) -> Vec<(f32, f32)>
     };
     slots
         .iter()
-        .filter(|slot| **slot < room)
+        .filter(|slot| **slot < count)
         .map(place)
         .collect()
 }
 
 fn boat(x: f32, y: f32, view: View) -> Option<Rgb> {
-    let (scale, _) = stance(view.w, view.h);
+    let scale = view.boat_scale;
     view.boats.iter().find_map(|(left, hull)| {
         let row = ((y - hull) / scale).floor() + 3.0;
         let row = BOAT.get(usize::try_from(row as i32).ok()?)?;
@@ -242,7 +266,7 @@ fn horizon(h: f32) -> f32 {
 /// Tells how many sessions work beyond those with a boat, in the first whole row of the sea. It waits while
 /// a bottle floats by there.
 fn write_more(area: Rect, buf: &mut Buffer, more: usize, view: View) {
-    if more == 0 || sea_room(view.w, view.h).0 == 0 {
+    if more == 0 || sea_room(view.w, view.h).count == 0 {
         return;
     }
     let shade = |c| color(if view.quiet { soften(c, 0.18, 0.82) } else { c });
@@ -274,6 +298,7 @@ pub fn render(area: Rect, buf: &mut Buffer, t: f32, body: Body, scene: &Scene) {
         waving: scene.waving,
         bottles: &bottles,
         boats: &boats,
+        boat_scale: sea_room(w, h).scale,
         surge: surges.map(|a| surge(t, a, quiet)).fold(0.0, f32::max),
     };
     for row in 0..area.height {
@@ -1018,6 +1043,7 @@ mod tests {
         for (w, h) in [
             (80, 24),
             (100, 44),
+            (81, 66),
             (200, 60),
             (80, 8),
             (80, 10),
@@ -1057,6 +1083,7 @@ mod tests {
                         waving: true,
                         bottles: &placed,
                         boats: &[],
+                        boat_scale: 1.0,
                         surge: 0.0,
                     };
                     for (x, y) in (0..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
@@ -1077,7 +1104,7 @@ mod tests {
                     }
                     // Under each hull there is water at any tide, not foam or sand.
                     let boats = sail(&scene.boats.slots, pw, ph, t, quiet);
-                    let (scale, _) = stance(pw, ph);
+                    let scale = sea_room(pw, ph).scale;
                     for (left, hull) in boats {
                         for x in 0..(5.0 * scale) as u16 {
                             let x = left + f32::from(x);
@@ -1088,7 +1115,7 @@ mod tests {
                                 -ph * if quiet { 0.0 } else { 0.025 },
                             );
                             assert!(hull + scale - 1.0 < shore, "{w}x{h} at {t}");
-                            assert!(hull > horizon(ph), "{w}x{h} at {t}");
+                            assert!(hull >= horizon(ph), "{w}x{h} at {t}");
                         }
                     }
                 }
@@ -1112,6 +1139,42 @@ mod tests {
             for ((x, y), (next_x, next_y)) in columns(one).into_iter().zip(columns(next)) {
                 assert_eq!(x, next_x);
                 assert!(y.abs_diff(next_y) <= 1);
+            }
+        }
+    }
+
+    #[test]
+    fn who_works_is_seen_in_every_pane_that_is_large_enough() {
+        for w in 31..=200 {
+            for h in 7..=80 {
+                assert!(boat_room(Rect::new(0, 0, w, h)) > 0, "{w}x{h}");
+            }
+            for h in [7, 8, 10, 24, 44, 66] {
+                let room = boat_room(Rect::new(0, 0, w, h));
+                for working in [1, 9] {
+                    // Bottles that lie there must not hide it.
+                    let mut scene = bottles(9, None);
+                    let boats = working.min(room);
+                    scene.boats = at_sea((0..boats).collect(), working - boats).boats;
+                    let buf = frame_with(Species::Sprout, w, h, 0.0, &scene);
+                    // Every hull is whole.
+                    let area = Rect::new(0, 0, w, h);
+                    let (top, (pw, ph)) = ((h - drawn(area).height) * 2, pixels(drawn(area)));
+                    let scale = sea_room(pw, ph).scale;
+                    let hulls = find(&buf, HULL);
+                    for (left, hull) in sail(&scene.boats.slots, pw, ph, 0.0, is_quiet(area)) {
+                        let x = left as u16..(left + 5.0 * scale) as u16;
+                        let y = top + hull as u16..top + (hull + scale) as u16;
+                        let seen = hulls
+                            .iter()
+                            .filter(|p| x.contains(&p.0) && y.contains(&p.1));
+                        let (seen, whole) = (seen.count(), x.len() * y.len());
+                        assert_eq!(seen, whole, "{w}x{h}");
+                    }
+                    let number = format!("▀+{}▀", working - boats);
+                    let is_told = (0..h).any(|y| row(&buf, y).ends_with(&number));
+                    assert_eq!(is_told, working > boats, "{working} in {w}x{h}");
+                }
             }
         }
     }
@@ -1188,6 +1251,7 @@ mod tests {
                             is_quiet(buf.area),
                         ),
                         boats: &[],
+                        boat_scale: 1.0,
                         surge: 0.0,
                     };
                     for (x, y) in (1..h).flat_map(|y| (0..w).map(move |x| (x, y))) {
