@@ -1,7 +1,7 @@
 import type { Elements, EngineInterface, Register, RenderSurface } from 'claude-code'
 
-import { readBand, toggleBand, watchBand } from './band'
 import { bandSizes, cells, desktopBandSizes, desktopPaneSize, desktopSource, paneSize } from './cells'
+import { choice, readChoices, toggleBand, togglePicture, watchChoices } from './choices'
 import {
   KEY,
   PANE,
@@ -47,12 +47,9 @@ export const register: Register = (on, options) => {
     species: String(options.species),
     ownPet: String(options.pet ?? '').trim(),
     isFollowing: false,
-    isBandOff: false,
-    wasBandOff: false,
-    isWatchingBand: false,
-    isReadingBand: false,
-    bandToggles: 0,
-    bandSaves: 0,
+    band: choice('isBandOff'),
+    bandPicture: choice('isBandPictureOff'),
+    isWatchingChoices: false,
     pet: { link: 'starting' },
     isMissingTold: false,
     picture: null,
@@ -77,22 +74,26 @@ export const register: Register = (on, options) => {
   }
 
   on('session.start', async ($, e, next) => {
-    await readBand($, stage)
+    await readChoices($, stage)
     // Without a surface, as under `claude -p`, nobody would see the pet.
     if (e.surface !== null) {
       void follow($, stage)
-      watchBand($, stage)
+      watchChoices($, stage)
     }
     // Last, so that a name another mod has taken does not cost the pet.
     await $.command.register({ name: 'pet', description: 'Open your Buddy in a side pane' })
     await $.command.register({ name: 'pet-band', description: 'Show or hide your Buddy above the prompt' })
+    await $.command.register({
+      name: 'pet-picture',
+      description: "Show or hide your Buddy's picture above the prompt in terminals. The line of text stays.",
+    })
     await $.command.register({ name: 'pet-open', description: 'Open the most urgent bottle and go to its session' })
     return next(e)
   })
 
   on('session.attach', ($, e, next) => {
     void follow($, stage)
-    watchBand($, stage)
+    watchChoices($, stage)
     return next(e)
   })
 
@@ -110,6 +111,8 @@ export const register: Register = (on, options) => {
 
   on('command.run', { command: 'pet-band' }, async $ => ({ text: await toggleBand($, stage) }))
 
+  on('command.run', { command: 'pet-picture' }, async $ => ({ text: await togglePicture($, stage) }))
+
   on('command.run', { command: 'pet-open' }, async $ => ({
     text: await openNext($, stage),
     // Its words may come from another device, so they are not for the model.
@@ -120,12 +123,14 @@ export const register: Register = (on, options) => {
     const wasImage = sites.get(e.requestId)?.isImage
     if (e.surface === 'terminal') sites.delete(e.requestId)
     const { pet: now, picture } = stage
-    if (e.props.hasSurvey || stage.isBandOff || now.link === 'starting') return next(e)
+    if (e.props.hasSurvey || stage.band.isOff || now.link === 'starting') return next(e)
     // The pane goes on saying it.
     if (now.link === 'missing' && stage.isMissingTold) return next(e)
 
     const { maxRows, bodyColumns, isCollapsed } = e.props
-    if (e.surface === 'terminal' && !isCollapsed && now.link === 'live' && picture !== null) {
+    // Hidden or without room, the pet is not drawn at all, so nothing repaints it or tries images for it.
+    const isShown = e.surface === 'terminal' && !stage.bandPicture.isOff
+    if (isShown && !isCollapsed && now.link === 'live' && picture !== null) {
       // Fullscreen already keeps half of the rows free. Elsewhere `maxRows` is the whole terminal.
       const isFullscreen = e.viewport?.isFullscreen !== false
       const size = bandSizes(picture).find(

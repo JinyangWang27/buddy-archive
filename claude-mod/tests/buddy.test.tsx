@@ -75,7 +75,8 @@ function engine(on: On, { installed = () => true, stored = {} }: World = {}) {
   const disk = { isLocked: false, reads: 0, delay: Promise.resolve() }
   on('store.get', async (_, e) => {
     const value = saved[e.key]
-    disk.reads++
+    // The other choice is looked at together with this one.
+    if (e.key === 'isBandOff') disk.reads++
     await disk.delay
     return { value }
   })
@@ -412,6 +413,195 @@ describe('the band', () => {
     await clock.settle()
     const ui = await $.ui.mount(BAND)
     expect(await wordsOf(ui)).toEqual([])
+    await ui.unmount()
+  })
+})
+
+describe('the picture in the band', () => {
+  const run = ($: Engine, command: string) =>
+    $.command.run({
+      command,
+      args: '',
+      origin: { kind: 'composer' },
+      presentation: { isFullscreen: true, columns: 100 },
+    })
+  const HIDDEN = "Buddy's picture is hidden above the prompt in terminals. /pet-picture shows it again."
+  const SHOWN = "Buddy's picture is shown above the prompt in terminals. /pet-picture hides it."
+  const pictureIn = async (ui: Drawing) => [
+    ...(await ui.findAll({ type: 'Raster' })),
+    ...(await ui.findAll({ type: 'Image' })),
+  ]
+  const wide = (bodyColumns: number) => ({ ...BAND, props: { ...BAND.props, bodyColumns } })
+
+  test('is toggled by /pet-picture, and the band is its one line without it', SLOW, async ($, on) => {
+    const { clock, latest, saved } = engine(on)
+    await $.session.start(START)
+    latest().write(...WAITING, levelLine(6, 1610))
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await pictureIn(ui)).toHaveLength(1)
+    expect((await run($, 'pet-picture')).text).toBe(HIDDEN)
+    expect(saved).toEqual({ isBandPictureOff: true })
+    expect(await pictureIn(ui)).toEqual([])
+    expect(await wordsOf(ui)).toEqual(['Buddy: 1 waiting for you · 1 finished · 1 working'])
+    expect((await run($, 'pet-picture')).text).toBe(SHOWN)
+    expect(await pictureIn(ui)).toHaveLength(1)
+    expect(await wordsOf(ui)).toEqual([ASK, DONE])
+    expect(saved).toEqual({ isBandPictureOff: false })
+    await ui.unmount()
+  })
+
+  test('leaves the same line at every width as a band too low for it', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...WAITING, levelLine(6, 1610))
+    await clock.settle()
+    /** Everything that is drawn, in order. */
+    const all = async (columns: number, maxRows: number) => {
+      const site = wide(columns)
+      const ui = await $.ui.mount({ ...site, props: { ...site.props, maxRows } })
+      expect(await pictureIn(ui)).toEqual([])
+      const boxes = await ui.findAll({ type: 'Box' })
+      const drawn = {
+        words: await wordsOf(ui),
+        levels: await levelsOf(ui),
+        buttons: (await ui.findAll({ type: 'Button' })).length,
+        // The kit stacks the band and its own row. The band stacks nothing, so it is one row.
+        columns: boxes.filter(({ props }) => props.flexDirection === 'column').length,
+      }
+      await ui.unmount()
+      return drawn
+    }
+    const widths = [30, 50, 65, 80, 100, 200]
+    const low = []
+    for (const columns of widths) low.push(await all(columns, 7))
+    await run($, 'pet-picture')
+    for (const [i, columns] of widths.entries()) {
+      const drawn = await all(columns, 14)
+      expect(drawn).toEqual(low[i])
+      expect(drawn).toMatchObject({ buttons: 1, columns: 1 })
+      expect(drawn.words).toHaveLength(1)
+      expect(drawn.words[0]).toContain('1 waiting for you')
+    }
+    expect((await all(100, 14)).levels).toHaveLength(1)
+  })
+
+  test('is hidden in other open sessions and in later ones', SLOW, async ($, on) => {
+    const { clock, latest, saved } = engine(on, { stored: { isBandPictureOff: true } })
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    expect(await pictureIn(ui)).toEqual([])
+    for (const isOff of [false, true]) {
+      saved.isBandPictureOff = isOff
+      await clock.advance(3_000)
+      expect((await pictureIn(ui)).length === 0).toBe(isOff)
+    }
+    await ui.unmount()
+  })
+
+  test('keeps the choice made here over an older look and a failed save', SLOW, async ($, on) => {
+    const { clock, latest, saved, disk } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    // This look reads that the picture is shown, and is slow to say so.
+    let answer = () => {}
+    disk.delay = new Promise(resolve => (answer = resolve))
+    await clock.advance(3_000)
+    await run($, 'pet-picture')
+    answer()
+    await clock.settle()
+    expect(await pictureIn(ui)).toEqual([])
+    expect(saved.isBandPictureOff).toBe(true)
+
+    disk.isLocked = true
+    expect((await run($, 'pet-picture')).text).toBe(`${SHOWN} This could not be saved for other sessions.`)
+    await clock.advance(6_000)
+    expect(await pictureIn(ui)).toHaveLength(1)
+    await ui.unmount()
+  })
+
+  test('is a choice of its own beside /pet-band', SLOW, async ($, on) => {
+    const { clock, latest, saved } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    await run($, 'pet-band')
+    const whole = ' Buddy as a whole is hidden there now, and /pet-band shows it.'
+    expect((await run($, 'pet-picture')).text).toBe(HIDDEN + whole)
+    expect(saved).toEqual({ isBandOff: true, isBandPictureOff: true })
+    expect(await wordsOf(ui)).toEqual([])
+    await run($, 'pet-band')
+    expect(await pictureIn(ui)).toEqual([])
+    expect(await wordsOf(ui)).toEqual(['Buddy: nothing waiting · 2 working'])
+    await run($, 'pet-band')
+    expect((await run($, 'pet-picture')).text).toBe(SHOWN + whole)
+    await run($, 'pet-band')
+    expect(await pictureIn(ui)).toHaveLength(1)
+    await ui.unmount()
+  })
+
+  test('hidden, changes nothing in the pane and on other surfaces', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...WAITING, levelLine(6, 1610))
+    await clock.settle()
+    const sites = (['terminal', 'desktop', 'vscode', 'mobile'] as const).flatMap(surface => [
+      { ...PANE, surface },
+      ...(surface === 'terminal' ? [] : [{ ...BAND, surface }]),
+    ])
+    const all = async () => {
+      const drawn = []
+      for (const site of sites) {
+        const ui = await $.ui.mount(site)
+        const pictures = (await pictureIn(ui)).map(({ type, props }) => [type, props.columns, props.rows])
+        drawn.push([site.surface, site.component, pictures, await wordsOf(ui), await levelsOf(ui)])
+        await ui.unmount()
+      }
+      return drawn
+    }
+    const before = await all()
+    expect(before.filter(([, , pictures]) => pictures?.length === 1)).toHaveLength(3)
+    await run($, 'pet-picture')
+    expect(await all()).toEqual(before)
+  })
+
+  test('hidden, costs the band no repaint, probe or image', { ...SLOW, options: { pet: 'block' } }, async ($, on) => {
+    const { clock, latest, blits, screen } = engine(on)
+    screen.showsImages = true
+    let redraws = 0
+    on('ui.invalidate', (_, e, next) => {
+      redraws++
+      return next(e)
+    })
+    await $.session.start(START)
+    latest().write(...OWN_PET)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    // Hidden before the repaint that would try an image.
+    await run($, 'pet-picture')
+    expect(await pictureIn(ui)).toEqual([])
+    blits.length = redraws = 0
+    const shows = OWN_PET.filter(line => line.includes('"show"'))
+    for (let i = 0; i < 10; i++) latest().write(...shows)
+    await clock.advance(10_000)
+    expect(blits).toEqual([])
+    expect(redraws).toBe(0)
+    expect(await pictureIn(ui)).toEqual([])
+
+    // The pane finds out by itself, and only it is repainted.
+    const pane = await $.ui.mount(PANE)
+    for (let i = 0; i < 3; i++) latest().write(...shows)
+    await clock.advance(1_000)
+    expect(blits.length).toBeGreaterThan(0)
+    expect(new Set(blits.map(({ requestId }) => requestId))).toEqual(new Set(['buddy']))
+    expect(await pane.findAll({ type: 'Raster' })).toEqual([])
+    expect(await pictureIn(pane)).toHaveLength(1)
+    await pane.unmount()
     await ui.unmount()
   })
 })
