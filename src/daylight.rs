@@ -61,7 +61,7 @@ pub struct Light {
     pub night: f32,
 }
 
-const DAYLIGHT: Light = Light {
+pub const DAYLIGHT: Light = Light {
     sky: [[96.0, 182.0, 236.0], [255.0, 232.0, 196.0]],
     sea: [[38.0, 128.0, 176.0], [122.0, 218.0, 208.0]],
     foam: [250.0, 253.0, 250.0],

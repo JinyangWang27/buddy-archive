@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use crate::events::{Kind, Logs, in_order};
+use crate::events::{Kind, Logs, finishes, in_order};
 
 // Rule set 1. All numbers of the rules are here. A change gives everyone another total, so it needs
 // another number.
@@ -28,7 +28,10 @@ pub struct Counts {
 
 impl Counts {
     fn fold(logs: &Logs) -> Self {
-        let mut counts = Self::default();
+        let mut counts = Self {
+            finished: finishes(logs).count() as u64,
+            ..Self::default()
+        };
         let mut last = BTreeMap::new();
         let mut bottles = HashSet::new();
         let mut opened = HashSet::new();
@@ -41,9 +44,6 @@ impl Counts {
                 continue;
             }
             let previous = last.insert((&event.device, &event.host, &event.session), &event.kind);
-            if event.kind == Kind::Finished && previous != Some(&Kind::Finished) {
-                counts.finished += 1;
-            }
             if matches!(event.kind, Kind::Working | Kind::Finished)
                 && previous == Some(&Kind::NeedsYou)
             {

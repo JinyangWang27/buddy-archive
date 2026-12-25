@@ -177,6 +177,18 @@ pub fn in_order(logs: &Logs) -> impl Iterator<Item = &Event> {
         .filter(move |event| seen.insert(event.id.as_str()))
 }
 
+/// The events with which a turn ended, for everything that counts work. An end that was reported twice, with
+/// nothing of its session in between, is there once, as the first of them.
+pub fn finishes(logs: &Logs) -> impl Iterator<Item = &Event> {
+    let mut last = BTreeMap::new();
+    let events = in_order(logs).filter(|event| event.kind.is_of_session());
+    events.filter(move |event| {
+        let session = (&event.device, &event.host, &event.session);
+        let previous = last.insert(session, &event.kind);
+        event.kind == Kind::Finished && previous != Some(&Kind::Finished)
+    })
+}
+
 struct Session {
     last: Event,
     bottle: Option<Event>,
