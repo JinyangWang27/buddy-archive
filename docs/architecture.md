@@ -39,8 +39,8 @@ flowchart LR
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
 | infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, request and record, the switch and record of strips, files of a pet and clock. |
 | infrastructure | `pane` | Recognize the terminal pane, check that it is the host's own and run the terminal's commands to focus it. |
-| infrastructure | `rex` | Every command of Rex that Buddy runs, and what its answers mean. A second terminal with a strip gets a module like it. |
-| infrastructure | `cmux` | The same for cmux. So far, it only focuses a surface. |
+| infrastructure | `rex` | Every command of Rex that Buddy runs, and what its answers mean, for the jump and the strip. |
+| infrastructure | `cmux` | The same for cmux, and how high a strip should be there. |
 | infrastructure | `background` | Start a hidden command of this binary without waiting, leave the terminal, and stop on signals. Shared by `sync` and `strip`. |
 | infrastructure | `config_file` | A settings file of another program. Follow links to it, keep a backup and replace it as a whole. |
 | infrastructure | `json` | Parse JSON that will be written again, and refuse repeated keys, which would get lost. |
@@ -57,7 +57,7 @@ flowchart LR
 | presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look and scene state. The pet without the beach is one of time, look and pose. |
 | presentation | `claude-mod/` | TypeScript. Keep `buddy frames` running, turn pixels into cells or an image, lay out text and run `buddy open` when asked. No art, animation or session rules. |
 
-Introduce a trait where substitution or testing needs one. The only one is `Transport` in `sync`.
+Introduce a trait where substitution or testing needs one. There are two, `Transport` in `sync` and `Terminal` in `strip`.
 
 ## Data directory
 
@@ -71,7 +71,7 @@ Introduce a trait where substitution or testing needs one. The only one is `Tran
 | `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events | Never |
 | `panes.lock` | Empty, held while a hook replaces `panes.json` | Never |
 | `strip-on` | Empty, there while [strips](agent-integration.md#the-strip) are on | Never |
-| `strips.json` | For each of the 200 windows whose strip changed last, the window ID, the block ID of the strip, and whether it is open, leaving or dismissed. Only the user may read it. | Never |
+| `strips.json` | For each of the 200 windows of Rex and workspaces of cmux whose strip changed last, its ID, the block or surface ID of the strip, and whether it is open, leaving or dismissed. Only the user may read it. | Never |
 | `strips.lock` | Empty, held while a strip opens or `strips.json` is replaced | Never |
 | `sync.json` | The transport and its address, which can hold a token. Only the user may read it. | Never |
 | `sync/git/` | A bare repository for the [git transport](sync.md#the-git-transport). It can be fetched again. | Only this device's branch |

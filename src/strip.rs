@@ -1,11 +1,15 @@
 //! The strip: `buddy watch` in a small pane that opens beside agent sessions and closes with them.
 //!
 //! Nothing runs in between. A hook starts a short run that opens the strip, and the strip itself looks
-//! at its window to know when to leave. Only Rex is known so far, and its commands are in `rex`.
+//! at its window to know when to leave. The rules are here. What a terminal does its own way is behind
+//! `Terminal`, in `rex` and `cmux`.
+//!
+//! The words are those of Rex. In cmux, a block is a surface and a window is a workspace, because that is
+//! what one sees together.
 
 use std::env;
-use std::ffi::OsString;
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -14,23 +18,24 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::background::{self, cancelled_by_signals, leave_terminal};
+use crate::cmux::Beside;
 use crate::events::State;
 use crate::pane::Pane;
-use crate::rex::{Block, Rex, Whereabouts};
+use crate::rex::Rex;
 use crate::store::{self, Reader, Store};
 use crate::sync::say;
 
 /// The hidden command that a hook starts. It calls `open`.
 pub const OPEN: &str = "open";
-/// The label of the strip's pane, by which it is recognized. The user may change it.
-const LABEL: &str = "buddy strip";
+/// The label of the strip's block, by which it is recognized in Rex. The user may change it.
+pub const LABEL: &str = "buddy strip";
+/// What the strip runs of this binary.
+pub const ARGS: [&str; 2] = ["watch", "--strip"];
 
 /// Rows the strip asks for. The pet with its arm raised is this high, and bottles lie beside it.
-const ROWS: u64 = 8;
-/// The strip's share of a pane whose height is unknown, in percent.
-const USUAL_SHARE: u64 = 20;
-/// The most it takes from a low pane. The agent needs the rest.
-const LARGEST_SHARE: u64 = 40;
+pub const ROWS: u64 = 8;
+/// The most it takes from a low pane, in percent. The agent needs the rest.
+pub const LARGEST_SHARE: u64 = 40;
 
 /// How long a run waits for another one that opens a strip. That one gives up earlier.
 const OPENING: Duration = Duration::from_secs(10);
@@ -46,8 +51,74 @@ const GRACE: Duration = Duration::from_secs(10);
 /// How long it stays without a session if it cannot write down that it is leaving. A run that opens a
 /// strip holds the lock for a few seconds, so only something broken takes longer.
 const LONGEST_ALONE: Duration = Duration::from_secs(60);
+/// How often a strip tries in vain to get its height before it keeps the one it has.
+const FITTINGS: u32 = 3;
 /// Windows remembered. The one whose strip changed the longest ago goes first.
 const WINDOWS: usize = 200;
+
+/// What the rules need from a terminal, asked for one block. Everything it runs shares one deadline, and
+/// what it returns has been checked.
+pub trait Terminal {
+    /// The block this was made for. IDs of blocks and windows name their kind, so those of two terminals
+    /// never match.
+    fn block(&self) -> &str;
+    /// The block of a recorded pane, unless it belongs to another terminal.
+    fn block_of(&self, pane: &Pane) -> Option<String>;
+    fn around(&self) -> Around;
+    /// How many rows of text the block shows, if that is needed to split it.
+    fn rows(&self) -> Option<u64> {
+        None
+    }
+    /// Opens a strip below the block, which keeps the focus. Returns the ID of the new block.
+    fn split_below(&self, rows: Option<u64>, launch: &Launch) -> Option<String>;
+    /// Gives the block the height of a strip, if `split_below` could not. `rows` tells how many it has.
+    /// Uses what `around` saw.
+    fn fit(&self, _rows: &dyn Fn() -> Option<u64>) -> Fit {
+        Fit::Done
+    }
+}
+
+/// What a terminal says about the place of a block.
+#[derive(Debug, PartialEq)]
+pub enum Around {
+    /// All blocks of the window that shows it, itself included.
+    Window { window: String, blocks: Vec<Block> },
+    /// The block does not exist.
+    Gone,
+    /// No answer, none that can be true, or no window shows the block.
+    Unknown,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Block {
+    pub id: String,
+    /// Empty where the terminal has none.
+    pub label: String,
+}
+
+/// What to start in a strip. Its arguments are `ARGS`.
+pub struct Launch {
+    pub program: PathBuf,
+    pub home: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fit {
+    /// Nothing is left to do.
+    Done,
+    /// The window is not on screen, so its blocks have no height yet.
+    Hidden,
+    Failed,
+}
+
+/// `None` in a terminal without strips.
+fn terminal_of<'a>(pane: &'a Pane, cancelled: &'a AtomicBool) -> Option<Box<dyn Terminal + 'a>> {
+    Some(match pane {
+        Pane::Rex { .. } => Box::new(Rex::of(pane, cancelled)?),
+        Pane::Cmux { .. } => Box::new(Beside::of(pane, cancelled)?),
+        Pane::Tmux { .. } => return None,
+    })
+}
 
 /// What is known about the strip of one window. It stays on the device.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -121,7 +192,7 @@ fn next_step(strips: &[Strip], window: &str, blocks: &[Block]) -> Step {
 /// Makes sure that the window of this pane gets a strip, if the user wants strips. Never waits and
 /// never fails, because hooks call this. The pane has to come from this process's own environment.
 pub fn request(store: &Store, pane: &Pane) {
-    if store.is_strip_on() && matches!(pane, Pane::Rex { .. }) {
+    if store.is_strip_on() && matches!(pane, Pane::Rex { .. } | Pane::Cmux { .. }) {
         // It inherits the variables that name the pane.
         background::start(store, &["strip", OPEN]);
     }
@@ -133,7 +204,7 @@ pub fn open(store: &Store) {
     if !leave_terminal() || !store.is_strip_on() {
         return;
     }
-    if let (Some(pane), Ok(cancelled)) = (Pane::rex_from_env(), cancelled_by_signals()) {
+    if let (Some(pane), Ok(cancelled)) = (Pane::from_env(), cancelled_by_signals()) {
         // The next event tries again.
         let _ = open_beside(store, &pane, &cancelled);
     }
@@ -141,50 +212,36 @@ pub fn open(store: &Store) {
 
 fn open_beside(store: &Store, pane: &Pane, cancelled: &AtomicBool) -> Option<()> {
     let _lock = store.lock_strips(OPENING).ok()?;
-    let rex = Rex::of(pane, cancelled)?;
-    let Whereabouts::Window(window) = rex.whereabouts() else {
+    let terminal = terminal_of(pane, cancelled)?;
+    let Around::Window { window, blocks } = terminal.around() else {
         return None;
     };
-    let blocks = rex.blocks(&window)?;
     let strips = load(store).ok()?;
     match next_step(&strips, &window, &blocks) {
         Step::Nothing => {}
         Step::Dismiss(strip) => save(store, &with(strips, strip)).ok()?,
         Step::Open => {
-            let share = share(rex.rows());
-            let command = [
-                env::current_exe().ok()?.into(),
-                "watch".into(),
-                "--strip".into(),
-            ];
-            let mut home = OsString::from("BUDDY_HOME=");
-            home.push(store.absolute_home().ok()?);
-            // It starts without a shell, so it may lack what the shell of the session set up. The strip
-            // needs `rex`, and syncing needs git and the keys of the user's SSH agent.
-            let env = [home, "PATH".into(), "SSH_AUTH_SOCK".into()];
+            let rows = terminal.rows();
+            let launch = Launch {
+                program: env::current_exe().ok()?,
+                home: store.absolute_home().ok()?,
+            };
             // The user may have turned strips off meanwhile.
             if !store.is_strip_on() {
                 return None;
             }
-            let block = rex.split_below(share, LABEL, &env, &command)?;
+            let block = terminal.split_below(rows, &launch)?;
             let state = Condition::Open;
             let strip = Strip {
                 window,
                 block,
                 state,
             };
-            // The strip also does this itself, in case Rex answered too late.
+            // The strip also does this itself, in case the terminal answered too late.
             save(store, &with(strips, strip)).ok()?;
         }
     }
     Some(())
-}
-
-/// The strip's part of a pane with this many rows, in percent.
-fn share(rows: Option<u64>) -> u64 {
-    rows.filter(|&rows| rows > 0)
-        .map_or(USUAL_SHARE, |rows| (ROWS * 100).div_ceil(rows))
-        .clamp(1, LARGEST_SHARE)
 }
 
 /// Looks after a strip while it is shown, on a thread of its own so that the view never waits. Dropping
@@ -195,12 +252,12 @@ pub struct Tending {
 }
 
 impl Tending {
-    /// Sets `leave` when the view should end.
-    pub fn start(store: Store, leave: Arc<AtomicBool>) -> Option<Self> {
+    /// Sets `leave` when the view should end. `rows` tells how high the view is.
+    pub fn start(store: Store, leave: Arc<AtomicBool>, rows: fn() -> Option<u64>) -> Option<Self> {
         let cancelled = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&cancelled);
         let worker = thread::Builder::new().spawn(move || {
-            if tend(&store, &stopped) {
+            if tend(&store, &stopped, rows) {
                 leave.store(true, Ordering::Relaxed);
             }
         });
@@ -222,9 +279,10 @@ impl Drop for Tending {
 }
 
 /// Returns whether the strip should leave, or `false` once it is cancelled.
-fn tend(store: &Store, cancelled: &AtomicBool) -> bool {
+fn tend(store: &Store, cancelled: &AtomicBool, rows: fn() -> Option<u64>) -> bool {
     // Without a block of its own it cannot look around, and only leaves when strips are turned off.
-    let pane = Pane::rex_from_env();
+    let pane = own_pane();
+    let mut fittings = FITTINGS;
     let mut reader = store.reader();
     let mut state = State::default();
     let mut looked: Option<Instant> = None;
@@ -235,11 +293,12 @@ fn tend(store: &Store, cancelled: &AtomicBool) -> bool {
             return true;
         }
         let is_due = looked.is_none_or(|looked| looked.elapsed() >= LOOK);
-        if let Some(pane @ Pane::Rex { block, .. }) = &pane
-            && (is_due || is_leaving)
+        if (is_due || is_leaving)
+            && let Some(terminal) = pane.as_ref().and_then(|pane| terminal_of(pane, cancelled))
         {
-            let sight = look(store, pane, &mut reader, &mut state, cancelled);
+            let sight = look(store, &*terminal, &mut reader, &mut state);
             looked = Some(Instant::now());
+            let is_seen = matches!(sight, Sight::Sessions(_) | Sight::Nobody(_));
             let alone = grace.alone(&sight, Instant::now());
             is_leaving = alone >= GRACE;
             let is_noted = match sight {
@@ -252,7 +311,7 @@ fn tend(store: &Store, cancelled: &AtomicBool) -> bool {
                     } else {
                         Condition::Open
                     };
-                    let block = block.clone();
+                    let block = terminal.block().into();
                     let strip = Strip {
                         window,
                         block,
@@ -264,10 +323,26 @@ fn tend(store: &Store, cancelled: &AtomicBool) -> bool {
             if may_leave(alone, is_noted) {
                 return !cancelled.load(Ordering::Relaxed);
             }
+            if is_seen && fittings > 0 && !is_leaving {
+                fittings = match terminal.fit(&rows) {
+                    Fit::Done => 0,
+                    // It costs nothing to wait until the user goes there.
+                    Fit::Hidden => fittings,
+                    Fit::Failed => fittings - 1,
+                };
+            }
         }
         thread::park_timeout(GLANCE);
     }
     false
+}
+
+/// The block a strip runs in. cmux may have been started from Rex and passes on its variables. In Rex,
+/// the strip has no shell, and what other terminals left in the environment does not matter.
+fn own_pane() -> Option<Pane> {
+    Pane::from_env()
+        .filter(|pane| matches!(pane, Pane::Cmux { .. }))
+        .or_else(Pane::rex_from_env)
 }
 
 /// What a strip sees in its window.
@@ -278,29 +353,17 @@ enum Sight {
     Nobody(String),
     /// Its own block does not exist.
     Gone,
-    /// Rex gave no answer, or no window shows the strip. Neither says anything about the sessions.
+    /// The terminal gave no answer that counts. That says nothing about the sessions.
     Unknown,
 }
 
-fn look(
-    store: &Store,
-    pane: &Pane,
-    reader: &mut Reader,
-    state: &mut State,
-    cancelled: &AtomicBool,
-) -> Sight {
-    let Some(rex) = Rex::of(pane, cancelled) else {
-        return Sight::Unknown;
+fn look(store: &Store, terminal: &dyn Terminal, reader: &mut Reader, state: &mut State) -> Sight {
+    let (window, blocks) = match terminal.around() {
+        Around::Window { window, blocks } => (window, blocks),
+        Around::Gone => return Sight::Gone,
+        Around::Unknown => return Sight::Unknown,
     };
-    let window = match rex.whereabouts() {
-        Whereabouts::Window(window) => window,
-        Whereabouts::Gone => return Sight::Gone,
-        Whereabouts::NoWindow | Whereabouts::Unknown => return Sight::Unknown,
-    };
-    let Some(blocks) = rex.blocks(&window) else {
-        return Sight::Unknown;
-    };
-    // Read after Rex answered, so that a session that just started counts.
+    // Read after the terminal answered, so that a session that just started counts.
     if reader.poll() {
         *state = State::fold(reader.logs());
     }
@@ -311,9 +374,9 @@ fn look(
     let Ok(panes) = store.panes_of(is_live) else {
         return Sight::Unknown;
     };
-    let is_here = |pane: &Pane| match pane {
-        Pane::Rex { block, .. } => blocks.iter().any(|b| b.id == *block),
-        Pane::Tmux { .. } | Pane::Cmux { .. } => false,
+    let is_here = |pane: &Pane| {
+        let block = terminal.block_of(pane);
+        block.is_some_and(|block| blocks.iter().any(|b| b.id == block))
     };
     if panes.iter().any(is_here) {
         Sight::Sessions(window)
@@ -363,7 +426,9 @@ pub fn on(store: &Store) -> io::Result<()> {
     }
     save(store, &strips)?;
     store.turn_strip_on()?;
-    say("The strip is on. In Rex, it opens below an agent session with the session's next event.")
+    say(
+        "The strip is on. In Rex and cmux, it opens below an agent session with the session's next event.",
+    )
 }
 
 pub fn off(store: &Store) -> io::Result<()> {
@@ -447,7 +512,7 @@ mod tests {
             // A session came back.
             (10, Sight::Sessions("w".into()), 0),
             (12, nobody(), 0),
-            // Rex did not answer.
+            // The terminal did not answer.
             (20, Sight::Unknown, 0),
             (23, nobody(), 0),
             (33, nobody(), 10),
@@ -467,14 +532,5 @@ mod tests {
         ] {
             assert_eq!(may_leave(Duration::from_secs(seconds), is_noted), leaves);
         }
-    }
-
-    #[test]
-    fn the_share_gives_eight_rows_and_leaves_the_agent_most_of_a_low_pane() {
-        for (rows, percent) in [(66, 13), (40, 20), (24, 34), (12, 40), (1, 40), (5000, 1)] {
-            assert_eq!(share(Some(rows)), percent, "{rows}");
-        }
-        assert_eq!(share(None), USUAL_SHARE);
-        assert_eq!(share(Some(0)), USUAL_SHARE);
     }
 }
