@@ -196,7 +196,7 @@ fn report() -> String {
         .map(|bottle| bottle.lines(now, own.as_ref())[0].clone() + "\n")
         .collect();
     if lines.is_empty() {
-        // shortcut: the name is fixed, read it from storage once `buddy hatch` exists
+        // shortcut: the name is fixed, the views do not show the hatched Buddy yet
         return "Levey is enjoying the sunshine on the beach.\n".into();
     }
     lines

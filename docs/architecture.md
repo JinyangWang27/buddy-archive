@@ -1,6 +1,6 @@
 # Architecture
 
-Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames`, `buddy open` and `buddy level` read them, and no service runs in between. If [sync](sync.md) is set up, hooks and views start short background runs of `buddy sync`, which exchange copies of the logs with other devices. If the [strip](agent-integration.md#the-strip) is on, hooks also start short runs that open `buddy watch` beside a session. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`. [`buddy connect`](agent-integration.md#set-it-up) adds the hooks to the settings of a host, and takes no part after that.
+Buddy is one Rust package with one binary. Hooks write events, `buddy watch`, `buddy frames`, `buddy open`, `buddy level` and `buddy status` read them, and no service runs in between. If [sync](sync.md) is set up, hooks and views start short background runs of `buddy sync`, which exchange copies of the logs with other devices. If the [strip](agent-integration.md#the-strip) is on, hooks also start short runs that open `buddy watch` beside a session. A [mod](agent-integration.md#inside-claude-code) draws what `buddy frames` sends inside Claude Code and calls `buddy open`. [`buddy connect`](agent-integration.md#set-it-up) adds the hooks to the settings of a host, and takes no part after that.
 
 ```mermaid
 flowchart LR
@@ -26,7 +26,9 @@ flowchart LR
     Watch -->|focus| Terminal[Rex, tmux or cmux]
     Mod -->|button or command| Open[buddy open]
     Fold --> Open
-    Fold --> Level[buddy level]
+    Fold --> Level[buddy level and status]
+    Hatch[buddy hatch] -->|hatched| Own
+    Hatch -.->|starts| Sync
     Panes --> Open
     Open -->|opened| Own
     Open -->|focus| Terminal
@@ -36,6 +38,7 @@ flowchart LR
 | --- | --- | --- |
 | domain | `events` | Event types, the order in which every fold reads the logs, the fold of the state, what to open next and every time limit. Time and IDs come from outside. |
 | domain | `progression` | Count what earns [XP](progression.md) in the logs, turn it into a level, and tell a running view when that rose. Every number of the rule set is here. |
+| domain | `identity` | Find the [Buddy](decisions/011-identity-from-the-event-logs.md) in the logs, and check every value of a hatch. |
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
 | infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, request and record, the switch and record of strips, files of a pet and clock. |
 | infrastructure | `pane` | Recognize the terminal pane from a set of variables and run the terminal's commands to focus it. |
@@ -50,6 +53,7 @@ flowchart LR
 | application | `sync` | The [exchange](sync.md#the-contract-of-a-transport) that every transport shares, its trait, the commands of `buddy sync`, and [when it runs by itself](sync.md#syncing-by-itself). Hooks and views ask for a sync here. |
 | application | `open` | Open the next bottle and find its pane, shared by `buddy watch` and `buddy open`. Also the JSON answer of `buddy open`. |
 | application | `level` | The command `buddy level`, as text or as one JSON object. |
+| application | `hatch` | The commands `buddy hatch` and `buddy status`, the latter as text or as one JSON object. |
 | application | `strip` | When a [strip](agent-integration.md#the-strip) opens, when it leaves and which windows go without. The commands of `buddy strip`. |
 | application | `connect` | The commands `buddy connect` and `buddy disconnect`: preview, question and result. Its `Host` holds what is particular to one agent program: the settings file, the entries, and what to tell the user before and after a change. |
 | application | `entries` | Which hooks are Buddy's own, and how to add, update and remove them in parsed settings. No files and no terminal. |
@@ -70,6 +74,7 @@ Introduce a trait where substitution or testing needs one. There are two, `Trans
 | `device-id` | Random ID, created when it is first needed | Never |
 | `device-name` | The name set with `buddy device-name`. If it is missing or invalid, the name is `device-` and the first four characters of the device ID. | Only the name, as the [label](sync.md#labels) of events |
 | `events/<device-id>.jsonl` | One [event](domain-model.md#events) per line. This device appends only to its own. The others are [copies that arrived](sync.md#the-contract-of-a-transport), replaced as a whole. | A copy of its own, if sync is set up |
+| `hatch.lock` | Empty, held while a Buddy hatches | Never |
 | `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events, and whether it was inferred. While a hook looks for the pane of a Codex session, the ID of that search. | Never |
 | `panes.lock` | Empty, held while a hook replaces `panes.json` | Never |
 | `strip-on` | Empty, there while [strips](agent-integration.md#the-strip) are on | Never |
@@ -138,3 +143,4 @@ An MCP process lives for its client connection. No always-on service is required
 - [008 — Who runs sync](decisions/008-who-runs-sync.md)
 - [009 — The strip beside sessions](decisions/009-strip-beside-sessions.md)
 - [010 — XP from the event logs](decisions/010-xp-from-the-event-logs.md)
+- [011 — Identity from the event logs](decisions/011-identity-from-the-event-logs.md)

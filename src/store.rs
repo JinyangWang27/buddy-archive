@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::events::{Event, Kind, Logs, OwnDevice};
+use crate::events::{Event, Logs, OwnDevice};
 use crate::pane::Pane;
 
 /// How much of the log's end to search for a session's last state, so hooks stay fast.
@@ -22,7 +22,7 @@ const TAIL: u64 = 64 * 1024;
 const PANES: usize = 200;
 /// Longest session ID a pane is remembered for.
 const LONGEST_SESSION: usize = 256;
-/// Longest device name in characters.
+/// Longest name of a device or a Buddy in characters.
 const LONGEST_NAME: usize = 32;
 /// Longest file a device name is read from. Room for 32 characters of four bytes and some space.
 const LONGEST_NAME_FILE: u64 = 256;
@@ -31,6 +31,8 @@ const LONGEST_NAME_FILE: u64 = 256;
 const HOOK_PATIENCE: Duration = Duration::from_millis(200);
 /// How long a sync waits for another one, which may have started by itself.
 const SYNC_PATIENCE: Duration = Duration::from_secs(5);
+/// How long `buddy hatch` waits for another one, which only has to read the logs and add a line.
+const HATCH_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Where a session of this device lives. It stays on the device.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -220,9 +222,7 @@ impl Store {
             // What follows the last line break is unfinished, and readers ignore it too.
             .skip(1)
             .filter_map(Event::parse)
-            .find(|e| {
-                e.host == host && e.session == session && !matches!(e.kind, Kind::Opened { .. })
-            })
+            .find(|e| e.host == host && e.session == session && e.kind.is_of_session())
     }
 
     /// Adds one line to the log of the device that wrote the event.
@@ -258,7 +258,7 @@ impl Store {
     }
 
     /// Replaces the log of another device with a copy that arrived. Returns whether it differed. The
-    /// caller checks the ID with `is_device_id` and holds the lock from `lock_sync`.
+    /// caller checks the ID with `is_canonical_id` and holds the lock from `lock_sync`.
     pub fn replace_log(&self, device: &str, log: &[u8]) -> io::Result<bool> {
         let path = self.log(device);
         if read_if_any(&path)?.is_some_and(|old| old == log) {
@@ -384,6 +384,12 @@ impl Store {
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(e)) => Err(e),
         }
+    }
+
+    /// Held from looking for a Buddy until the new one is in the log.
+    pub fn lock_hatch(&self) -> io::Result<File> {
+        fs::create_dir_all(&self.home)?;
+        self.lock("hatch.lock", HATCH_PATIENCE)
     }
 
     fn strip_switch(&self) -> PathBuf {
@@ -604,9 +610,9 @@ pub fn is_id(text: &str) -> bool {
     text.len() == 36 && Uuid::parse_str(text).is_ok()
 }
 
-/// Whether a text is a device ID as Buddy writes it. In capitals it would be another ID with the same
-/// file on many disks.
-pub fn is_device_id(text: &str) -> bool {
+/// Whether a text is an ID exactly as Buddy writes it. In capitals, a device ID would be another one with
+/// the same file on many disks.
+pub fn is_canonical_id(text: &str) -> bool {
     is_id(text) && !text.contains(|c: char| c.is_ascii_uppercase())
 }
 
@@ -626,7 +632,7 @@ fn remove_if_any(removed: io::Result<()>) -> io::Result<()> {
     })
 }
 
-/// A device name without the space around it, or what is wrong with it.
+/// The name of a device or a Buddy without the space around it, or what is wrong with it.
 pub fn parse_name(text: &str) -> Result<String, &'static str> {
     let name = text.trim();
     if name.is_empty() || name.chars().count() > LONGEST_NAME {
@@ -744,7 +750,7 @@ fn identity(meta: &Metadata) -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::{SCHEMA, State};
+    use crate::events::{Kind, SCHEMA, State};
     use tempfile::{TempDir, tempdir};
 
     const NOW: u64 = 1_800_000_000_000;

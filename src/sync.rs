@@ -17,7 +17,7 @@ use serde_json::value::{RawValue, to_raw_value};
 use crate::background::{self, cancelled_by_signals, leave_terminal};
 use crate::events::ago;
 use crate::git::{self, Git};
-use crate::store::{self, Store, is_device_id};
+use crate::store::{self, Store, is_canonical_id};
 
 /// Largest log that is sent or taken in. GitHub refuses files above 100 MB.
 pub const LARGEST_LOG: u64 = 32 * 1024 * 1024;
@@ -60,7 +60,7 @@ fn exchange(store: &Store, transport: &mut dyn Transport) -> io::Result<Outcome>
     let own = store.device()?;
     let mut others = transport.devices()?;
     // This device's log is never taken from a transport.
-    others.retain(|device| is_device_id(device) && *device != own);
+    others.retain(|device| is_canonical_id(device) && *device != own);
     if others.len() > MOST_DEVICES {
         let text = format!("the other side holds logs of more than {MOST_DEVICES} devices");
         return Err(io::Error::new(ErrorKind::InvalidData, text));

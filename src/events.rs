@@ -46,6 +46,21 @@ pub enum Kind {
     Opened {
         bottle: String,
     },
+    /// A Buddy came into being. It belongs to no session, so host, session and project are empty. The
+    /// values are as they were written, `identity` checks them.
+    Hatched {
+        /// The ID of the Buddy.
+        buddy: String,
+        name: String,
+        species: String,
+    },
+}
+
+impl Kind {
+    /// Whether it says what a session does.
+    pub fn is_of_session(&self) -> bool {
+        !matches!(self, Self::Opened { .. } | Self::Hatched { .. })
+    }
 }
 
 /// The device that shows the events, as it is called now.
@@ -71,15 +86,19 @@ impl Event {
         self.kind == Kind::NeedsYou
     }
 
-    /// The bottle's text from complete to shortest, so narrow panes can pick one that fits. An event of
-    /// this device shows its current name, whatever it was called when it wrote the event.
-    pub fn lines(&self, now: u64, own: Option<&OwnDevice>) -> Vec<String> {
-        let label = match own {
+    /// The name to show for the device that wrote it. This device appears under its current one, whatever
+    /// it was called when it wrote the event.
+    pub fn device_name(&self, own: Option<&OwnDevice>) -> String {
+        clean(match own {
             Some(own) if own.id == self.device => &own.name,
             _ => &self.device_label,
-        };
-        let clean = |label: &str| label.replace(char::is_control, "?");
-        let (host, project, device) = (clean(&self.host), clean(&self.project), clean(label));
+        })
+    }
+
+    /// The bottle's text from complete to shortest, so narrow panes can pick one that fits.
+    pub fn lines(&self, now: u64, own: Option<&OwnDevice>) -> Vec<String> {
+        let (host, project) = (clean(&self.host), clean(&self.project));
+        let device = self.device_name(own);
         let news = if self.needs_you() {
             "waiting for you"
         } else {
@@ -93,6 +112,11 @@ impl Event {
             format!("{project} — {news}"),
         ]
     }
+}
+
+/// Text from a log may come from another device. Nothing in it may control the terminal.
+fn clean(text: &str) -> String {
+    text.replace(char::is_control, "?")
 }
 
 /// How long ago something was, from milliseconds.
@@ -176,6 +200,8 @@ impl State {
     fn apply(&mut self, event: &Event) {
         if let Kind::Opened { bottle } = &event.kind {
             self.opened.insert(bottle.clone());
+        }
+        if !event.kind.is_of_session() {
             return;
         }
         let key = (
@@ -187,7 +213,7 @@ impl State {
         let bottle = match event.kind {
             Kind::NeedsYou | Kind::Finished => Some(event.clone()),
             Kind::Ended => previous.filter(|bottle| !bottle.needs_you()),
-            Kind::Working | Kind::Opened { .. } => None,
+            _ => None,
         };
         let last = event.clone();
         self.sessions.insert(key, Session { last, bottle });
