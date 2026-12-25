@@ -10,10 +10,12 @@ use ratatui::{
 };
 
 use crate::species::Look;
+use crate::sprite::Picture;
 
 type Rgb = [f32; 3];
 
 const FOAM: Rgb = [250.0, 253.0, 250.0];
+const SHADOW: Rgb = [204.0, 176.0, 128.0];
 const SAND: Rgb = [242.0, 216.0, 164.0];
 
 /// Rows the quiet strip takes at the bottom of the pane.
@@ -45,6 +47,12 @@ const ARM_LEFT: f32 = 13.0;
 
 /// Size of the Buddy alone, in pixels. The raised arm takes the last four columns.
 pub const PORTRAIT: (usize, usize) = (20, 16);
+
+/// Room for a pet of the user's own per step in size, in pixels: four columns more on the left than the
+/// portrait, which centers it where a species stands. The bottles begin right of it. The height is what a
+/// whole frame of a sheet needs at this width.
+const OWN_ROOM: (f32, f32) = (24.0, 26.0);
+const OWN_LEFT: f32 = 4.0;
 
 /// N is the note inside, see `glass` for the other keys.
 const BOTTLE: [&str; 4] = [
@@ -88,13 +96,21 @@ struct Placed {
     urgent: bool,
 }
 
+/// Who stands on the beach.
+#[derive(Clone, Copy)]
+pub enum Body<'a> {
+    Species(&'static Look),
+    /// A pet of the user's own, scaled to fit into `room`.
+    Own(&'a Picture),
+}
+
 #[derive(Clone, Copy)]
 struct View<'a> {
     w: f32,
     h: f32,
     t: f32,
     quiet: bool,
-    look: &'static Look,
+    body: Body<'a>,
     waving: bool,
     bottles: &'a [Placed],
     /// How far a bottle's wave lifts the water above its usual tide, from 0 to 1.
@@ -106,15 +122,42 @@ pub fn is_quiet(area: Rect) -> bool {
     area.width < 80 || area.height < 24
 }
 
-// shortcut: needs a truecolor terminal, add a 256-color palette when someone lacks one
-pub fn render(mut area: Rect, buf: &mut Buffer, t: f32, look: &'static Look, scene: &Scene) {
-    let quiet = is_quiet(area);
-    if quiet {
+/// The part of a pane that is drawn.
+fn drawn(mut area: Rect) -> Rect {
+    if is_quiet(area) {
         let height = area.height.min(STRIP);
         area.y += area.height - height;
         area.height = height;
     }
-    let (w, h) = (f32::from(area.width), f32::from(area.height) * 2.0);
+    area
+}
+
+/// Width and height in pixels.
+fn pixels(area: Rect) -> (f32, f32) {
+    (f32::from(area.width), f32::from(area.height) * 2.0)
+}
+
+/// Pixels a pet of the user's own may take in a pane, as width and height.
+pub fn room(area: Rect) -> (usize, usize) {
+    let (w, h) = pixels(drawn(area));
+    let (_, width, height) = own_room(w, h, is_quiet(area));
+    (width as usize, height as usize)
+}
+
+/// The same with the left edge. In a quiet pane it is as high as the pane.
+fn own_room(w: f32, h: f32, quiet: bool) -> (f32, f32, f32) {
+    let (scale, buddy) = stance(w, h);
+    let left = (buddy - OWN_LEFT * scale).max(0.0);
+    let right = (buddy + (OWN_ROOM.0 - OWN_LEFT) * scale).min(w);
+    let height = if quiet { h } else { OWN_ROOM.1 * scale };
+    (left, right - left, height)
+}
+
+// shortcut: needs a truecolor terminal, add a 256-color palette when someone lacks one
+pub fn render(area: Rect, buf: &mut Buffer, t: f32, body: Body, scene: &Scene) {
+    let quiet = is_quiet(area);
+    let area = drawn(area);
+    let (w, h) = pixels(area);
     let bottles = place(&scene.bottles, w, h, t, quiet);
     let surges = scene.bottles.iter().filter_map(|b| b.arrival);
     let view = View {
@@ -122,7 +165,7 @@ pub fn render(mut area: Rect, buf: &mut Buffer, t: f32, look: &'static Look, sce
         h,
         t,
         quiet,
-        look,
+        body,
         waving: scene.waving,
         bottles: &bottles,
         surge: surges.map(|a| surge(t, a, quiet)).fold(0.0, f32::max),
@@ -186,12 +229,22 @@ fn write_message(area: Rect, buf: &mut Buffer, lines: &[String]) {
 }
 
 fn pixel(x: f32, y: f32, view: View) -> Rgb {
-    match bottle(x, y, view).or_else(|| buddy(x, y, view)) {
-        Some(c) if view.quiet => soften(c, 0.08, 0.92),
-        Some(c) => c,
-        None if view.quiet => soften(scenery(x, y, view), 0.18, 0.82),
-        None => scenery(x, y, view),
+    let behind = || match scenery(x, y, view) {
+        c if view.quiet => soften(c, 0.18, 0.82),
+        c => c,
+    };
+    let (c, alpha) = match bottle(x, y, view) {
+        Some(c) => (c, 1.0),
+        None => match buddy(x, y, view) {
+            Some(drawn) => drawn,
+            None => return behind(),
+        },
+    };
+    let c = if view.quiet { soften(c, 0.08, 0.92) } else { c };
+    if alpha < 1.0 {
+        return mix(behind(), c, alpha);
     }
+    c
 }
 
 fn soften(c: Rgb, gray: f32, brightness: f32) -> Rgb {
@@ -398,15 +451,48 @@ pub fn portrait(t: f32, look: &'static Look, waving: bool) -> Vec<Option<[u8; 3]
     (0..width * height).map(pixel).collect()
 }
 
-fn buddy(x: f32, y: f32, view: View) -> Option<Rgb> {
-    let View { w, h, t, look, .. } = view;
+/// The pixel of whoever stands there, and how much it hides of what is behind, from 0 to 1.
+fn buddy(x: f32, y: f32, view: View) -> Option<(Rgb, f32)> {
+    match view.body {
+        Body::Species(look) => species(x, y, look, view).map(|c| (c, 1.0)),
+        Body::Own(picture) => own(x, y, picture, view),
+    }
+}
+
+/// It stands where a species does. In a quiet pane it uses every row instead, without a shadow.
+fn own(x: f32, y: f32, picture: &Picture, view: View) -> Option<(Rgb, f32)> {
+    let View { w, h, quiet, .. } = view;
+    let (width, height) = (picture.width as f32, picture.height as f32);
+    let (left, room, _) = own_room(w, h, quiet);
+    let ground = if quiet { h } else { feet(h) + 1.0 };
+    let px = x - (left + (room - width) / 2.0).floor();
+    let py = y - (ground - height);
+    if !(0.0..width).contains(&px) || py < 0.0 {
+        return None;
+    }
+    if py >= height {
+        let (scale, _) = stance(w, h);
+        let shadow = !quiet && py < height + scale && (scale..width - scale).contains(&px);
+        return shadow.then_some((SHADOW, 1.0));
+    }
+    let [r, g, b, a] = picture.pixels[py as usize * picture.width + px as usize];
+    (a > 0).then(|| ([r, g, b].map(f32::from), f32::from(a) / 255.0))
+}
+
+/// The lowest pixel row of a species.
+fn feet(h: f32) -> f32 {
+    (h * 0.92).floor()
+}
+
+fn species(x: f32, y: f32, look: &Look, view: View) -> Option<Rgb> {
+    let View { w, h, t, .. } = view;
     let (scale, left) = stance(w, h);
-    let feet = (h * 0.92).floor();
+    let feet = feet(h);
     let px = ((x - left) / scale).floor();
     let up = ((feet - y) / scale).floor();
     if up < 0.0 {
         let shadow = up == -1.0 && (1.0..17.0).contains(&px);
-        return shadow.then_some([204.0, 176.0, 128.0]);
+        return shadow.then_some(SHADOW);
     }
     figure(px, up, t, look, view.waving)
 }
@@ -493,7 +579,7 @@ mod tests {
     fn frame_with(species: Species, w: u16, h: u16, t: f32, scene: &Scene) -> Buffer {
         let area = Rect::new(0, 0, w, h);
         let mut buf = Buffer::empty(area);
-        render(area, &mut buf, t, species.look(), scene);
+        render(area, &mut buf, t, Body::Species(species.look()), scene);
         buf
     }
 
@@ -686,6 +772,80 @@ mod tests {
         }
     }
 
+    /// A pet of one color that takes all the room it gets.
+    fn block(w: u16, h: u16, color: [u8; 4]) -> Picture {
+        let (width, height) = room(Rect::new(0, 0, w, h));
+        Picture {
+            width,
+            height,
+            pixels: vec![color; width * height],
+        }
+    }
+
+    fn own_frame(picture: &Picture, w: u16, h: u16, scene: &Scene) -> Buffer {
+        let area = Rect::new(0, 0, w, h);
+        let mut buf = Buffer::empty(area);
+        render(area, &mut buf, 0.0, Body::Own(picture), scene);
+        buf
+    }
+
+    #[test]
+    fn a_pet_of_the_users_own_has_a_room_that_nothing_else_needs() {
+        const PINK: [u8; 4] = [255, 0, 200, 255];
+        let pink = [255.0, 0.0, 200.0];
+        for (w, h, expected) in [
+            (80, 8, (24, 16)),
+            (80, 10, (24, 20)),
+            (40, 8, (24, 16)),
+            // Panes on both sides of the full beach.
+            (79, 24, (24, 20)),
+            (80, 23, (24, 20)),
+            (80, 24, (24, 26)),
+            (200, 60, (48, 52)),
+            (80, 200, (48, 52)),
+            (27, 10, (20, 20)),
+            (12, 6, (12, 12)),
+            (1, 1, (1, 2)),
+        ] {
+            let area = Rect::new(0, 0, w, h);
+            assert_eq!(room(area), expected, "{w}x{h}");
+            let picture = block(w, h, PINK);
+            let mut scene = with_level(false);
+            scene.bottles = bottles(if w < 40 { 0 } else { 9 }, None).bottles;
+            let buf = own_frame(&picture, w, h, &scene);
+            // Every pixel is there, so nothing covers it and nothing sticks out.
+            let shown = find(&buf, pink);
+            assert_eq!(shown.len(), expected.0 * expected.1, "{w}x{h}");
+            if is_quiet(area) {
+                assert_eq!(shown.iter().map(|p| p.1).max(), Some(h * 2 - 1));
+            }
+        }
+        for (w, h) in [(0, 0), (0, 8), (40, 0)] {
+            own_frame(&block(w, h, PINK), w, h, &with_level(true));
+        }
+    }
+
+    #[test]
+    fn the_scene_shows_through_a_pet_of_the_users_own() {
+        for (w, h) in [(80, 24), (40, 8)] {
+            let scene = Scene::default();
+            let hidden = own_frame(&block(w, h, [9, 9, 9, 0]), w, h, &scene);
+            let solid = own_frame(&block(w, h, [0, 0, 0, 255]), w, h, &scene);
+            let half = own_frame(&block(w, h, [0, 0, 0, 128]), w, h, &scene);
+            let red = |buf: &Buffer, at| match buf[at].fg {
+                Color::Rgb(r, ..) => i32::from(r),
+                other => panic!("{other:?}"),
+            };
+            let at = (w * 3 / 10, h - 5);
+            assert_eq!(red(&solid, at), 0);
+            let behind = red(&hidden, at);
+            assert!(behind > 20, "{behind}");
+            assert!((red(&half, at) - behind / 2).abs() <= 2, "{w}x{h}");
+            // Without the pet, the beach is that of a species.
+            assert_eq!(hidden[(w - 1, h - 1)], frame(w, h, 0.0)[(w - 1, h - 1)]);
+        }
+    }
+
     fn row(buf: &Buffer, y: u16) -> String {
         (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect()
     }
@@ -742,7 +902,7 @@ mod tests {
                         h: f32::from(h) * 2.0,
                         t,
                         quiet: is_quiet(buf.area),
-                        look: species.look(),
+                        body: Body::Species(species.look()),
                         waving: true,
                         bottles: &place(
                             &scene.bottles,
@@ -759,7 +919,7 @@ mod tests {
                         }
                         for y in [f32::from(y) * 2.0, f32::from(y) * 2.0 + 1.0] {
                             let x = f32::from(x);
-                            let hidden = bottle(x, y, view).or_else(|| buddy(x, y, view));
+                            let hidden = bottle(x, y, view).or(buddy(x, y, view).map(|(c, _)| c));
                             assert!(hidden.is_none(), "{species:?} {w}x{h} at {t}: {x} {y}");
                         }
                     }

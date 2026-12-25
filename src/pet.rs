@@ -109,12 +109,38 @@ pub fn is_id(id: &str) -> bool {
 
 impl Pet {
     /// The picture to show after a mood has lasted for some time, as its position in `pictures`.
-    pub fn picture(&self, mood: Mood, elapsed: Duration) -> usize {
+    fn picture(&self, mood: Mood, elapsed: Duration) -> usize {
         let frames = &self.moods[mood as usize];
         let (step, rest) = mood.pace();
         let round = frames.len() as u64 * step + rest;
         let at = elapsed.as_millis() as u64 % round / step;
         frames.get(at as usize).copied().unwrap_or(frames[0])
+    }
+}
+
+/// Plays a pet. Every mood starts with its first picture.
+pub struct Play {
+    mood: Mood,
+    /// When the mood began.
+    since: Duration,
+}
+
+impl Default for Play {
+    fn default() -> Self {
+        Self {
+            mood: Mood::Idle,
+            since: Duration::ZERO,
+        }
+    }
+}
+
+impl Play {
+    /// The picture to show now, as its position in `Pet::pictures`.
+    pub fn picture(&mut self, pet: &Pet, mood: Mood, now: Duration) -> usize {
+        if mood != self.mood {
+            (self.mood, self.since) = (mood, now);
+        }
+        pet.picture(mood, now.saturating_sub(self.since))
     }
 }
 

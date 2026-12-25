@@ -592,6 +592,21 @@ impl Store {
         Ok(content)
     }
 
+    /// The names of the folders in `pets/`, sorted. They are only names, and may be no IDs.
+    pub fn pets(&self) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(self.home.join("pets")) else {
+            return Vec::new();
+        };
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        names.sort();
+        names
+    }
+
     pub fn reader(&self) -> Reader {
         Reader {
             dir: self.events(),

@@ -358,7 +358,7 @@ How Buddy looks:
 
 It is off until you turn it on. The hooks have to be in place, for [Claude Code](#set-it-up) or [Codex](#add-the-codex-hooks). Sessions of both open a strip, also if the mod already shows the pet inside Claude Code.
 
-**It opens** when a hook records an event of a session in a Rex pane or a cmux surface, unless the event is the end of the session. Each window or workspace gets at most one, below the session that came first. It asks for 8 rows, but takes at most 40 percent of the pane. In cmux, it opens with half of the pane and [shrinks](#the-height-in-cmux) once it runs and is on screen. The focus stays where it is. In the strip, the keys work as in any `buddy watch`, and it goes to another pane only when you press Enter in it.
+**It opens** when a hook records an event of a session in a Rex pane or a cmux surface, unless the event is the end of the session. Each window or workspace gets at most one, below the session that came first. It asks for 8 rows, but takes at most 40 percent of the pane. In cmux, it opens with half of the pane and [shrinks](#the-height-in-cmux) once it runs and is on screen. The focus stays where it is. The strip shows [your own pet](#your-own-pet) if there is exactly one, else the species of the hatched Buddy. It has no option to choose. In the strip, the keys work as in any `buddy watch`, and it goes to another pane only when you press Enter in it.
 
 **It closes** by itself about ten seconds after the last session in its window ended, its pane closed or moved away, or it recorded nothing for 12 hours. The strip looks every three seconds. If the terminal does not answer, the strip stays. It also stays while it cannot write down that it is leaving, for a minute at most.
 
@@ -481,7 +481,7 @@ Then type `/reload-plugins` in sessions that are open, or start them again. Upda
 - The one line of the band starts with the name of the [hatched Buddy](domain-model.md#the-buddy), or `Buddy` without one. A long name is cut to at most 12 columns, and to 5 where the text needs the room. The pane has the whole name as its title, which Claude Code draws only while more than one pane is open.
 - Three options in `/config` set the program (`buddy`), the species (`hatched`) and the ID of [your own pet](#your-own-pet) (empty).
 
-**Which pet appears** Your own pet comes first, if the option names one. Then comes the species set in `/config`. With `hatched`, the default, the mod asks for none, and `buddy frames` takes that of the hatched Buddy, or `sprout` without one. Before this, the default was `sprout`. Whoever never touched the option now gets the hatched species. Whoever chose one keeps it, also `sprout`, until they set the option to `hatched`.
+**Which pet appears** Your own pet comes first, if the option names one. Then comes the species set in `/config`. With `hatched`, the default, the mod asks for none, and `buddy frames` takes [your own pet if there is exactly one](#your-own-pet), else the species of the hatched Buddy, or `sprout` without one. Before this, the default was `sprout`. Whoever never touched the option now gets the hatched species. Whoever chose one keeps it, also `sprout`, until they set the option to `hatched`.
 
 ### The desktop app
 
@@ -490,7 +490,7 @@ The desktop app shows the same pet in the same poses as the terminal, a species 
 - The picture is up to 4 rows high in the band and up to 12 in the pane, as wide as the pet's shape needs. The sizes are constants in `claude-mod/hooks/cells.ts`. The band leaves the pet out if the button and 12 columns of text after the name do not fit beside it. For a species that is below 40 columns, or 31 without the button.
 - It changes at most four times a second, because the app replaces the whole picture each time. A new pose appears within a quarter of a second. The text beside it changes at once.
 - Where the app cannot draw a picture, the place stays empty and the text says everything. By the types of the mod API, that is so in a cloud session and for a remote viewer.
-- If your own pet cannot be read, there is no picture. The reason is shown only in the terminal.
+- If the pet named in the option cannot be read, there is no picture. The reason is shown only in the terminal. `buddy status` gives it for a pet that is not named.
 
 The picture was built from the description in the types of the mod API (Claude Code 2.1.357), and the tests check only what the mod hands over. The line of text, the level and the button have been seen in the app. The picture has not been looked at there yet: its size, its sharpness, and whether it changes without flicker.
 
@@ -517,7 +517,18 @@ The band shows the [level](progression.md) and a bar of the way to the next one,
 
 ### Your own pet
 
-A pet lives in `pets/<id>/` in the [data directory](architecture.md#data-directory), as `pet.json` and a sprite sheet. The ID is the name of the folder, up to 64 letters, digits, `-` and `_`. Set it as the option `pet` of the mod. [Decision 006](decisions/006-your-own-pet.md) explains the design.
+A pet lives in `pets/<id>/` in the [data directory](architecture.md#data-directory), as `pet.json` and a sprite sheet. The ID is the name of the folder, up to 64 letters, digits, `-` and `_`. [Decision 006](decisions/006-your-own-pet.md) explains the design.
+
+**Which pet is drawn** `buddy watch`, the strip and `buddy frames` decide alike. The first that applies counts:
+
+1. The pet that `--pet ID` names. In the mod, that is the option "Your own pet".
+2. The species that `--species` names. In the mod, that is the option "Species".
+3. Your own pet, if exactly one in `pets/` can be read.
+4. The species of the hatched Buddy, else `sprout`.
+
+If the pet named with `--pet` cannot be read, `--species` or point 4 decides. With several pets and no choice, a species is drawn. So the strip, which has no options, shows your own pet only if it is the only one.
+
+`buddy status` tells which pet is drawn if nothing is chosen, and why it is not your own. `buddy watch` writes that reason to stderr after you leave the view, or at once if its output is no terminal. The strip says nothing. `buddy frames` sends a notice only about a pet that was named. The pets are read when a view starts, so a new one appears in views and strips that open later.
 
 Of `pet.json`, Buddy uses only `spritesheetPath`, a path inside the folder. The sheet is a PNG or a lossless WebP, 1536 pixels wide, with a transparent background and 9 to 17 rows of 208 pixels. Each row holds up to 8 frames of 192 pixels and ends at its first empty one.
 
@@ -530,18 +541,19 @@ Of `pet.json`, Buddy uses only `spritesheetPath`, a path inside the folder. The 
 
 - What needs the user comes first, so a finished session hides that others work. The one-line form of the band still counts them. Beside the pet, the bottles take the lines, and the count of working sessions returns once they are opened.
 - A row without frames is replaced by the idle row. The other rows are not used. Buddy records no failures, so nothing selects the failed row.
-- If the pet cannot be read, the species appears, and a line beside it says why. Where the whole line does not fit, only the reason is shown. The one-line form of the band leaves it out. The pet is read when the stream starts. To try again, change an option or start a new session.
+- In `buddy watch`, the pet stands where a species does, drawn with the same half blocks. It gets up to 24 columns and 26 pixel rows, two to a row of text, and twice or more that where a species is also drawn larger. In a quiet pane it gets the full height, 16 pixel rows in a strip of 8 rows. It keeps its shape and the beach shows through its transparent parts. It is made smaller by averaging the pixels, so small details fade. It is made larger only by whole factors.
+- If the pet named in the option of the mod cannot be read, the species appears, and a line beside it says why. Where the whole line does not fit, only the reason is shown. The one-line form of the band leaves it out. The pet is read when the stream starts. To try again, change an option or start a new session.
 - Where Claude Code can draw images, the pet is a picture, elsewhere a mosaic of block characters of the same size. The types name kitty, Ghostty and, in fullscreen, iTerm2 3.5. In Rex, Claude Code 2.1.357 draws no images. cmux has not been tried. tmux needs `allow-passthrough` and `focus-events`.
 
 ### The stream
 
-The mod runs `buddy frames`, with `--species SPECIES` if one is set in `/config`, `--pet=ID` for a pet of your own and `--from=ID` for the ID of its session, and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A frame, `show`, `level` or state is sent only if it differs from the last one. The first line is a frame, or with `--pet` a picture or a notice.
+The mod runs `buddy frames`, with `--species SPECIES` if one is set in `/config`, `--pet=ID` for a pet of your own and `--from=ID` for the ID of its session, and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A frame, `show`, `level` or state is sent only if it differs from the last one. The first line is a frame, a picture if a pet of your own is drawn, or a notice if the one that `--pet` names cannot be.
 
 | Type | Field | Meaning |
 | --- | --- | --- |
 | `frame` | `width`, `height` | Size in pixels, currently 20 by 16 |
 | | `pixels` | Base64 of four bytes per pixel, red, green, blue and alpha, row by row from the top. Alpha is 255, or 0 where nothing is drawn. |
-| `picture` | `id` | Number of a picture to keep. Each is sent once, right before it is first shown. Only with `--pet`. |
+| `picture` | `id` | Number of a picture to keep. Each is sent once, right before it is first shown. Only for a [pet of your own](#your-own-pet). |
 | | `width`, `height` | At most 192 by 208. All pictures of a stream have the same size. |
 | | `pixels` | As in a frame, with any alpha |
 | `show` | `picture` | Shows the picture with this ID. Stands in for a frame. |
@@ -558,7 +570,7 @@ The first `level`, and before it `buddy` if there is one, come before the first 
 
 Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`, its text from complete to shortest. A reader skips types it does not know and refuses another `v`. So a mod from before `buddy` ignores that line and says `Buddy`. It always asks for a species, by default `sprout`, and so never shows the hatched one.
 
-Without `--species`, the frames show the species of the hatched Buddy. A hatch that arrives while the stream runs, as with a [sync](sync.md#syncing-by-itself), changes the name and the frames at the next look at the logs, within about 0.4 seconds. The mod checks the name again: it removes control characters and those that turn the direction of text, and keeps at most 32 characters.
+Without `--species` and a [pet of your own](#your-own-pet), the frames show the species of the hatched Buddy. A mod from before `hatched` always asks for a species, so it shows your own pet only if its option names one. Later ones can draw a pet they did not ask for. A hatch that arrives while the stream runs, as with a [sync](sync.md#syncing-by-itself), changes the name and the frames at the next look at the logs, within about 0.4 seconds. The mod checks the name again: it removes control characters and those that turn the direction of text, and keeps at most 32 characters.
 
 ### What the mod reads
 
@@ -574,7 +586,7 @@ The model never sees the pet or the text of a bottle. After a command, its next 
 - The child [ends with its session](architecture.md#the-stream), also when Claude Code is killed.
 - When `/clear`, `/resume` or a branch puts another session in place of this one, the mod starts the child again with the new ID. The previous session is then one like any other, so its finished bottle appears.
 - When repaints are refused because the drawing is off screen, the mod soon tries only one in eight. The same goes for finding out whether the terminal shows images.
-- A binary from before `--pet` exits when a pet is set, which ends in the line about being up to date. Without a pet, old and new versions of both work together. A binary from before `--from` is started again without it and lists the session's own finished bottle. With a binary from before `level`, no level is shown, and a mod from before it skips the message. A binary from before `buddy open` still shows the pet, and opening asks whether it is up to date.
+- A binary from before `--pet` exits when a pet is set, which ends in the line about being up to date. Without a pet in the option, old and new versions of both work together. A binary from before it looked for a single pet shows the species then. A binary from before `--from` is started again without it and lists the session's own finished bottle. With a binary from before `level`, no level is shown, and a mod from before it skips the message. A binary from before `buddy open` still shows the pet, and opening asks whether it is up to date.
 - `buddy open` runs only when asked, once at a time, with the program that sends the stream. The mod stops it after ten seconds.
 
 ## Planned

@@ -15,7 +15,8 @@ use ratatui::crossterm::execute;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
-use crate::beach::{self, Bottle, LEVEL_STEPS, Level, Scene};
+use crate::beach::{self, Body, Bottle, LEVEL_STEPS, Level, Scene};
+use crate::choice::{self, choose};
 use crate::events::{Event, State};
 use crate::hatch::DEFAULT_NAME;
 use crate::identity::Buddy;
@@ -23,10 +24,14 @@ use crate::open::{self, Place};
 use crate::pane::Jumper;
 use crate::progression::{Progress, Rises};
 use crate::species::Species;
+use crate::sprite::Sprite;
 use crate::store::{self, Reader, Store};
 use crate::strip::Tending;
 use crate::sync::Receiving;
 
+/// Milliseconds between two pictures of the full beach, of a quiet pane, and of a quiet pane with a pet of
+/// the user's own, whose frames are 250 ms apart. Looking just as rarely would now and then miss one.
+const PAUSES: [u64; 3] = [100, 250, 125];
 /// How often to look for new events.
 const POLL: Duration = Duration::from_millis(250);
 /// Seconds an opened bottle's text stays when no key is pressed.
@@ -40,9 +45,14 @@ const GRACE: Duration = Duration::from_millis(400);
 /// How long the guard may take to restore a terminal that might be frozen.
 const RESTORE: Duration = Duration::from_millis(100);
 
-/// `species` is what the user asked for. Without it, the Buddy in the logs decides. `is_strip` tells that Buddy opened this view beside agent sessions, so it leaves with them.
-pub fn run(species: Option<Species>, is_strip: bool) -> io::Result<()> {
+/// `species` and `pet` are what the user asked for, see `choose`. `is_strip` tells that Buddy opened this view beside agent sessions, so it leaves with them.
+pub fn run(species: Option<Species>, pet: Option<&str>, is_strip: bool) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        // Nothing is drawn here, but a pet that is chosen in vain should not stay a secret. A strip has
+        // nobody to tell.
+        if !is_strip {
+            explain(choose(Store::from_env().as_ref(), pet, species).why);
+        }
         return match write!(io::stdout(), "{}", report()) {
             // The reader left early, which is fine.
             Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),
@@ -71,18 +81,33 @@ pub fn run(species: Option<Species>, is_strip: bool) -> io::Result<()> {
     let helpers = Arc::clone(&watch.helpers);
     let (guarded, asked) = (Arc::clone(&helpers), Arc::clone(&stop));
     thread::Builder::new().spawn(move || guard(&asked, &guarded))?;
+    let choice = choose(watch.store.as_ref(), pet, species);
+    let mut own = choice.own.map(|(_, pet)| Sprite::new(pet));
     let mut view = |terminal: &mut ratatui::DefaultTerminal| -> io::Result<()> {
         while !stop.load(Ordering::Relaxed) {
             let t = start.elapsed().as_secs_f32();
             watch.look_out(t);
             let scene = watch.scene(t);
             let look = species.or(watch.hatched).unwrap_or_default().look();
+            let has_own = own.is_some();
+            let mood = choice::mood(&watch.state, store::now());
             let area = terminal
                 .draw(|frame| {
-                    beach::render(frame.area(), frame.buffer_mut(), t, look, &scene);
+                    let area = frame.area();
+                    let body = match &mut own {
+                        Some(own) => {
+                            Body::Own(own.picture(mood, start.elapsed(), beach::room(area)))
+                        }
+                        None => Body::Species(look),
+                    };
+                    beach::render(area, frame.buffer_mut(), t, body, &scene);
                 })?
                 .area;
-            let pause = if beach::is_quiet(area) { 250 } else { 100 };
+            let pause = match (beach::is_quiet(area), has_own) {
+                (false, _) => PAUSES[0],
+                (true, false) => PAUSES[1],
+                (true, true) => PAUSES[2],
+            };
             if event::poll(Duration::from_millis(pause))?
                 && let Input::Key(key) = event::read()?
                 && key.is_press()
@@ -107,7 +132,18 @@ pub fn run(species: Option<Species>, is_strip: bool) -> io::Result<()> {
         process::exit(0);
     }
     ratatui::restore();
+    // On the view itself it would leave a mess. Nobody reads what a strip leaves behind.
+    if !is_strip {
+        explain(choice.why);
+    }
     result
+}
+
+fn explain(why: Option<String>) {
+    if let Some(why) = why {
+        // Nothing helps if stderr is closed.
+        let _ = writeln!(io::stderr(), "buddy watch: {why}");
+    }
 }
 
 /// Ends the process when the loop cannot. Crossterm reads a closed terminal forever, waits for the

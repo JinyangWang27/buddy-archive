@@ -16,9 +16,10 @@ use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
 use crate::beach;
+use crate::choice::{self, choose};
 use crate::events::{OwnDevice, State};
 use crate::identity::Buddy;
-use crate::pet::{self, Mood, Pet};
+use crate::pet::{Mood, Pet, Play};
 use crate::progression::{Progress, Rises};
 use crate::species::{Look, Species};
 use crate::store::{self, Store};
@@ -109,9 +110,7 @@ enum Figure {
 /// Plays the pictures of a pet and remembers what the reader has.
 struct Player {
     pet: Pet,
-    mood: Mood,
-    /// When the mood began.
-    since: Duration,
+    play: Play,
     shown: Option<usize>,
     sent: Vec<bool>,
 }
@@ -119,20 +118,16 @@ struct Player {
 impl Player {
     fn new(pet: Pet) -> Self {
         Self {
-            mood: Mood::Idle,
-            since: Duration::ZERO,
+            play: Play::default(),
             shown: None,
             sent: vec![false; pet.pictures.len()],
             pet,
         }
     }
 
-    /// What to send now. Every mood starts with its first picture.
+    /// What to send now.
     fn messages(&mut self, mood: Mood, now: Duration) -> Vec<Message> {
-        if mood != self.mood {
-            (self.mood, self.since) = (mood, now);
-        }
-        let picture = self.pet.picture(mood, now - self.since);
+        let picture = self.play.picture(&self.pet, mood, now);
         if self.shown == Some(picture) {
             return Vec::new();
         }
@@ -154,7 +149,7 @@ impl Player {
     }
 }
 
-/// `species` is what the user asked for. Without it, the Buddy in the logs decides. `from` is the Claude Code session that shows the stream. Its own finished bottle is left out.
+/// `species` and `pet` are what the user asked for, see `choose`. `from` is the Claude Code session that shows the stream. Its own finished bottle is left out.
 pub fn run(species: Option<Species>, pet: Option<&str>, from: Option<&str>) -> io::Result<()> {
     // Nothing needs cleaning up, so end right in the handler. That also works while a write
     // blocks because the reader has stopped reading.
@@ -182,10 +177,13 @@ fn stream(species: Option<Species>, pet: Option<&str>, from: Option<&str>) -> io
         look: species.unwrap_or_default().look(),
         last: None,
     };
-    match pet.map(|id| load(store.as_ref(), id)) {
-        Some(Ok(pet)) => figure = Figure::Pet(Player::new(pet)),
-        Some(Err(text)) => send(&Message::Notice { text })?,
-        None => {}
+    let choice = choose(store.as_ref(), pet, species);
+    // Whoever asked for no pet gets no line about one. `buddy status` tells it.
+    if let Some(text) = choice.why.filter(|_| pet.is_some()) {
+        send(&Message::Notice { text })?;
+    }
+    if let Some((_, pet)) = choice.own {
+        figure = Figure::Pet(Player::new(pet));
     }
     let start = Instant::now();
     let mut reader = store.as_ref().map(Store::reader);
@@ -233,7 +231,7 @@ fn stream(species: Option<Species>, pet: Option<&str>, from: Option<&str>) -> io
             }
             Figure::Pet(player) => {
                 if tick % POLL == 0 {
-                    mood = self::mood(&state, now);
+                    mood = choice::mood(&state, now);
                 }
                 player.messages(mood, elapsed).iter().try_for_each(send)?;
             }
@@ -263,23 +261,6 @@ fn stream(species: Option<Species>, pet: Option<&str>, from: Option<&str>) -> io
         }
     }
     Ok(())
-}
-
-/// A pet from the data directory, or one line that says why the species appears instead.
-fn load(store: Option<&Store>, id: &str) -> Result<Pet, String> {
-    if !pet::is_id(id) {
-        return Err("pet not shown: an ID has only letters, digits, - and _, at most 64".into());
-    }
-    let read = |name: &str, longest| match store {
-        Some(store) => store.pet_file(id, name, longest),
-        None => Err("is missing".into()),
-    };
-    pet::load(read).map_err(|why| format!("pet {id} not shown: {why}"))
-}
-
-fn mood(state: &State, now: u64) -> Mood {
-    let has_finished = state.bottles(now).iter().any(|bottle| !bottle.needs_you());
-    Mood::new(state.needs_you(now), has_finished, state.working(now) > 0)
 }
 
 fn send(message: &Message) -> io::Result<()> {

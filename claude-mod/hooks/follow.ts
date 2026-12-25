@@ -85,7 +85,7 @@ export type Stage = {
   binary: string
   /** One of the species, or `HATCHED`. */
   species: string
-  /** The ID of the user's own pet, or empty for the species. */
+  /** The ID of the user's own pet. If empty, `buddy frames` decides, see `species`. */
   ownPet: string
   isFollowing: boolean
   isBandOff: boolean
