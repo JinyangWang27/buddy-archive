@@ -9,6 +9,8 @@ use ratatui::{
     text::Span,
 };
 
+use crate::nap;
+use crate::pet::{Mood, NAP_COLOR};
 use crate::species::Look;
 use crate::sprite::Picture;
 
@@ -47,6 +49,13 @@ const ARM: [[&str; 7]; 2] = [
 ];
 const ARM_LEFT: f32 = 13.0;
 
+/// Where the "z"s of a napping species start: this column, and this row counted from the feet.
+const NAP: (i32, i32) = (12, 6);
+/// Their color on the beach, where they rise into the sky.
+const NAP_DARK: Rgb = [44.0, 62.0, 58.0];
+/// Columns at the right end that the level may take, with a gap.
+const LEVEL_COLUMNS: f32 = 17.0;
+
 /// Size of the Buddy alone, in pixels. The raised arm takes the last four columns.
 pub const PORTRAIT: (usize, usize) = (20, 16);
 
@@ -77,7 +86,7 @@ const LOWEST_SEA: f32 = 14.0;
 /// What the agents' news looks like on the beach.
 #[derive(Default)]
 pub struct Scene {
-    pub waving: bool,
+    pub mood: Mood,
     /// Most urgent first. The first ones are drawn when there is not enough room.
     pub bottles: Vec<Bottle>,
     /// One line of text from complete to shortest. The first that fits is shown.
@@ -135,7 +144,9 @@ struct View<'a> {
     t: f32,
     quiet: bool,
     body: Body<'a>,
-    waving: bool,
+    mood: Mood,
+    /// Where the "z"s are, during a nap.
+    nap: Option<nap::Place>,
     bottles: &'a [Placed],
     /// The left edge and the row of the hull of each boat.
     boats: &'a [(f32, f32)],
@@ -295,7 +306,10 @@ pub fn render(area: Rect, buf: &mut Buffer, t: f32, body: Body, scene: &Scene) {
         t,
         quiet,
         body,
-        waving: scene.waving,
+        mood: scene.mood,
+        nap: (scene.mood == Mood::Napping)
+            .then(|| nap_place(body, w, h, quiet))
+            .flatten(),
         bottles: &bottles,
         boats: &boats,
         boat_scale: sea_room(w, h).scale,
@@ -577,31 +591,105 @@ fn sky(x: f32, y: f32, view: View, horizon: f32, sun_x: f32) -> Rgb {
 }
 
 /// The Buddy without the beach, row by row from the top, `None` where nothing is drawn.
-pub fn portrait(t: f32, look: &'static Look, waving: bool) -> Vec<Option<[u8; 3]>> {
+pub fn portrait(t: f32, look: &'static Look, mood: Mood) -> Vec<Option<[u8; 3]>> {
     let (width, height) = PORTRAIT;
+    let letters = species_nap(0, 0, 1);
     let pixel = |i: usize| {
         let (x, up) = (i % width, height - 1 - i / width);
-        figure(x as f32, up as f32, t, look, waving).map(|c| c.map(|v| v as u8))
+        let (x, up) = (x as f32, up as f32);
+        if mood == Mood::Napping && letters.is_drawn(x as i32, -up as i32, nap_step(t)) {
+            return Some(NAP_COLOR);
+        }
+        figure(x, up, t, look, mood).map(|c| c.map(|v| v as u8))
     };
     (0..width * height).map(pixel).collect()
 }
 
 /// The pixel of whoever stands there, and how much it hides of what is behind, from 0 to 1.
-fn buddy(x: f32, y: f32, view: View) -> Option<(Rgb, f32)> {
+fn buddy(x: f32, y: f32, mut view: View) -> Option<(Rgb, f32)> {
+    if view.mood == Mood::Napping {
+        // A nap in a quiet pane is a still picture.
+        if view.quiet {
+            view.t = 0.0;
+        }
+        if view
+            .nap
+            .is_some_and(|nap| nap.is_drawn(x as i32, y as i32, nap_step(view.t)))
+        {
+            return Some((NAP_DARK, 1.0));
+        }
+    }
     match view.body {
         Body::Species(look) => species(x, y, look, view).map(|c| (c, 1.0)),
         Body::Own(picture) => own(x, y, picture, view),
     }
 }
 
+/// Where the "z"s rise: from the right shoulder of a species, and from the head of a pet of the user's own.
+/// They leave out the first row and the level. Bottles lie lower, and boats are out only while it is awake.
+fn nap_place(body: Body, w: f32, h: f32, quiet: bool) -> Option<nap::Place> {
+    let (scale, buddy) = stance(w, h);
+    match body {
+        Body::Species(_) => {
+            let place = species_nap(buddy as i32, feet(h) as i32, scale as i32);
+            Some(place.below(1))
+        }
+        Body::Own(picture) => {
+            let (left, top) = own_corner(picture, w, h, quiet);
+            let end = if w < f32::from(LEVEL_ROOM.0) {
+                w
+            } else {
+                w - LEVEL_COLUMNS
+            };
+            let room = nap::Room {
+                left: -left as i32,
+                top: 1 - top as i32,
+                right: (end - left) as i32,
+                bottom: (h - top) as i32,
+            };
+            let alpha: Vec<u8> = picture.pixels.iter().map(|p| p[3]).collect();
+            let size = (picture.width, picture.height);
+            let place = nap::beside_head(&alpha, size, scale as usize, room)?;
+            Some(nap::Place {
+                x: place.x + left as i32,
+                y: place.y + top as i32,
+                ..place
+            })
+        }
+    }
+}
+
+/// The "z"s of a species whose left edge and lowest row are given.
+fn species_nap(left: i32, feet: i32, scale: i32) -> nap::Place {
+    nap::Place {
+        x: left + NAP.0 * scale,
+        y: feet - NAP.1 * scale,
+        is_left: false,
+        scale,
+        letters: usize::MAX,
+    }
+}
+
+fn nap_step(t: f32) -> usize {
+    (t * 1000.0) as usize / nap::STEP as usize
+}
+
+/// The left and upper edge of a pet of the user's own.
+fn own_corner(picture: &Picture, w: f32, h: f32, quiet: bool) -> (f32, f32) {
+    let (left, room, _) = own_room(w, h, quiet);
+    let ground = if quiet { h } else { feet(h) + 1.0 };
+    (
+        left + ((room - picture.width as f32) / 2.0).floor(),
+        ground - picture.height as f32,
+    )
+}
+
 /// It stands where a species does. In a quiet pane it uses every row instead, without a shadow.
 fn own(x: f32, y: f32, picture: &Picture, view: View) -> Option<(Rgb, f32)> {
     let View { w, h, quiet, .. } = view;
     let (width, height) = (picture.width as f32, picture.height as f32);
-    let (left, room, _) = own_room(w, h, quiet);
-    let ground = if quiet { h } else { feet(h) + 1.0 };
-    let px = x - (left + (room - width) / 2.0).floor();
-    let py = y - (ground - height);
+    let (left, top) = own_corner(picture, w, h, quiet);
+    let (px, py) = (x - left, y - top);
     if !(0.0..width).contains(&px) || py < 0.0 {
         return None;
     }
@@ -629,11 +717,15 @@ fn species(x: f32, y: f32, look: &Look, view: View) -> Option<Rgb> {
         let shadow = up == -1.0 && (1.0..17.0).contains(&px);
         return shadow.then_some(SHADOW);
     }
-    figure(px, up, t, look, view.waving)
+    figure(px, up, t, look, view.mood)
 }
 
 /// One pixel of the Buddy. `up` counts from the feet, so breathing only moves what is above them.
-fn figure(px: f32, up: f32, t: f32, look: &Look, waving: bool) -> Option<Rgb> {
+fn figure(px: f32, up: f32, t: f32, look: &Look, mood: Mood) -> Option<Rgb> {
+    if mood == Mood::Napping {
+        return napping(px, up, t, look);
+    }
+    let waving = mood == Mood::Waiting;
     let breath_in = (t * 1.3).sin() > 0.0;
     let height = if breath_in { 11.0 } else { 10.0 };
 
@@ -664,6 +756,21 @@ fn figure(px: f32, up: f32, t: f32, look: &Look, waving: bool) -> Option<Rgb> {
         key
     };
     look.color(key, peeking).or_else(arm)
+}
+
+/// One pixel of a species that lies down. Breathing in, slowly, shows the upper row of its body twice.
+fn napping(px: f32, up: f32, t: f32, look: &Look) -> Option<Rgb> {
+    let row = look.nap.len() - 1;
+    let chest = look
+        .nap
+        .iter()
+        .position(|row| row.contains('G'))
+        .unwrap_or(row);
+    let mut from_feet = up as usize;
+    if (t * 0.8).sin() > 0.0 && from_feet > row - chest {
+        from_feet -= 1;
+    }
+    look.color(key_at(look.nap[row.checked_sub(from_feet)?], px)?, false)
 }
 
 /// Moves the face two pixels toward the raised arm, which turns the head.
@@ -759,10 +866,13 @@ mod tests {
             for h in [0, 1, 2, 5, 24, 100] {
                 for second in 0..20 {
                     let mut scene = bottles(9, Some(3.0));
-                    scene.waving = true;
+                    scene.mood = Mood::Waiting;
                     scene.message = vec!["claude · 海 — finished".into(), "海".into()];
                     frame(w, h, second as f32);
                     frame_with(Species::Sprout, w, h, second as f32, &scene);
+                    scene.mood = Mood::Napping;
+                    frame_with(Species::Sprout, w, h, second as f32, &scene);
+                    own_frame(&block(w, h, [9, 9, 9, 255]), w, h, &scene);
                 }
             }
         }
@@ -857,7 +967,7 @@ mod tests {
     #[test]
     fn every_species_turns_and_waves() {
         let scene = Scene {
-            waving: true,
+            mood: Mood::Waiting,
             ..Scene::default()
         };
         for &species in Species::value_variants() {
@@ -881,29 +991,170 @@ mod tests {
     fn the_portrait_is_the_buddy_from_the_beach() {
         let (width, height) = PORTRAIT;
         for &species in Species::value_variants() {
-            for (step, waving) in (0..200).flat_map(|step| [(step, false), (step, true)]) {
+            let moods = [Mood::Idle, Mood::Waiting, Mood::Napping];
+            for (step, mood) in (0..200).flat_map(|step| moods.map(|mood| (step, mood))) {
                 let t = step as f32 * 0.13;
                 let scene = Scene {
-                    waving,
+                    mood,
                     ..Scene::default()
                 };
                 let beach = frame_with(species, 80, 24, t, &scene);
-                for (i, pixel) in portrait(t, species.look(), waving).iter().enumerate() {
+                for (i, pixel) in portrait(t, species.look(), mood).iter().enumerate() {
                     // At this size it stands 16 columns in, with its feet in pixel row 44.
                     let (x, y) = (16 + i % width, 44 + 1 - height + i / width);
                     let cell = &beach[(x as u16, y as u16 / 2)];
                     let drawn = if y % 2 == 0 { cell.fg } else { cell.bg };
-                    if let Some([r, g, b]) = *pixel {
+                    if *pixel == Some(NAP_COLOR) {
+                        assert_eq!(drawn, color(NAP_DARK), "{species:?} at {t}");
+                    } else if let Some([r, g, b]) = *pixel {
                         assert_eq!(drawn, Color::Rgb(r, g, b), "{species:?} at {t}");
                     }
                 }
                 // Nothing sticks out of the canvas.
                 for (px, up) in (-8..40).flat_map(|px| (0..40).map(move |up| (px, up))) {
                     let inside = (0..width as i32).contains(&px) && up < height as i32;
-                    let drawn = figure(px as f32, up as f32, t, species.look(), waving);
+                    let drawn = figure(px as f32, up as f32, t, species.look(), mood);
                     assert!(inside || drawn.is_none(), "{species:?} at {t}: {px} {up}");
                 }
             }
+        }
+    }
+
+    fn napping_scene() -> Scene {
+        Scene {
+            mood: Mood::Napping,
+            ..Scene::default()
+        }
+    }
+
+    #[test]
+    fn every_species_naps_lower_than_it_stands_and_with_closed_eyes() {
+        for &species in Species::value_variants() {
+            let look = species.look();
+            let highest = |mood| {
+                let is_pet = |p: &Option<[u8; 3]>| p.is_some_and(|c| c != NAP_COLOR);
+                portrait(0.0, look, mood).iter().position(is_pet).unwrap() / PORTRAIT.0
+            };
+            assert!(highest(Mood::Napping) > highest(Mood::Idle), "{species:?}");
+            // Closed eyes are a line, open ones are two rows high.
+            let eyes = look.nap.iter().filter(|row| row.contains("KK"));
+            let lids = look.nap.iter().filter(|row| row.contains("KKK"));
+            assert_eq!((eyes.count(), lids.count()), (2, 1), "{species:?}");
+        }
+    }
+
+    #[test]
+    fn a_nap_moves_on_the_full_beach_and_stands_still_in_a_quiet_pane() {
+        for &species in Species::value_variants() {
+            let nap = |w, h, t| frame_with(species, w, h, t, &napping_scene());
+            for (w, h) in [(40, 8), (80, 8), (40, 10)] {
+                assert_ne!(nap(w, h, 0.0), frame_of(species, w, h, 0.0));
+                // The lone wave comes later.
+                for step in 1..34 {
+                    let t = step as f32 / 2.0;
+                    assert_eq!(nap(w, h, 0.0), nap(w, h, t), "{species:?} {w}x{h} at {t}");
+                }
+            }
+            for (w, h) in [(80, 24), (100, 44)] {
+                let seen: Vec<_> = [0.1, 1.6, 3.1]
+                    .map(|t| find(&nap(w, h, t), NAP_DARK))
+                    .into();
+                assert!(seen.iter().all(|z| !z.is_empty()));
+                assert!(seen[0] == seen[1] && seen[2].len() < seen[1].len());
+            }
+        }
+    }
+
+    #[test]
+    fn the_letters_of_a_nap_start_at_the_head_of_a_pet_of_the_users_own() {
+        let pink = [255.0, 0.0, 200.0];
+        for (w, h) in [(80, 8), (40, 8), (60, 10), (80, 24), (100, 44), (200, 60)] {
+            let mut scene = with_level(false);
+            let size = room(Rect::new(0, 0, w, h));
+            let picture = shrunk(&nap::tests::dragon(), (192, 208), size);
+            let idle = own_frame(&picture, w, h, &scene);
+            scene.mood = Mood::Napping;
+            let nap = own_frame(&picture, w, h, &scene);
+            // The level is written in the same color.
+            let mut drawn = find(&nap, NAP_DARK);
+            let written = find(&idle, NAP_DARK);
+            drawn.retain(|p| !written.contains(p));
+            let (scale, _) = stance(f32::from(w), pixels(drawn_area(w, h)).1);
+            let scale = scale as i32;
+            // The small one is there, and on the full beach the other one too.
+            assert!(drawn.len() as i32 >= 10 * scale * scale, "{w}x{h}");
+            assert!(
+                h < 24 || drawn.len() as i32 == 23 * scale * scale,
+                "{w}x{h}"
+            );
+            let (left, top) = own_corner(
+                &picture,
+                f32::from(w),
+                pixels(drawn_area(w, h)).1,
+                is_quiet(Rect::new(0, 0, w, h)),
+            );
+            let above = i32::from(h * 2) - pixels(drawn_area(w, h)).1 as i32;
+            let part = |at: usize, whole: usize, size: usize| (at * size) as i32 / whole as i32;
+            let [head_left, head_top, head_right, _] = nap::tests::HEAD;
+            let head_left = left as i32 + part(head_left, 192, picture.width);
+            let head_right = left as i32 + part(head_right, 192, picture.width);
+            let head_top = above + top as i32 + part(head_top, 208, picture.height);
+            let lowest = drawn.iter().map(|p| i32::from(p.1)).max().unwrap();
+            let small = drawn.iter().filter(|p| i32::from(p.1) > lowest - 4 * scale);
+            let columns = || small.clone().map(|p| i32::from(p.0));
+            let (first, last) = (columns().min().unwrap(), columns().max().unwrap());
+            let apart = (first - head_right).max(head_left - last);
+            assert!(apart <= 3 * scale, "{w}x{h}: {apart} columns from the head");
+            assert!(
+                (lowest - head_top).abs() <= 3 * scale,
+                "{w}x{h}: {lowest} {head_top}"
+            );
+            // Nothing but a bit of a feeler or a wing is hidden.
+            let before = find(&idle, pink);
+            let hidden = before.iter().filter(|p| drawn.contains(p)).count();
+            assert_eq!(find(&nap, pink).len(), before.len() - hidden, "{w}x{h}");
+            assert!(hidden <= 3 * (scale * scale) as usize, "{w}x{h}: {hidden}");
+            // The level stays readable.
+            for y in 0..h {
+                assert_eq!(row(&nap, y), row(&idle, y), "{w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_translucent_pet_of_the_users_own_gets_its_letters_in_every_size() {
+        for (w, h) in [(80, 8), (40, 8), (60, 10), (80, 24), (100, 44)] {
+            for alpha in [127, 16] {
+                let mut faint = nap::tests::dragon();
+                for pixel in &mut faint {
+                    pixel[3] = pixel[3].min(alpha);
+                }
+                let size = room(Rect::new(0, 0, w, h));
+                let picture = shrunk(&faint, (192, 208), size);
+                let nap = own_frame(&picture, w, h, &napping_scene());
+                // The small one at least.
+                assert!(find(&nap, NAP_DARK).len() >= 10, "{w}x{h}, alpha {alpha}");
+            }
+        }
+    }
+
+    fn drawn_area(w: u16, h: u16) -> Rect {
+        drawn(Rect::new(0, 0, w, h))
+    }
+
+    /// A smaller picture of the same shape, from the pixel in the middle of each part.
+    fn shrunk(from: &[[u8; 4]], (w, h): (usize, usize), room: (usize, usize)) -> Picture {
+        let (width, height) = if room.0 * h < room.1 * w {
+            (room.0, room.0 * h / w)
+        } else {
+            (room.1 * w / h, room.1)
+        };
+        let middle = |at: usize, size: usize, whole: usize| (at * 2 + 1) * whole / (size * 2);
+        let pixel = |i: usize| from[middle(i / width, height, h) * w + middle(i % width, width, w)];
+        Picture {
+            width,
+            height,
+            pixels: (0..width * height).map(pixel).collect(),
         }
     }
 
@@ -1060,7 +1311,7 @@ mod tests {
                     .flat_map(|a| [(a, None), (a, Some(&own))])
                 {
                     let mut scene = bottles(9, arrival);
-                    scene.waving = true;
+                    scene.mood = Mood::Waiting;
                     scene.level = with_level(step % 2 == 0).level;
                     let draw = |scene: &Scene| {
                         let mut buf = Buffer::empty(area);
@@ -1080,7 +1331,8 @@ mod tests {
                         t,
                         quiet,
                         body: own.map_or(Body::Species(Species::Sprout.look()), Body::Own),
-                        waving: true,
+                        mood: Mood::Waiting,
+                        nap: None,
                         bottles: &placed,
                         boats: &[],
                         boat_scale: 1.0,
@@ -1223,7 +1475,7 @@ mod tests {
                 for step in 0..20 {
                     let t = step as f32 * 1.7;
                     let mut scene = bottles(9, Some(3.0));
-                    scene.waving = true;
+                    scene.mood = Mood::Waiting;
                     let bare = frame_with(species, w, h, t, &scene);
                     let message = "m".repeat(usize::from(w) - 2);
                     scene.message = vec![message.clone()];
@@ -1242,7 +1494,8 @@ mod tests {
                         t,
                         quiet: is_quiet(buf.area),
                         body: Body::Species(species.look()),
-                        waving: true,
+                        mood: Mood::Waiting,
+                        nap: None,
                         bottles: &place(
                             &scene.bottles,
                             f32::from(w),

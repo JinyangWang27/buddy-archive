@@ -320,6 +320,33 @@ fn a_pet_of_the_users_own_takes_the_row_of_the_state() {
 }
 
 #[test]
+fn a_strip_shows_a_nap_until_something_happens() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    install(home, "mine", "sheet.png", &block_sheet(200));
+    let events = home.join("events");
+    fs::create_dir_all(&events).unwrap();
+    let record = |device: &str, kind: &str, minutes: u64| {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let event = json!({
+            "v": 1, "id": kind, "device": device, "device_label": "desk",
+            "at": now.as_millis() as u64 - minutes * 60_000,
+            "host": "claude", "session": kind, "project": "p", "kind": kind,
+        });
+        fs::write(events.join(format!("{device}.jsonl")), format!("{event}\n")).unwrap();
+    };
+    record("elsewhere", "finished", 11);
+    let (mut child, _tty, mut master) = watch_sized(home, &[], (80, 8));
+    let output = read_in_background(master.try_clone().unwrap());
+    // The letters, which come before the review row that the bottle would select.
+    assert!(wait_for(&output, &code([44, 62, 58], true)));
+    record("third", "ended", 0);
+    assert!(wait_for(&output, &code(color(8, 0, 200), true)));
+    master.write_all(b"q").unwrap();
+    assert!(wait(&mut child).success());
+}
+
+#[test]
 fn what_was_asked_for_comes_before_the_only_pet_and_the_species_before_none_or_several() {
     const PEBBLE: &[u8] = b"2;160;123;94";
     const SEVERAL: &str = "buddy watch: no pet of your own shown: there are several, choose one";

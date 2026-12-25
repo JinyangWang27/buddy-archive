@@ -64,6 +64,7 @@ flowchart LR
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
 | presentation | `frames` | The pet and the state as a stream for the mod. Clock and process end stay here. |
 | presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look or picture, and scene state. The pet without the beach is one of time, look and pose. |
+| presentation | `nap` | The "z"s of a nap, their pace and their place at the head of a pet, for the beach and for pictures. |
 | presentation | `sprite` | Scale the pictures of a pet of your own to the room it has on the beach. |
 | presentation | `claude-mod/` | TypeScript. Keep `buddy frames` running, turn pixels into cells or an image, lay out text and run `buddy open` when asked. No art, animation or session rules. |
 
@@ -101,6 +102,10 @@ An append is a single write to a file opened in append mode, so lines from concu
 `buddy watch` looks for new events every 250 ms. It reads each file from where it stopped, and from the start if the file shrank or was replaced. It folds all events again only when something changed, for the sessions and for the [level](progression.md).
 
 A new bottle arrives with the next high water, or with a wave of its own if that is more than 4.5 seconds away. Bottles from before the view opened already lie on the sand. At most five are drawn, fewer in narrow panes, and those that [come first](domain-model.md#state) are chosen. A bottle keeps its place in the picture while the others come and go, unless there are more than fit. So the picture does not show the order. In the quiet strip only the Buddy, the lone wave and arriving bottles move.
+
+### Napping
+
+When [nothing is happening](domain-model.md#napping), a species lies down with closed eyes and a small and a larger "z" rise from it. [A pet of your own](agent-integration.md#your-own-pet) holds still and gets the same "z"s. On the full beach a species breathes slowly and the larger "z" comes and goes. In quiet panes everything stands still. A strip has room for the small one only.
 
 ### Boats
 

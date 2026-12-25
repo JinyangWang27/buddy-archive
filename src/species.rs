@@ -25,6 +25,8 @@ pub struct Look {
     pub top: [&'static str; 5],
     /// Row 3 must be plain, breathing out hides it.
     pub body: [&'static str; 11],
+    /// Lying down with closed eyes, with what sits on the head.
+    pub nap: [&'static str; 10],
     /// Columns the top leans per row in full wind.
     pub sway: f32,
     skin: Rgb,
@@ -94,6 +96,18 @@ const GLINT: Look = Look {
         "TTTTTTTTTTTTTTTT",
         "...DDD....DDD...",
     ],
+    nap: [
+        "................",
+        "......TT........",
+        ".....T..T.......",
+        "......TT........",
+        "....GGGGGGGG....",
+        "...GCCGGGGGGG...",
+        "..GGCGGGGGGGGG..",
+        "..GKKKGGGGKKKG..",
+        "..PPGGGKKGGGPP..",
+        "TTTTTTTTTTTTTTTT",
+    ],
     sway: 0.3,
     skin: [198.0, 208.0, 224.0],
     belly: [248.0, 252.0, 255.0],
@@ -122,6 +136,18 @@ const SPROUT: Look = Look {
         "GGGGCCCCCCCCGGGG",
         ".GGGCCCCCCCCGGG.",
         "..DDDD....DDDD..",
+    ],
+    nap: [
+        "...TTTT.........",
+        "..TTTTTT........",
+        "......TT........",
+        "....GGGGGGGG....",
+        "..GGGGGGGGGGGG..",
+        ".GGGGGGGGGGGGGG.",
+        "GGGKKKGGGGKKKGGG",
+        "GPPGGGGKKGGGGPPG",
+        "GGGCCCCCCCCCCGGG",
+        ".GGCCCCCCCCCCGG.",
     ],
     sway: 0.6,
     skin: [142.0, 208.0, 128.0],
@@ -152,6 +178,18 @@ const RIPPLE: Look = Look {
         ".GGGCCCCCCCCGGG.",
         "...DDDDDDDDDD...",
     ],
+    nap: [
+        "................",
+        "......TTT.......",
+        ".....TL..T......",
+        ".....TT.........",
+        "....GGGGGGGG....",
+        "..GGGGGGGGGGGG..",
+        ".GGKKKGGGGKKKGG.",
+        "GPPGGGGKKGGGGPPG",
+        "GGGCCCCCCCCCCGGG",
+        "DDDDDDDDDDDDDDDD",
+    ],
     sway: 0.4,
     skin: [122.0, 168.0, 246.0],
     belly: [214.0, 234.0, 255.0],
@@ -180,6 +218,18 @@ const EMBER: Look = Look {
         ".GGGCCCCCCCCGGG.",
         "..GGCCCCCCCCGG..",
         "...DDD....DDD...",
+    ],
+    nap: [
+        "................",
+        "................",
+        ".......T........",
+        "......TLT.......",
+        ".....TLLLT......",
+        "...GGGGGGGGGG...",
+        "..GGGGGGGGGGGG..",
+        ".GGKKKGGGGKKKGG.",
+        "GPPGGGGKKGGGGPPG",
+        ".GGCCCCCCCCCCGG.",
     ],
     sway: 0.4,
     skin: [240.0, 132.0, 78.0],
@@ -210,6 +260,18 @@ const PEBBLE: Look = Look {
         "GGGGCCCCCCCCGGGG",
         ".DDDD......DDDD.",
     ],
+    nap: [
+        "................",
+        "................",
+        ".......LL.......",
+        "....TTTTTTTT....",
+        "...GGGGGGGGG....",
+        ".GGGGGGGGGGGGGG.",
+        "GGGKKKGGGGKKKGGG",
+        "GPPGGGGKKGGGGPPG",
+        "GGGCCCCCCCCCCGGG",
+        "GGGGGGGGGGGGGGGG",
+    ],
     sway: 0.2,
     skin: [178.0, 134.0, 100.0],
     belly: [226.0, 196.0, 160.0],
@@ -238,7 +300,7 @@ mod tests {
     fn every_picture_is_complete() {
         for species in Species::value_variants() {
             let look = species.look();
-            for row in look.top.iter().chain(&look.body) {
+            for row in look.top.iter().chain(&look.body).chain(&look.nap) {
                 assert_eq!(row.len(), 16, "{species:?}: {row}");
                 for key in row.bytes().filter(|&key| key != b'.') {
                     assert!(look.color(key, true).is_some(), "{species:?}: {row}");

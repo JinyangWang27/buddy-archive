@@ -116,7 +116,8 @@ struct Player {
 }
 
 impl Player {
-    fn new(pet: Pet) -> Self {
+    fn new(mut pet: Pet) -> Self {
+        pet.add_naps();
         Self {
             play: Play::default(),
             shown: None,
@@ -219,20 +220,20 @@ fn stream(species: Option<Species>, pet: Option<&str>, from: Option<&str>) -> io
                 state.hide_finished(&device, "claude", session);
             }
         }
+        if tick % POLL == 0 {
+            mood = choice::mood(&state, now);
+        }
         let elapsed = start.elapsed();
         match &mut figure {
             Figure::Species { look, last } => {
                 let t = (elapsed.as_secs_f64() % LOOP) as f32;
-                let pixels = beach::portrait(t, look, state.needs_you(now));
+                let pixels = beach::portrait(t, look, mood);
                 if last.as_ref() != Some(&pixels) {
                     send(&frame(&pixels))?;
                     *last = Some(pixels);
                 }
             }
             Figure::Pet(player) => {
-                if tick % POLL == 0 {
-                    mood = choice::mood(&state, now);
-                }
                 player.messages(mood, elapsed).iter().try_for_each(send)?;
             }
         }

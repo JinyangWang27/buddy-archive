@@ -879,3 +879,63 @@ fn a_pet_that_cannot_be_read_leaves_the_species_and_a_notice() {
         assert_eq!(stream.next()["type"], "state", "{id}");
     }
 }
+
+/// The color of the "z"s in a stream.
+const NAP: [u8; 4] = [146, 130, 214, 255];
+
+#[test]
+fn a_species_naps_despite_bottles_until_something_happens() {
+    let home = tempdir().unwrap();
+    let is_nap = |m: &Value| m["type"] == "frame" && decode(m).concat().contains(&NAP);
+    let is_awake = |m: &Value| m["type"] == "frame" && !decode(m).concat().contains(&NAP);
+    record(home.path(), "b", "old", "finished", now() - 11 * 60_000);
+    let stream = Stream::start(home.path(), &[]);
+    assert!(is_nap(&stream.next()));
+    let state = stream.state();
+    assert_eq!(state["bottles"].as_array().unwrap().len(), 1);
+    record(home.path(), "c", "new", "ended", now());
+    stream.wait_for("a frame without a nap", is_awake);
+    record(home.path(), "c", "new", "needs_you", now());
+    stream.wait_for("a wave", is_waving);
+}
+
+#[test]
+fn a_pet_naps_in_pictures_that_are_sent_once() {
+    let home = tempdir().unwrap();
+    // A head on a wide body, with a feeler that leaves room above it.
+    let size = sheet_size(9);
+    let pixel = |i: u32| {
+        let (x, y) = (i % size.0 % 192, i / size.0 % 208);
+        let is_block = (60..90).contains(&x) && (100..150).contains(&y)
+            || (10..150).contains(&x) && (150..180).contains(&y);
+        let is_feeler = (70..73).contains(&x) && (10..100).contains(&y);
+        let is_drawn = i % size.0 < 192 && (is_block || is_feeler);
+        let row = (i / size.0 / 208) as u8;
+        if is_drawn {
+            [row * 10, 0, 0, 255]
+        } else {
+            [0; 4]
+        }
+    };
+    let pixels: Vec<u8> = (0..size.0 * size.1).flat_map(pixel).collect();
+    install(home.path(), "blocks", "sheet.png", &png(&pixels, size));
+    record(home.path(), "b", "old", "finished", now() - 11 * 60_000);
+    let stream = Stream::start(home.path(), &[]);
+    let mut sent = Vec::new();
+    let mut shown = Vec::new();
+    while shown.len() < 3 {
+        let message = stream.next();
+        match message["type"].as_str().unwrap() {
+            "picture" => sent.push(message["id"].clone()),
+            "show" => shown.push(message["picture"].clone()),
+            _ => {}
+        }
+    }
+    // Two letters, and then only the lower one.
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent, shown[..2]);
+    assert_eq!(shown[2], shown[0]);
+    // Awake, it shows what it has not sent yet.
+    record(home.path(), "c", "new", "working", now());
+    stream.wait_for("another picture", |m| m["type"] == "picture");
+}

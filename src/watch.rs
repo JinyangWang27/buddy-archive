@@ -94,13 +94,12 @@ pub fn run(species: Option<Species>, pet: Option<&str>, is_strip: bool) -> io::R
             let scene = watch.scene(t);
             let look = species.or(watch.hatched).unwrap_or_default().look();
             let has_own = own.is_some();
-            let mood = choice::mood(&watch.state, store::now());
             let area = terminal
                 .draw(|frame| {
                     let area = frame.area();
                     let body = match &mut own {
                         Some(own) => {
-                            Body::Own(own.picture(mood, start.elapsed(), beach::room(area)))
+                            Body::Own(own.picture(scene.mood, start.elapsed(), beach::room(area)))
                         }
                         None => Body::Species(look),
                     };
@@ -328,7 +327,7 @@ impl Watch {
     fn scene(&self, t: f32) -> Scene {
         let now = store::now();
         Scene {
-            waving: self.state.needs_you(now),
+            mood: choice::mood(&self.state, now),
             bottles: self.berths.bottles(&self.state.bottles(now)),
             message: match &self.message {
                 Some((lines, until)) if t < *until => lines.clone(),
@@ -476,6 +475,7 @@ fn hash((device, host, session): &Session) -> u32 {
 mod tests {
     use super::*;
     use crate::events::{Kind, SCHEMA};
+    use crate::pet::Mood;
     use tempfile::tempdir;
 
     fn record(watch: &Watch, session: usize, kind: Kind) {
@@ -581,7 +581,7 @@ mod tests {
         record(&watch, 99, Kind::NeedsYou);
         let scene = look(&mut watch, 2.0);
         assert_eq!(level(&scene), (4, 0, true));
-        assert!(scene.waving);
+        assert_eq!(scene.mood, Mood::Waiting);
         assert!(scene.bottles[0].urgent);
         assert_eq!(scene.bottles[0].arrival, Some(2.0));
         // More XP in the same level neither ends the moment nor makes it longer.

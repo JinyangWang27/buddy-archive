@@ -539,12 +539,15 @@ Of `pet.json`, Buddy uses only `spritesheetPath`, a path inside the folder. The 
 | Sessions | Row, counted from 0 | Pace |
 | --- | --- | --- |
 | One needs you | 6, waiting | 4 frames a second |
-| None does, and a finished bottle is unopened | 8, review | 2 frames a second |
-| Neither, and one works | 7, running | 4 frames a second |
+| None does or works, and nothing has happened for 10 minutes | 0, idle, with "z"s | Holds the first frame. The second "z" comes and goes. |
+| None of these, and a finished bottle is unopened | 8, review | 2 frames a second |
+| None of these, and one works | 7, running | 4 frames a second |
 | None of these | 0, idle | Once at 4 frames a second, then 4 seconds of rest on the first frame |
 
 - What needs the user comes first, so a finished session hides that others work. The one-line form of the band still counts them. Beside the pet, the bottles take the lines, and the count of working sessions returns once they are opened.
 - A row without frames is replaced by the idle row. The other rows are not used. Buddy records no failures, so nothing selects the failed row.
+- Buddy knows no row for a [nap](domain-model.md#napping), so the pet holds still, with open eyes if it was drawn that way. Buddy adds a small "z" at its head and a larger one farther up and out, and changes nothing else about it. In `buddy watch` they are pixels of the beach. For the mod they are part of two more pictures, each sent once and only if it naps.
+- The head is the filled area in the upper third of the pet that is nearest to its middle. Thin parts such as feelers do not count, and a "z" may cover a bit of them. Where the picture or the pane ends close above the head, there is only the small "z", beside the head. If the pet fills its picture, that one covers a corner of it.
 - In `buddy watch`, the pet stands where a species does, drawn with the same half blocks. It gets up to 24 columns and 26 pixel rows, two to a row of text, and twice or more that where a species is also drawn larger. In a quiet pane it gets the full height, 16 pixel rows in a strip of 8 rows. It keeps its shape and the beach shows through its transparent parts. It is made smaller by averaging the pixels, so small details fade. It is made larger only by whole factors.
 - If the pet named in the option of the mod cannot be read, the species appears, and a line beside it says why. Where the whole line does not fit, only the reason is shown. The one-line form of the band leaves it out. The pet is read when the stream starts. To try again, change an option or start a new session.
 - Where Claude Code can draw images, the pet is a picture, elsewhere a mosaic of block characters of the same size. The types name kitty, Ghostty and, in fullscreen, iTerm2 3.5. In Rex, Claude Code 2.1.357 draws no images. In cmux the owner saw an own pet as a picture on 2026-12-25, far finer than the mosaic of the same size. tmux needs `allow-passthrough` and `focus-events`.
@@ -563,7 +566,7 @@ The mod runs `buddy frames`, with `--species SPECIES` if one is set in `/config`
 | `show` | `picture` | Shows the picture with this ID. Stands in for a frame. |
 | `notice` | `text` | One line for the user, such as why a pet cannot be shown. Frames of the species follow. |
 | `buddy` | `name` | What the [hatched Buddy](domain-model.md#the-buddy) is called now, or `null` if it is gone from the logs. Sent again when it is renamed. Not sent before one has hatched. |
-| `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. |
+| `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. No field tells of a [nap](domain-model.md#napping), only the pictures show it. |
 | | `working` | Sessions that work |
 | | `bottles` | Unopened bottles, at most 200, in the [order](domain-model.md#state) in which they open: the longest wait first, then the latest finished. With `--from`, without the finished bottle of that Claude Code session on this device, which then does not change the pose either. |
 | `level` | `level`, `xp` | The [level](progression.md) and the total XP |

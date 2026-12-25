@@ -11,6 +11,8 @@ use image_webp::WebPDecoder;
 use png::{ColorType, Decoder, Transformations};
 use serde::Deserialize;
 
+use crate::nap;
+
 /// Size of a frame in the sheet, in pixels.
 const FRAME: (usize, usize) = (192, 208);
 const COLUMNS: usize = 8;
@@ -23,26 +25,42 @@ const LONGEST_SHEET: u64 = 32 * 1024 * 1024;
 const LONGEST_ID: usize = 64;
 
 /// A pixel with less alpha counts as empty.
-const VISIBLE: u8 = 16;
+pub const VISIBLE: u8 = 16;
 /// A frame with fewer visible pixels is empty. Image tools leave specks behind.
 const SPECKS: usize = 64;
 
+/// The "z"s over a napping pet. Between light and dark, because nobody knows what is behind them.
+pub const NAP_COLOR: [u8; 3] = [146, 130, 214];
+/// The height of a picture in pixels of the "z"s.
+const NAP_SCALE: usize = 28;
+
 /// What the pet is doing.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Mood {
+    #[default]
     Idle,
     Waiting,
     Working,
     Review,
+    Napping,
 }
 
 impl Mood {
-    const ALL: [Self; 4] = [Self::Idle, Self::Waiting, Self::Working, Self::Review];
+    const ALL: [Self; 5] = [
+        Self::Idle,
+        Self::Waiting,
+        Self::Working,
+        Self::Review,
+        Self::Napping,
+    ];
 
-    /// What needs the user comes first: a blocked session, then a result nobody has looked at.
-    pub fn new(is_waiting: bool, has_finished: bool, is_working: bool) -> Self {
+    /// What needs the user comes first: a blocked session, then a result nobody has looked at. After a while
+    /// without any news, that result does not keep the pet awake.
+    pub fn new(is_waiting: bool, is_napping: bool, has_finished: bool, is_working: bool) -> Self {
         if is_waiting {
             Self::Waiting
+        } else if is_napping {
+            Self::Napping
         } else if has_finished {
             Self::Review
         } else if is_working {
@@ -54,7 +72,8 @@ impl Mood {
 
     fn row(self) -> usize {
         match self {
-            Self::Idle => 0,
+            // The layout has no row for a nap.
+            Self::Idle | Self::Napping => 0,
             Self::Waiting => 6,
             Self::Working => 7,
             Self::Review => 8,
@@ -67,6 +86,7 @@ impl Mood {
             Self::Idle => (250, 4000),
             Self::Waiting | Self::Working => (250, 0),
             Self::Review => (500, 0),
+            Self::Napping => (nap::STEP, 0),
         }
     }
 }
@@ -79,7 +99,7 @@ pub struct Pet {
     /// Red, green, blue and alpha of each pixel, row by row from the top. No two are equal.
     pub pictures: Vec<Vec<u8>>,
     /// The pictures of each mood in the order of `Mood::ALL`, as positions in `pictures`.
-    moods: [Vec<usize>; 4],
+    moods: [Vec<usize>; 5],
 }
 
 #[derive(Deserialize)]
@@ -108,6 +128,43 @@ pub fn is_id(id: &str) -> bool {
 }
 
 impl Pet {
+    /// Draws the "z"s into pictures of their own for a nap, for a reader that only shows pictures.
+    pub fn add_naps(&mut self) {
+        let still = self.pictures[self.moods[Mood::Napping as usize][0]].clone();
+        let scale = (self.height / NAP_SCALE).max(1);
+        let alpha: Vec<u8> = still.as_chunks::<4>().0.iter().map(|p| p[3]).collect();
+        let room = nap::Room {
+            left: 0,
+            top: 0,
+            right: self.width as i32,
+            bottom: self.height as i32,
+        };
+        let place = nap::beside_head(&alpha, (self.width, self.height), scale, room);
+        // Without a place there are none, and it only holds still.
+        let Some(place) = place else { return };
+        let [red, green, blue] = NAP_COLOR;
+        let first = self.pictures.len();
+        let ids = (0..nap::STEPS).map(|step| {
+            let mut picture = still.clone();
+            for (i, pixel) in picture.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (x, y) = ((i % self.width) as i32, (i / self.width) as i32);
+                if place.is_drawn(x, y, step) {
+                    *pixel = [red, green, blue, 255];
+                }
+            }
+            // With a single letter, all steps look the same.
+            let known = self.pictures[first..].iter().position(|p| *p == picture);
+            known.map_or_else(
+                || {
+                    self.pictures.push(picture);
+                    self.pictures.len() - 1
+                },
+                |id| first + id,
+            )
+        });
+        self.moods[Mood::Napping as usize] = ids.collect();
+    }
+
     /// The picture to show after a mood has lasted for some time, as its position in `pictures`.
     fn picture(&self, mood: Mood, elapsed: Duration) -> usize {
         let frames = &self.moods[mood as usize];
@@ -119,19 +176,11 @@ impl Pet {
 }
 
 /// Plays a pet. Every mood starts with its first picture.
+#[derive(Default)]
 pub struct Play {
     mood: Mood,
     /// When the mood began.
     since: Duration,
-}
-
-impl Default for Play {
-    fn default() -> Self {
-        Self {
-            mood: Mood::Idle,
-            since: Duration::ZERO,
-        }
-    }
 }
 
 impl Play {
@@ -204,6 +253,8 @@ fn cut(sheet: &[u8]) -> Result<Pet, &'static str> {
     }
     // A mood without frames of its own looks idle.
     let frames = Mood::ALL.map(|mood| match rows[mood as usize] {
+        // It lies still. Who draws it adds the "z"s, at a size that suits the place.
+        _ if mood == Mood::Napping => (mood.row(), 1),
         0 => (Mood::Idle.row(), rows[0]),
         count => (mood.row(), count),
     });
@@ -292,12 +343,14 @@ mod tests {
     #[test]
     fn what_needs_the_user_comes_first() {
         for (state, mood) in [
-            ((true, true, true), Mood::Waiting),
-            ((false, true, true), Mood::Review),
-            ((false, false, true), Mood::Working),
-            ((false, false, false), Mood::Idle),
+            ((true, true, true, true), Mood::Waiting),
+            ((false, true, true, false), Mood::Napping),
+            ((false, true, false, false), Mood::Napping),
+            ((false, false, true, true), Mood::Review),
+            ((false, false, false, true), Mood::Working),
+            ((false, false, false, false), Mood::Idle),
         ] {
-            assert_eq!(Mood::new(state.0, state.1, state.2), mood);
+            assert_eq!(Mood::new(state.0, state.1, state.2, state.3), mood);
         }
     }
 
@@ -322,6 +375,75 @@ mod tests {
                 assert_eq!(shown(&pet, Mood::Idle, millis), (0, column), "at {millis}");
             }
             assert_eq!(pet.pictures.len(), 6 + 1 + 8 + 3);
+        }
+    }
+
+    #[test]
+    fn a_nap_holds_the_first_idle_frame_whatever_the_other_rows_hold() {
+        for counts in [vec![8; 9], vec![8; 17], [vec![3], vec![0; 8]].concat()] {
+            let pet = cut(&sheet(&counts)).unwrap();
+            for second in 0..20 {
+                assert_eq!(shown(&pet, Mood::Napping, second * 1000), (0, 0));
+            }
+        }
+    }
+
+    #[test]
+    fn naps_as_pictures_add_letters_at_the_head_and_change_nothing_else() {
+        // One that fills its picture, and one with a wide margin around its head.
+        let full = cut(&sheet(&[2; 9])).unwrap();
+        let mut dragon = vec![0; 9 * COLUMNS * FRAME.0 * FRAME.1 * 4];
+        for (i, pixel) in nap::tests::dragon().iter().enumerate() {
+            let at = offset(0, 0, i % FRAME.0, i / FRAME.0);
+            dragon[at..at + 4].copy_from_slice(pixel);
+        }
+        let dragon = cut(&dragon).unwrap();
+        for (mut pet, count) in [(full, 1), (dragon, 2)] {
+            let before = pet.pictures.clone();
+            pet.add_naps();
+            assert_eq!(pet.pictures[..before.len()], before);
+            assert_eq!(pet.pictures.len(), before.len() + count);
+            let at = |step| pet.picture(Mood::Napping, Duration::from_millis(step * nap::STEP));
+            assert_eq!(at(0), at(nap::STEPS as u64));
+            assert_eq!(at(0), at(1));
+            assert_eq!(at(0) == at(2), count == 1);
+            let still = before[0].as_chunks::<4>().0;
+            for step in 0..nap::STEPS as u64 {
+                let nap = pet.pictures[at(step)].as_chunks::<4>().0;
+                let changed: Vec<_> = (0..nap.len()).filter(|&i| nap[i] != still[i]).collect();
+                let [red, green, blue] = NAP_COLOR;
+                assert!(!changed.is_empty());
+                assert!(changed.iter().all(|&i| nap[i] == [red, green, blue, 255]));
+                if count == 2 {
+                    // The margin that was cut off is 8 columns and 10 rows.
+                    let [left, top, right, _] = nap::tests::HEAD;
+                    let (left, top, right) = (left - 8, top - 10, right - 8);
+                    let lowest = changed.iter().map(|i| i / pet.width).max().unwrap();
+                    let columns = || changed.iter().map(|i| i % pet.width);
+                    let apart = if columns().min().unwrap() >= right {
+                        columns().min().unwrap() - right
+                    } else {
+                        left - 1 - columns().max().unwrap()
+                    };
+                    assert_eq!(lowest, top);
+                    assert!(apart <= pet.height / NAP_SCALE, "{apart}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_translucent_pet_gets_its_letters_too() {
+        for alpha in [VISIBLE, 127] {
+            let mut sheet = sheet(&[1; 9]);
+            for pixel in sheet.as_chunks_mut::<4>().0 {
+                pixel[3] = pixel[3].min(alpha);
+            }
+            let mut pet = cut(&sheet).unwrap();
+            let still = pet.pictures[0].clone();
+            pet.add_naps();
+            let nap = &pet.pictures[pet.picture(Mood::Napping, Duration::ZERO)];
+            assert_ne!(*nap, still, "alpha {alpha}");
         }
     }
 

@@ -66,7 +66,17 @@ These limits live in `src/events.rs`:
 | --- | --- | --- |
 | Heartbeat | 1 minute | A tool call in a session that already works is recorded again after this long. |
 | Stale work | 10 minutes | A working session without an event no longer counts as working. |
+| Nap | 10 minutes | Without any event for this long, the Buddy [naps](#napping). |
 | Expiry | 12 hours | Bottles disappear and waving stops, also when a session never reported its end. |
+
+### Napping
+
+The Buddy naps while no session waits or works and the last event is at least 10 minutes old. That shows that nothing is happening.
+
+- It comes after waiting and before everything else. Unopened bottles do not keep it awake.
+- Any new event in any log wakes it, also an opened bottle or one from another device.
+- Before the first event it is awake.
+- An event 10 minutes or more ahead of the clock does not end the quiet until then. Otherwise a device with a wrong date would keep the Buddy awake. This is only about the quiet time. A session that the views count as waiting or working keeps the Buddy awake, also one from a device whose [clock is ahead](sync.md#open-questions).
 
 ## Planned
 
