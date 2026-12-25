@@ -2,21 +2,40 @@ import type { Elements, EngineInterface, Register, RenderSurface } from 'claude-
 
 import { readBand, toggleBand, watchBand } from './band'
 import { bandSizes, cells, desktopBandSize, desktopPaneSize, paneSize } from './cells'
-import { KEY, PROBE, type Stage, desktopPicture, follow, followSession, imageOf, repaintSoon } from './follow'
+import {
+  KEY,
+  PANE,
+  PROBE,
+  type Stage,
+  desktopPicture,
+  follow,
+  followSession,
+  imageOf,
+  repaintSoon,
+  retitle,
+} from './follow'
 import type { Size } from './mosaic'
 import { openNext } from './open'
 import type { Level, Picture } from './stream'
-import { type Line, canOpen, levelText, lines, shortLevelText, summary, widthOf, xpText } from './text'
-
-const PANE = 'buddy'
+import {
+  LEAST_PREFIX,
+  type Line,
+  canOpen,
+  levelText,
+  lines,
+  nameOf,
+  prefix,
+  shortLevelText,
+  summary,
+  widthOf,
+  xpText,
+} from './text'
 
 /** Narrower than this, the text beside the pet is not worth reading. */
 const MIN_TEXT = 12
 const GAP = 2
 /** Columns of the button and the gap after it. */
 const BUTTON = '[ Open ] '.length
-/** Starts the one-line form of the band. */
-const NAME = 'Buddy: '
 /** Presses of the button closer together than this are one. */
 const DOUBLE_CLICK = 500
 /** Milliseconds an opened bottle's text stays, as in `buddy watch`. */
@@ -85,7 +104,7 @@ export const register: Register = (on, options) => {
   })
 
   on('command.run', { command: 'pet' }, async $ => {
-    const opened = await $.ui.open({ id: PANE, title: 'Buddy' })
+    const opened = await $.ui.open({ id: PANE, title: nameOf(stage.pet) })
     return { text: opened.isPlaced ? 'Buddy is in the pane.' : `Buddy's pane is waiting: ${opened.reason}` }
   })
 
@@ -140,16 +159,19 @@ export const register: Register = (on, options) => {
     const ui = $.ui.resolve(e)
     const { Box, Text } = ui
     const line = summary(now)
-    const text = <Text {...look(line)}>{NAME + line.text}</Text>
-    if (isCollapsed) return text
     const buttonWidth = canOpen(now) ? BUTTON : 0
     const sizeOf = (picture: Picture) => {
       const size = desktopBandSize(picture, maxRows)
-      return size.columns + GAP + NAME.length + MIN_TEXT + buttonWidth <= bodyColumns ? size : null
+      return size.columns + GAP + LEAST_PREFIX + MIN_TEXT + buttonWidth <= bodyColumns ? size : null
     }
-    const still = e.surface === 'desktop' && hasStill(stage) ? desktopPicture($, stage, sizeOf) : null
+    const hasPicture = e.surface === 'desktop' && !isCollapsed && hasStill(stage)
+    const still = hasPicture ? desktopPicture($, stage, sizeOf) : null
     const room = bodyColumns - (still ? still.size.columns + GAP : 0)
-    const taken = widthOf(`${NAME}${line.text} `) + buttonWidth
+    // The name gives way to the news.
+    const words = prefix(now, room - buttonWidth - widthOf(line.text)) + line.text
+    const text = <Text {...look(line)}>{words}</Text>
+    if (isCollapsed) return text
+    const taken = widthOf(`${words} `) + buttonWidth
     const level = levelPiece(ui, stage, room - taken)
     const row =
       !canOpen(now) && !level ? (
@@ -170,7 +192,15 @@ export const register: Register = (on, options) => {
     )
   })
 
+  /** The title last asked for from the pane's own drawing. */
+  let askedTitle: string | null = null
   on('ui.render', { component: 'Pane', requestId: PANE },  ($, e) => {
+    // A pane that waited for room when the name changed still has its old title. Asked once for each.
+    const title = nameOf(stage.pet)
+    if (e.props.title !== title && askedTitle !== title) {
+      askedTitle = title
+      void retitle($, stage)
+    }
     const wasImage = sites.get(e.requestId)?.isImage
     if (e.surface === 'terminal') sites.delete(e.requestId)
     const { pet: now, picture } = stage

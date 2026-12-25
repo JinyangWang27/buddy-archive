@@ -5,7 +5,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import { bandSizes, cells, fit, paneSize } from '../hooks/cells'
 import { parse } from '../hooks/open'
 import { Lines, type Picture } from '../hooks/stream'
-import { ANSWERS, CALM, NO_ANSWER, NO_PET, ODD_ANSWER, OWN_PET, WAITING } from './recorded'
+import { ANSWERS, CALM, HATCHED, NO_ANSWER, NO_PET, ODD_ANSWER, OWN_PET, WAITING } from './recorded'
 
 const START = { cwd: '/', surface: 'terminal', isInteractive: true } as const
 const SCROLL = { offset: 0, bodyRows: 30 }
@@ -175,7 +175,7 @@ describe('the band', () => {
     await $.session.start(START)
     latest().write(...WAITING)
     await clock.settle()
-    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout'])
+    expect(latest().argv).toEqual(['buddy', 'frames'])
 
     const ui = await $.ui.mount(BAND)
     const raster = await ui.find({ type: 'Raster' })
@@ -778,6 +778,165 @@ describe('the desktop app', () => {
   })
 })
 
+describe('the hatched Buddy', () => {
+  const buddyLine = (name: unknown) => `${JSON.stringify({ v: 1, type: 'buddy', name })}\n`
+  const TEXT = '1 waiting for you · 1 finished · 1 working'
+  /** The band as one line. */
+  const LOW = { ...BAND, props: { ...BAND.props, maxRows: 7 } }
+  const wide = (bodyColumns: number, site: object = LOW) =>
+    ({ ...site, props: { ...LOW.props, bodyColumns } }) as typeof BAND
+
+  test('has its name in the line of the band, on every surface', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...HATCHED)
+    await clock.settle()
+    for (const site of [LOW, ...(['desktop', 'vscode', 'mobile'] as const).map(surface => ({ ...BAND, surface }))]) {
+      const ui = await $.ui.mount(site)
+      expect(await wordsOf(ui)).toEqual(['Momo: nothing waiting · 2 working'])
+      await ui.unmount()
+    }
+    // Beside the pet in the terminal there is no name, as before.
+    const ui = await $.ui.mount(BAND)
+    expect(await wordsOf(ui)).toEqual(['nothing waiting · 2 working'])
+    expect(decode((await ui.find({ type: 'Raster' }))?.props.cells, 20, 8)).toEqual(recorded(HATCHED.at(-1)))
+    await ui.unmount()
+  })
+
+  test('changes its name in a drawing that is open, and may be gone again', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM)
+    await clock.settle()
+    const ui = await $.ui.mount(LOW)
+    for (const [name, shown] of [[undefined, 'Buddy'], ['Momo', 'Momo'], ['Kiki', 'Kiki'], [null, 'Buddy']]) {
+      if (name !== undefined) latest().write(buddyLine(name))
+      await clock.settle()
+      expect(await wordsOf(ui)).toEqual([`${shown}: nothing waiting · 2 working`])
+    }
+    await ui.unmount()
+  })
+
+  test('gives its name to the pane, also to one that is open', SLOW, async ($, on) => {
+    const { clock, children, latest } = engine(on)
+    const titles: (string | undefined)[] = []
+    const pane = { isPlaced: true, title: '' }
+    on('ui.panes', () => ({
+      value: titles.length > 0 ? [{ id: 'buddy', ...pane, isShown: true, isFocused: false }] : [],
+    }))
+    on('ui.open', (_, e) => {
+      titles.push(e.title)
+      pane.title = e.title ?? ''
+      return { value: { isPlaced: true } }
+    })
+    await $.session.start(START)
+    latest().write(...CALM, buddyLine('Early'))
+    await clock.settle()
+    // Nobody asked for the pane yet.
+    expect(titles).toEqual([])
+    const open = () =>
+      $.command.run({
+        command: 'pet',
+        args: '',
+        origin: { kind: 'composer' },
+        presentation: { isFullscreen: true, columns: 160 },
+      })
+    // What the model may read never holds the name, which can come from another device.
+    expect((await open()).text).toBe('Buddy is in the pane.')
+    expect(titles).toEqual(['Early'])
+    latest().write(buddyLine('Momo'), ...framesOf(CALM))
+    await clock.settle()
+    expect(titles).toEqual(['Early', 'Momo'])
+    latest().write(stateLine({ waiting: 1, working: 0, bottles: [] }))
+    await clock.settle()
+    expect(titles).toHaveLength(2)
+    // A stream that starts again without a name takes the old one off the pane.
+    latest().exit(1)
+    await clock.settle()
+    for (let i = 0; i < 60 && children.length === 1; i++) await clock.advance(1_000)
+    expect(children).toHaveLength(2)
+    latest().write(...CALM)
+    await clock.settle()
+    expect(titles).toEqual(['Early', 'Momo', 'Buddy'])
+    // One that waits for room is not asked for again.
+    pane.isPlaced = false
+    latest().write(buddyLine('Kiki'))
+    await clock.settle()
+    expect(titles).toHaveLength(3)
+    // Once it has room, its own drawing asks for the new name, once.
+    pane.isPlaced = true
+    for (let i = 0; i < 2; i++) {
+      const shown = await $.ui.mount({ ...PANE, props: { ...PANE.props, title: 'Buddy' } })
+      await clock.settle()
+      expect(titles).toEqual(['Early', 'Momo', 'Buddy', 'Kiki'])
+      await shown.unmount()
+    }
+  })
+
+  test('has a name that gives way to the news', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...WAITING, buddyLine('Maximiliane the Great'))
+    await clock.settle()
+    // The text takes 42 columns, the button 9, the colon and a space 2. A name has 5 to 12.
+    for (const [columns, name] of [[100, 'Maximiliane…'], [65, 'Maximiliane…'], [64, 'Maximilian…'], [58, 'Maxi…'], [40, 'Maxi…']] as const) {
+      const ui = await $.ui.mount(wide(columns))
+      expect(await wordsOf(ui)).toEqual([`${name}: ${TEXT}`])
+      expect(await ui.findAll({ type: 'Button' })).toHaveLength(1)
+      await ui.unmount()
+    }
+    // It never costs the desktop its picture, which needs 40 columns under any name.
+    for (const [columns, pets] of [[40, 1], [39, 0]] as const) {
+      const ui = await $.ui.mount(wide(columns, { ...BAND, surface: 'desktop' }))
+      expect(await ui.findAll({ type: 'Image' })).toHaveLength(pets)
+      expect((await wordsOf(ui))[0]).toBe(`Maxi…: ${TEXT}`)
+      await ui.unmount()
+    }
+    // A character of two columns is not cut in half.
+    latest().write(buddyLine('もももももももも'))
+    await clock.settle()
+    const ui = await $.ui.mount(wide(40))
+    expect(await wordsOf(ui)).toEqual([`もも…: ${TEXT}`])
+    await ui.unmount()
+  })
+
+  test('has a name that is only text, whatever it holds', () => {
+    const nameIn = (name: unknown) => {
+      const [message] = new Lines().push(buddyLine(name))
+      return message?.type === 'buddy' ? message.name : undefined
+    }
+    expect(nameIn('Momo')).toBe('Momo')
+    expect(nameIn('<Text>*[x](y)*</Text>')).toBe('<Text>*[x](y)*</Text>')
+    expect(nameIn('a\x1b[2J\n\x07b\x9bc\u2028')).toBe('a[2Jbc')
+    // It cannot turn the text beside it around.
+    expect(nameIn('\u202eomoM\u2066')).toBe('omoM')
+    expect(nameIn('x\ud83d')).toBe('x')
+    expect(nameIn('🦊'.repeat(40))).toBe('🦊'.repeat(32))
+    expect(nameIn(null)).toBe(null)
+    for (const empty of ['', '  ', '\x00\n']) expect(nameIn(empty)).toBe(null)
+    for (const wrong of [7, {}, undefined]) expect(() => new Lines().push(buddyLine(wrong))).toThrow('without a name')
+  })
+
+  test('looks like markup without being any', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    latest().write(...CALM, buddyLine('<b>*x*</b>'))
+    await clock.settle()
+    const ui = await $.ui.mount(LOW)
+    expect(await wordsOf(ui)).toEqual(['<b>*x*</b>: nothing waiting · 2 working'])
+    await ui.unmount()
+  })
+
+  for (const species of ['sprout', 'pebble']) {
+    test(`gives way to ${species} from the options`, { ...SLOW, options: { species } }, async ($, on) => {
+      const { clock, latest } = engine(on)
+      await $.session.start(START)
+      await clock.settle()
+      expect(latest().argv).toEqual(['buddy', 'frames', '--species', species])
+    })
+  }
+})
+
 describe('the level', () => {
   const BAR = 'Lv 6 ▰▱▱▱▱▱▱▱'
   const XP = '1610 XP, 490 more for level 7'
@@ -1141,7 +1300,7 @@ describe('a pet of the user\'s own', () => {
   test('is a mosaic at the size of the band and the pane, moved by repaints', OPTIONS, async ($, on) => {
     const { clock, latest, blits } = engine(on)
     await $.session.start(START)
-    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout', '--pet=block'])
+    expect(latest().argv).toEqual(['buddy', 'frames', '--pet=block'])
     latest().write(...OWN_PET)
     await clock.settle()
     const [first, second] = shown(OWN_PET)
@@ -1450,7 +1609,7 @@ describe('the program', () => {
       return { skip: 'not in a test' }
     })
     await $.session.start(START)
-    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout', `--from=${first}`])
+    expect(latest().argv).toEqual(['buddy', 'frames', `--from=${first}`])
     latest().write(...WAITING)
     await clock.settle()
     const ui = await $.ui.mount(BAND)
@@ -1517,7 +1676,7 @@ describe('the program', () => {
     children[0]?.exit(2)
     await clock.settle()
     expect(children).toHaveLength(2)
-    expect(latest().argv).toEqual(['buddy', 'frames', '--species', 'sprout'])
+    expect(latest().argv).toEqual(['buddy', 'frames'])
     latest().write(...CALM)
     await clock.settle()
     const ui = await $.ui.mount(BAND)

@@ -6,6 +6,7 @@ import { cells } from './cells'
 import type { Size } from './mosaic'
 import { sessionId } from './session'
 import { type Level, Lines, type News, type Picture } from './stream'
+import { nameOf } from './text'
 
 const FIRST_PAUSE = 1000
 const LONGEST_PAUSE = 60_000
@@ -26,6 +27,12 @@ const PATIENCE = 8
 
 /** The desktop app gets a new picture at most this often, in milliseconds. It replaces the whole one each time. */
 const DESKTOP_PAUSE = 250
+
+/** The ID of the side pane. */
+export const PANE = 'buddy'
+
+/** The choice of a species that leaves it to the program. */
+const HATCHED = 'hatched'
 
 /** The key of the Raster or Image in every drawing. */
 export const KEY = 'pet'
@@ -60,6 +67,8 @@ export type Pet =
   | { link: 'starting' | 'missing' | 'failing' }
   | {
       link: 'live'
+      /** `null` before one has hatched, and with a program that does not tell. */
+      name: string | null
       width: number
       height: number
       news: News
@@ -74,6 +83,7 @@ export type Pet =
  */
 export type Stage = {
   binary: string
+  /** One of the species, or `HATCHED`. */
   species: string
   /** The ID of the user's own pet, or empty for the species. */
   ownPet: string
@@ -173,11 +183,15 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
   let news: News | null = null
   let notice: string | null = null
   let level: Level | null = null
+  let name: string | null = null
+  /** Whether this child has set the pane's title. The one before may have left another name there. */
+  let isTitled = false
   let drawn = ''
   let isRunning = false
   let isMoved = false
   let code: number | null = null
-  const argv = [binary, 'frames', '--species', stage.species]
+  const argv = [binary, 'frames']
+  if (stage.species !== HATCHED) argv.push('--species', stage.species)
   // One argument, so that nothing in it can be taken for another option.
   if (stage.ownPet !== '') argv.push(`--pet=${stage.ownPet}`)
   if (from !== null) argv.push(`--from=${from}`)
@@ -218,14 +232,18 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
         else if (message.type === 'level') {
           level = message.level
           if (message.rose) announce($, stage, level)
-        } else notice = message.text
+        } else if (message.type === 'buddy') name = message.name
+        else notice = message.text
       }
       picture = frame ?? picture
       if (picture === null || news === null) continue
       const { width, height } = picture
       stage.picture = picture
       stage.program = binary
-      stage.pet = { link: 'live', width, height, news, notice, level }
+      const before = nameOf(stage.pet)
+      stage.pet = { link: 'live', name, width, height, news, notice, level }
+      if (!isTitled || nameOf(stage.pet) !== before) void retitle($, stage)
+      isTitled = true
       const wanted = JSON.stringify(stage.pet)
       if (wanted !== drawn) $.ui.invalidate('ui.render')
       drawn = wanted
@@ -249,6 +267,18 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
   // The exit code of a program that does not know one of the arguments.
   if (code === 2) return 'refused'
   return isRunning ? 'silent' : 'missing'
+}
+
+/** Gives the pane the name of the Buddy if it is open. */
+export async function retitle($: EngineInterface, stage: Stage): Promise<void> {
+  try {
+    const pane = (await $.ui.panes()).find(({ id }) => id === PANE)
+    const title = nameOf(stage.pet)
+    // One that waits for room stays as it is, because asking again could place it.
+    if (pane?.isPlaced && pane.title !== title) await $.ui.open({ id: PANE, title })
+  } catch {
+    // The pane works under its old title too.
+  }
 }
 
 /** Lets the drawings say for a moment that a level was reached. The new level itself redraws them. */
