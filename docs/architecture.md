@@ -41,6 +41,7 @@ flowchart LR
 | infrastructure | `pane` | Recognize the terminal pane, check that it is the host's own and run the terminal's commands to focus it. |
 | infrastructure | `rex` | Every command of Rex that Buddy runs, and what its answers mean, for the jump and the strip. |
 | infrastructure | `cmux` | The same for cmux, and how high a strip should be there. |
+| infrastructure | `program` | Find the command of a terminal: on the `PATH`, else where that terminal keeps it. Shared by `rex` and `cmux`. |
 | infrastructure | `background` | Start a hidden command of this binary without waiting, leave the terminal, and stop on signals. Shared by `sync` and `strip`. |
 | infrastructure | `config_file` | A settings file of another program. Follow links to it, keep a backup and replace it as a whole. |
 | infrastructure | `json` | Parse JSON that will be written again, and refuse repeated keys, which would get lost. |

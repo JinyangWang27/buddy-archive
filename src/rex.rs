@@ -2,7 +2,9 @@
 //!
 //! What Rex prints is checked before it is used, and nothing but an ID becomes an argument.
 
+use std::env;
 use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -10,12 +12,23 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::pane::{PATIENCE, Pane, has_id, outcome};
+use crate::program::find;
 use crate::strip::{ARGS, Around, Block, LABEL, LARGEST_SHARE, Launch, ROWS, Terminal};
 
 /// How Rex says that there is no such block.
 const NOT_FOUND: i32 = 3;
 /// The strip's share of a block whose height is unknown, in percent.
 const USUAL_SHARE: u64 = 20;
+
+/// Where Rex keeps its command, below the user's home. Only its own terminals have that directory on the
+/// `PATH`. On a Mac, Rex points `Current` to another version when it updates. Elsewhere, this is where its
+/// install script puts it for a single user.
+const IN_HOME: &str = if cfg!(target_os = "macos") {
+    "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/\
+     Rex Server.app/Contents/MacOS/rex"
+} else {
+    ".local/bin/rex"
+};
 
 /// One block and the server that holds it, for a few commands in a row.
 pub struct Rex<'a> {
@@ -54,7 +67,7 @@ impl<'a> Rex<'a> {
         &self,
         args: impl IntoIterator<Item = S>,
     ) -> Result<Vec<u8>, Option<i32>> {
-        let mut command = Command::new("rex");
+        let mut command = Command::new(find("rex", known_place()));
         if let Some(server) = self.server {
             command.args(["-S", server]);
         }
@@ -191,6 +204,10 @@ impl Terminal for Rex<'_> {
         command.extend(ARGS.map(Into::into));
         self.split(share(rows), LABEL, &env, &command)
     }
+}
+
+fn known_place() -> Option<PathBuf> {
+    Some(env::home_dir()?.join(IN_HOME))
 }
 
 /// The strip's part of a block with this many rows, in percent.

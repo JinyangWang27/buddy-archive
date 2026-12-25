@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::entries::quoted;
 use crate::pane::{PATIENCE, Pane, outcome};
+use crate::program::find;
 use crate::store::is_id;
 use crate::strip::{ARGS, Around, Block, Fit, LARGEST_SHARE, Launch, ROWS, Terminal};
 
@@ -56,7 +57,7 @@ impl<'a> Cmux<'a> {
         &self,
         args: impl IntoIterator<Item = S>,
     ) -> Result<Vec<u8>, Option<i32>> {
-        let mut command = Command::new(program(env::var_os("PATH").as_deref()));
+        let mut command = Command::new(find("cmux", Some(BUNDLED.into())));
         if let Some(socket) = self.socket {
             command.args(["--socket", socket]);
         }
@@ -300,50 +301,9 @@ fn line(launch: &Launch) -> Option<String> {
     (line.len() <= LONGEST_LINE).then_some(line)
 }
 
-/// The command on this `PATH`, else the one inside the app.
-fn program(path: Option<&OsStr>) -> &'static str {
-    let is_there = path.is_some_and(|path| {
-        env::split_paths(path).any(|directory| can_run(&directory.join("cmux")))
-    });
-    if is_there { "cmux" } else { BUNDLED }
-}
-
-/// Whether the file is one that can be started. Another file of that name must not hide the app's.
-fn can_run(file: &Path) -> bool {
-    let Ok(meta) = file.metadata() else {
-        return false;
-    };
-    #[cfg(unix)]
-    let is_allowed = std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o111 != 0;
-    #[cfg(not(unix))]
-    let is_allowed = true;
-    meta.is_file() && is_allowed
-}
-
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
-
-    #[test]
-    fn the_command_on_the_path_comes_before_the_one_in_the_app() {
-        let (empty, bin) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let file = bin.path().join("cmux");
-        fs::write(&file, "").unwrap();
-        let both = env::join_paths([empty.path(), bin.path()]).unwrap();
-        // A file that cannot be started does not count.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-            assert_eq!(program(Some(&both)), BUNDLED);
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        assert_eq!(program(Some(&both)), "cmux");
-        assert_eq!(program(Some(empty.path().as_os_str())), BUNDLED);
-        assert_eq!(program(None), BUNDLED);
-    }
 
     const OWN: &str = "00000000-0000-4000-8000-0000000000AB";
     const AGENT: &str = "00000000-0000-4000-8000-0000000000AC";
