@@ -133,17 +133,7 @@ fn the_status_tells_which_pet_of_the_users_own_is_drawn_or_why_none_is() {
     assert_eq!(status(home)["own_pet"], expected);
     assert_eq!(status(home)["v"], 1);
 
-    let (width, height) = sheet_size(9);
-    // One block in the first frame of the idle row.
-    let pixel = |i: u32| {
-        [if i % width < 90 && i / width < 90 {
-            255
-        } else {
-            0
-        }; 4]
-    };
-    let pixels: Vec<u8> = (0..width * height).flat_map(pixel).collect();
-    let sheet = png(&pixels, (width, height));
+    let sheet = own_sheet();
     install(home, "mine", "sheet.png", &sheet);
     assert_eq!(
         ok(home, &["status"]),
@@ -155,6 +145,78 @@ fn the_status_tells_which_pet_of_the_users_own_is_drawn_or_why_none_is() {
     install(home, "other", "sheet.png", &sheet);
     let why = &status(home)["own_pet"]["why_not"];
     assert!(why.as_str().unwrap().contains("there are several"));
+}
+
+/// The sheet of a pet that can be read.
+fn own_sheet() -> Vec<u8> {
+    let (width, height) = sheet_size(9);
+    // One block in the first frame of the idle row.
+    let pixel = |i: u32| {
+        [if i % width < 90 && i / width < 90 {
+            255
+        } else {
+            0
+        }; 4]
+    };
+    let pixels: Vec<u8> = (0..width * height).flat_map(pixel).collect();
+    png(&pixels, (width, height))
+}
+
+#[test]
+fn beside_a_pet_of_the_users_own_the_species_is_only_a_stand_in() {
+    for (args, species, said) in [
+        (
+            &["hatch"][..],
+            "sprout",
+            "Levey has hatched. It is drawn as your own pet dragon.\n",
+        ),
+        // Whoever chose a species learns what became of it, also if it is the usual one.
+        (
+            &["hatch", "--species", "sprout"],
+            "sprout",
+            "Levey has hatched. It is drawn as your own pet dragon, and as the sprout where that cannot \
+             be drawn.\n",
+        ),
+        (
+            &["hatch", "--species", "ember"],
+            "ember",
+            "Levey has hatched. It is drawn as your own pet dragon, and as the ember where that cannot \
+             be drawn.\n",
+        ),
+    ] {
+        let home = tempdir().unwrap();
+        let home = home.path();
+        ok(home, &["device-name", "studio"]);
+        install(home, "dragon", "sheet.png", &own_sheet());
+        assert_eq!(ok(home, args), said);
+        assert_eq!(
+            ok(home, &["hatch", "Other", "--species", "pebble"]),
+            "Levey is already here, hatched just now on studio. Nothing was changed.\n"
+        );
+        let answer = status(home);
+        assert_eq!(answer["buddy"]["species"], species);
+        assert_eq!(answer["own_pet"]["drawn"], "dragon");
+        let id = answer["buddy"]["id"].as_str().unwrap();
+        assert_eq!(
+            ok(home, &["status"]),
+            format!(
+                "Levey\nLevel 1, 0 XP\nIt hatched just now on studio\nID {id}\n\
+                 Drawn as your own pet dragon, and as the {species} where that cannot be drawn\n"
+            )
+        );
+
+        // With a second pet, the views draw the species, so it is part of the name again.
+        install(home, "other", "sheet.png", &own_sheet());
+        let text = ok(home, &["status"]);
+        assert!(
+            text.starts_with(&format!("Levey the {species}\n")),
+            "{text}"
+        );
+        assert!(text.contains("\nDrawn as a species: "), "{text}");
+        let text = ok(home, &["hatch"]);
+        let expected = format!("Levey the {species} is already here");
+        assert!(text.starts_with(&expected), "{text}");
+    }
 }
 
 #[test]

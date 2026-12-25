@@ -20,9 +20,10 @@ pub const DEFAULT_NAME: &str = "Levey";
 
 const DAY: u64 = 24 * 60 * 60_000;
 
-/// Hatches a Buddy unless the logs hold one. Then it writes nothing.
-pub fn hatch(name: &str, species: Species) -> io::Result<()> {
+/// Hatches a Buddy unless the logs hold one. Then it writes nothing. `asked` is the species the user chose.
+pub fn hatch(name: &str, asked: Option<Species>) -> io::Result<()> {
     let store = open_store()?;
+    let species = asked.unwrap_or_default();
     if let Some(text) = present(&store)? {
         return say(&format!("{text} Nothing was changed."));
     }
@@ -62,7 +63,14 @@ pub fn hatch(name: &str, species: Species) -> io::Result<()> {
             "{} The new hatch counts for nothing.",
             already_here(&store, &buddy)
         )),
-        Some(_) => say(&format!("{name} the {} has hatched.", species.key())),
+        Some(_) => {
+            let choice = choose(Some(&store), None, None);
+            let hatched = format!("{} has hatched.", title(name, species, &choice));
+            say(&match &choice.own {
+                Some((id, _)) => format!("{hatched} It is drawn {}.", own_text(id, asked)),
+                None => hatched,
+            })
+        }
         None => Err(io::Error::other(
             "the hatch was recorded, but is not in the logs",
         )),
@@ -76,11 +84,28 @@ fn present(store: &Store) -> io::Result<Option<String>> {
     Ok(Buddy::find(reader.logs()).map(|buddy| already_here(store, &buddy)))
 }
 
+/// The name, with the species only if that is what the views draw. Beside a pet of the user's own, it would
+/// seem to say what that is.
+fn title(name: &str, species: Species, choice: &Choice) -> String {
+    match choice.own {
+        Some(_) => name.into(),
+        None => format!("{name} the {}", species.key()),
+    }
+}
+
+/// `species` stands in for the pet, for example on a device that does not have it.
+fn own_text(id: &str, species: Option<Species>) -> String {
+    let instead = species.map(|species| {
+        let species = species.key();
+        format!(", and as the {species} where that cannot be drawn")
+    });
+    format!("as your own pet {id}{}", instead.unwrap_or_default())
+}
+
 fn already_here(store: &Store, buddy: &Buddy) -> String {
     format!(
-        "{} the {} is already here, {}.",
-        buddy.name,
-        buddy.species.key(),
+        "{} is already here, {}.",
+        title(buddy.name, buddy.species, &choose(Some(store), None, None)),
         hatched(buddy.hatched, store.own_device().as_ref(), store::now())
     )
 }
@@ -166,15 +191,17 @@ fn describe(
 ) -> String {
     let level = format!("Level {}, {} XP", progress.level, progress.xp);
     let drawn = match (&choice.own, &choice.why) {
-        (Some((id, _)), _) => format!("\nDrawn as your own pet {id}"),
+        (Some((id, _)), _) => {
+            let species = buddy.map(|buddy| buddy.species);
+            format!("\nDrawn {}", own_text(id, species))
+        }
         (None, Some(why)) => format!("\nDrawn as a species: {why}"),
         (None, None) => String::new(),
     };
     let text = match buddy {
         Some(buddy) => format!(
-            "{} the {}\n{level}\nIt {}\nID {}",
-            buddy.name,
-            buddy.species.key(),
+            "{}\n{level}\nIt {}\nID {}",
+            title(buddy.name, buddy.species, choice),
             hatched(buddy.hatched, own, now),
             buddy.id
         ),
