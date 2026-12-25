@@ -1,6 +1,6 @@
 # Sync
 
-**One transport exists: a git repository. Set it up once, then Buddy syncs by itself.** Tests cover two devices and one repository on the same disk. It has not been tried with GitHub, over a network or with two real devices yet.
+**One transport exists: a git repository. Set it up once, then Buddy syncs by itself.** Tests cover two devices and one repository on the same disk. It has been tried with a private repository on GitHub and two Macs: an event of one arrived on the other within a minute, without a command on either.
 
 ## Use a git repository
 
