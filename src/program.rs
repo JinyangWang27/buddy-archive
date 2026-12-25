@@ -61,9 +61,11 @@ mod tests {
         assert_eq!(found(None), known);
         set(&on_path, 0o644);
         assert_eq!(found(Some(&path)), known);
-        // Others may start it, this user may not.
+        // Others may start it, this user may not. Root may start whatever anyone may.
         set(&on_path, 0o611);
-        assert_eq!(found(Some(&path)), known);
+        if !rustix::process::geteuid().is_root() {
+            assert_eq!(found(Some(&path)), known);
+        }
         set(&on_path, 0o755);
         assert_eq!(found(Some(&path)), bare);
         assert_eq!(find_on(None, "rex", None), bare);
