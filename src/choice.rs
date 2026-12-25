@@ -60,8 +60,13 @@ fn load(store: Option<&Store>, id: &str) -> Result<Pet, String> {
     pet::load(read).map_err(|why| format!("pet {id} not shown: {why}"))
 }
 
-/// What a pet of the user's own does while the sessions are in this state.
+/// What the pet does while the sessions are in this state.
 pub fn mood(state: &State, now: u64) -> Mood {
     let has_finished = state.bottles(now).iter().any(|bottle| !bottle.needs_you());
-    Mood::new(state.needs_you(now), has_finished, state.working(now) > 0)
+    Mood::new(
+        state.needs_you(now),
+        state.is_napping(now),
+        has_finished,
+        state.working(now) > 0,
+    )
 }

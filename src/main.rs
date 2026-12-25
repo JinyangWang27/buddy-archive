@@ -14,6 +14,7 @@ mod hook;
 mod identity;
 mod json;
 mod level;
+mod nap;
 mod open;
 mod pane;
 mod pet;
