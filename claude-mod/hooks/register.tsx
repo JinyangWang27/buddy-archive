@@ -1,7 +1,7 @@
 import type { Elements, EngineInterface, Register, RenderSurface } from 'claude-code'
 
 import { readBand, toggleBand, watchBand } from './band'
-import { bandSizes, cells, desktopBandSize, desktopPaneSize, paneSize } from './cells'
+import { bandSizes, cells, desktopBandSizes, desktopPaneSize, desktopSource, paneSize } from './cells'
 import {
   KEY,
   PANE,
@@ -160,10 +160,10 @@ export const register: Register = (on, options) => {
     const { Box, Text } = ui
     const line = summary(now)
     const buttonWidth = canOpen(now) ? BUTTON : 0
-    const sizeOf = (picture: Picture) => {
-      const size = desktopBandSize(picture, maxRows)
-      return size.columns + GAP + LEAST_PREFIX + MIN_TEXT + buttonWidth <= bodyColumns ? size : null
-    }
+    // The pet never costs the news a character. Only the name and the level give way to it.
+    const forPet = bodyColumns - GAP - LEAST_PREFIX - widthOf(line.text) - buttonWidth
+    const sizeOf = (picture: Picture) =>
+      desktopBandSizes(picture, maxRows).find(({ columns }) => columns <= forPet) ?? null
     const hasPicture = e.surface === 'desktop' && !isCollapsed && hasStill(stage)
     const still = hasPicture ? desktopPicture($, stage, sizeOf) : null
     const room = bodyColumns - (still ? still.size.columns + GAP : 0)
@@ -323,7 +323,7 @@ const hasStill = ({ pet }: Stage) => pet.link === 'live' && pet.notice === null
 
 /** The pet in the desktop app. Where that cannot draw it, the text beside it is enough, so `alt` is blank. */
 const desktopImage = ({ Image }: Elements[RenderSurface], { picture, size }: { picture: Picture; size: Size }) => (
-  <Image key={KEY} {...size} source={imageOf(picture)} alt=" " />
+  <Image key={KEY} {...size} source={desktopSource(picture)} alt=" " />
 )
 
 /** An image nobody sees, in an empty place, to find out whether the terminal shows them. */
