@@ -457,6 +457,16 @@ claude plugin marketplace update buddy
 claude plugin update buddy@buddy
 ```
 
+**For this private repository, the update by hand failed** when tried on 2026-12-24 (Claude Code 2.1.35x), on a Mac where `git` itself could read the repository over HTTPS: "Fetching the marketplace from GitHub failed on both attempts", with "GitHub didn't say whether this is still the same repository" for HTTPS and a missing host key for SSH. Passing `GH_TOKEN` made no difference. What worked was to remove the marketplace and add it again:
+
+```sh
+claude plugin marketplace remove buddy
+claude plugin marketplace add JinyangWang27/buddy
+claude plugin install buddy@buddy
+```
+
+Removing a marketplace uninstalls its plugins and deletes what they saved, here whether the pet is hidden. Buddy's own data is not touched.
+
 Then type `/reload-plugins` in sessions that are open, or start them again. Update the binary too. A newer binary with an older mod works, and so does the other way round, but each then shows only what both know.
 
 | Where | What it shows |
