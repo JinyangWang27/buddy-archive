@@ -33,7 +33,7 @@ jobs:
         run: |
           git init --quiet --object-format=sha256 .
           git remote add origin "https://github.com/${GITHUB_REPOSITORY}.git"
-          git fetch --quiet --depth 1 origin "${GITHUB_REF}"
+          git fetch --quiet --depth 1 origin "${GITHUB_SHA}"
           git checkout --quiet FETCH_HEAD
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update && rustup default stable
