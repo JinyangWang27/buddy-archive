@@ -641,7 +641,7 @@ mod tests {
         // Whenever this runs, the last moment of one day.
         const DAY: u64 = 24 * 60 * 60_000;
         let now = 20_000 * DAY - 1;
-        for session in 0..9 {
+        for session in 0..10 {
             record_at(&watch, session, Kind::Finished, now);
         }
         watch.clock.days = Days::utc(now);

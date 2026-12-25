@@ -91,15 +91,15 @@ The journal counts the finished turns of today and of the seven days before, fro
 | --- | --- |
 | 0 | None |
 | 1 | A mound |
-| 4 | A tower |
-| 9 | A wall around the tower |
-| 16 | Two corner towers |
-| 25 | All towers higher |
-| 36 | A flag. This is the last stage. |
+| 3 | A tower |
+| 10 | A wall around the tower |
+| 30 | Two corner towers |
+| 60 | All towers higher |
+| 120 | A flag. This is the last stage. |
 
-Stage n takes n × n turns. So the first turn shows at once, and a busy day still has something to build.
+The first turn shows at once. After that the steps get wider, so that a light day and a heavy one both have something to build.
 
-A past day with 1 to 24 finished turns leaves a scallop, and one with 25 or more a starfish for a big day. A day without any leaves its place empty. There is no streak and no number, and nothing is lost by being away.
+A past day with 1 to 99 finished turns leaves a scallop, and one with 100 or more a starfish for a big day. A day without any leaves its place empty. There is no streak and no number, and nothing is lost by being away.
 
 ## Planned
 

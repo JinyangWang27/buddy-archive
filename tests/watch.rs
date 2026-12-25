@@ -368,7 +368,7 @@ fn the_size_decides_about_the_journal_and_not_the_strip() {
             "host": "claude", "session": format!("s{n}"), "project": "p", "kind": "finished",
         })
     };
-    let log: String = (0..25).map(|n| format!("{}\n", turn(n))).collect();
+    let log: String = (0..100).map(|n| format!("{}\n", turn(n))).collect();
     fs::create_dir_all(home.join("events")).unwrap();
     fs::write(home.join("events/elsewhere.jsonl"), log).unwrap();
     // The orange of a starfish at noon, and as a quiet pane would soften the scenery.
