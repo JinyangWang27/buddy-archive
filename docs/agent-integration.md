@@ -386,11 +386,18 @@ cmux --socket SOCKET resize-pane --pane PANE_ABOVE --workspace WORKSPACE -D --am
 
 ### Access to cmux
 
-[By default](#jump-to-the-pane), cmux only accepts commands from processes started in its own terminals. The strip is one. The process that the hook starts was started by one, but has left its terminal. By the source of cmux 0.65.2, it is accepted, because it inherits `CMUX_SOCKET_CAPABILITY` from the terminal. **This has not been tried.** If cmux refuses it, no strip opens, nothing is said, and the next event tries again. "Automation mode" is then needed.
+[By default](#jump-to-the-pane), cmux only accepts commands from processes started in its own terminals. The strip is one. The process that the hook starts was started by one, but has left its terminal. cmux 0.65.2 accepts it, because it inherits `CMUX_SOCKET_CAPABILITY` from the terminal. Tried live: with the default mode, in which a command from a Rex pane was refused, a prompt opened a strip and the strip set its height. So the strip needs no setting in cmux. Should cmux refuse it, no strip opens, nothing is said, and the next event tries again.
 
 ### Known limits of the strip
 
-- In cmux, the commands were tried by hand in a live 0.65.2: the split left the focus alone, the pane closed when its command ended, the list had the expected form, and the border moved by the number of points asked for. **The strip itself has only been tested against a script, not in a live cmux.**
+- In cmux, tried in a live 0.65.2 with one Claude Code session:
+  - A prompt opened a strip within two seconds, and the focus stayed on the session.
+  - In a workspace that was not shown, the strip kept half of the height until the workspace was shown, and then took 158 of 1052 points, which were 8 rows.
+  - Further prompts opened no second one.
+  - `buddy strip off` closed it, and after `buddy strip on` the next prompt opened a new one at the right height.
+  - After `q` in the strip, a prompt opened none, until `buddy strip on`.
+  - It left between 12 and 16 seconds after the session ended, and its pane closed.
+- Not tried in cmux: two sessions in one workspace, strips in two workspaces, Enter in the strip, a low pane, and how it looks. cmux's own close asks before it closes a pane with a running program, the strip included (`confirmation_required` from the command line).
 - After cmux is quit and opened again, a strip does not come back as one. Whether cmux restores its pane with a plain shell has not been tried.
 - A surface in cmux keeps the `CMUX_WORKSPACE_ID` it started with. After a session is moved to another workspace, it opens no strip there. A strip that is moved stays open until you close it or run `buddy strip off`.
 - If cmux makes the split but answers too late, Buddy knows the strip only once it runs. An event in between can open a second one.
