@@ -87,6 +87,9 @@ pub fn run(species: Option<Species>, pet: Option<&str>, is_strip: bool) -> io::R
         while !stop.load(Ordering::Relaxed) {
             let t = start.elapsed().as_secs_f32();
             watch.look_out(t);
+            // `draw` would do this only after the boats have their places, so the number of those
+            // without a boat could be that of the size before.
+            terminal.autoresize()?;
             watch.moor(beach::boat_room(terminal.get_frame().area()));
             let scene = watch.scene(t);
             let look = species.or(watch.hatched).unwrap_or_default().look();
