@@ -172,12 +172,16 @@ fn candidates(table: &str, user: u32) -> Vec<i32> {
     table.lines().filter_map(candidate).collect()
 }
 
-/// Whether these arguments, the program first, start the server. `None` if the word is somewhere else,
-/// where it may follow an option or be part of a prompt.
+/// Whether these arguments, the program first, start the server. `None` if that cannot be told: the
+/// word is somewhere else, where it may follow an option or be part of a prompt, or other words follow
+/// it. On macOS the arguments arrive as single words, so a prompt can begin with it too.
 fn is_server(arguments: &[String]) -> Option<bool> {
     match arguments.iter().skip(1).position(|word| word == SERVER) {
         None => Some(false),
-        Some(0) => Some(true),
+        Some(0) => match arguments.get(2) {
+            Some(next) if !next.starts_with('-') => None,
+            _ => Some(true),
+        },
         Some(_) => None,
     }
 }
@@ -614,6 +618,8 @@ mod tests {
             ("codex", Some(false)),
             ("codex resume --last", Some(false)),
             ("/opt/bin/codex app-server --listen unix://", Some(true)),
+            ("codex app-server", Some(true)),
+            ("codex app-server documentation needs an update", None),
             ("codex -c a=b app-server", None),
             ("codex explain the app-server please", None),
         ] {
