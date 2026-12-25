@@ -102,6 +102,15 @@ An append is a single write to a file opened in append mode, so lines from concu
 
 A new bottle arrives with the next high water, or with a wave of its own if that is more than 4.5 seconds away. Bottles from before the view opened already lie on the sand. At most five are drawn, fewer in narrow panes, and those that [come first](domain-model.md#state) are chosen. A bottle keeps its place in the picture while the others come and go, unless there are more than fit. So the picture does not show the order. In the quiet strip only the Buddy, the lone wave and arriving bottles move.
 
+### Boats
+
+Each session that works is a boat out at sea. When it finishes, the boat is gone and its bottle washes ashore. The sessions are those that `buddy frames` counts as `working`, from all devices, under the same [limit for stale work](domain-model.md#state).
+
+- At most five boats are drawn, between the Buddy and the right edge: 5 in a strip of 80 columns, 2 at 40. If more sessions work, `+3` at the right end of the sea tells how many have no boat. Below 31 columns or 7 rows there is no room for either.
+- The place of a boat follows from the device, the host and the ID of its session. If another boat lies there already, it takes the next free one. It stays there while others come and go, until the pane becomes too small for it. So after a restart, boats whose places collided can lie in another order.
+- Bottles that float by and the Buddy are in front of the boats. The number waits while a bottle is in its place.
+- On the full beach they lie at different distances and bob by a pixel. In quiet panes they stand still, just behind the horizon, with the sail against the sky.
+
 Enter opens the most urgent bottle, appends an opened event and [goes to the session's pane](agent-integration.md#jump-to-the-pane) if this device knows it. The jump runs on its own thread and never holds up the view. The text stays until the next key or for 8 seconds, shortened to fit the pane. With no bottles left, Enter shows a session that still waits again and goes to its pane, without another event. If none waits, it says so and how many sessions are working. Without a terminal, `buddy watch` prints one line per unopened bottle and opens nothing.
 
 SIGINT, SIGTERM and SIGHUP end the view and restore the terminal. When its terminal closes, `buddy watch` exits with success. A second thread checks for both every 50 ms and ends the process if the loop is blocked.

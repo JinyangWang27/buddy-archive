@@ -287,10 +287,13 @@ impl State {
     }
 
     pub fn working(&self, now: u64) -> usize {
-        self.sessions
-            .values()
-            .filter(|s| s.last.kind == Kind::Working && s.last.age(now) < WORKING_STALE)
-            .count()
+        self.at_work(now).count()
+    }
+
+    /// The last event of each session that works.
+    pub fn at_work(&self, now: u64) -> impl Iterator<Item = &Event> {
+        let sessions = self.sessions.values().map(|s| &s.last);
+        sessions.filter(move |last| last.kind == Kind::Working && last.age(now) < WORKING_STALE)
     }
 }
 

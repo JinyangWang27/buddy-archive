@@ -15,7 +15,7 @@ use ratatui::crossterm::execute;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::flag;
 
-use crate::beach::{self, Body, Bottle, LEVEL_STEPS, Level, Scene};
+use crate::beach::{self, Boats, Body, Bottle, LEVEL_STEPS, Level, Scene};
 use crate::choice::{self, choose};
 use crate::events::{Event, State};
 use crate::hatch::DEFAULT_NAME;
@@ -87,6 +87,10 @@ pub fn run(species: Option<Species>, pet: Option<&str>, is_strip: bool) -> io::R
         while !stop.load(Ordering::Relaxed) {
             let t = start.elapsed().as_secs_f32();
             watch.look_out(t);
+            // `draw` would do this only after the boats have their places, so the number of those
+            // without a boat could be that of the size before.
+            terminal.autoresize()?;
+            watch.moor(beach::boat_room(terminal.get_frame().area()));
             let scene = watch.scene(t);
             let look = species.or(watch.hatched).unwrap_or_default().look();
             let has_own = own.is_some();
@@ -257,6 +261,7 @@ struct Watch {
     /// The level that was reached last and when that stops being news.
     risen: Option<(u64, f32)>,
     berths: Berths,
+    moorings: Moorings,
     /// The text on screen and when it goes away.
     message: Option<(Vec<String>, f32)>,
     /// The event whose text was shown last.
@@ -284,6 +289,7 @@ impl Watch {
             rises: Rises::default(),
             risen: None,
             berths: Berths::default(),
+            moorings: Moorings::default(),
             message: None,
             shown: None,
             helpers: Arc::default(),
@@ -314,6 +320,11 @@ impl Watch {
             .update(&self.state.bottles(store::now()), arrival);
     }
 
+    /// Gives every session that works its boat, as far as there is `room`.
+    fn moor(&mut self, room: usize) {
+        self.moorings.update(self.state.at_work(store::now()), room);
+    }
+
     fn scene(&self, t: f32) -> Scene {
         let now = store::now();
         Scene {
@@ -330,6 +341,7 @@ impl Watch {
                     .risen
                     .is_some_and(|(level, until)| level == self.progress.level && t < until),
             }),
+            boats: self.moorings.boats(),
         }
     }
 
@@ -402,6 +414,64 @@ impl Berths {
     }
 }
 
+/// Device, host and ID of a session.
+type Session = (String, String, String);
+
+/// Which boat belongs to which session, so the others stay put as they come and go.
+#[derive(Default)]
+struct Moorings {
+    slots: BTreeMap<Session, usize>,
+    more: usize,
+}
+
+impl Moorings {
+    fn update<'a>(&mut self, working: impl Iterator<Item = &'a Event>, room: usize) {
+        let working: Vec<Session> = working
+            .map(|event| {
+                (
+                    event.device.clone(),
+                    event.host.clone(),
+                    event.session.clone(),
+                )
+            })
+            .collect();
+        self.slots
+            .retain(|session, slot| *slot < room && working.contains(session));
+        for session in &working {
+            if self.slots.len() == room {
+                break;
+            }
+            if !self.slots.contains_key(session) {
+                // Its own place if that is free, else the next one.
+                let wanted = hash(session) as usize % room;
+                let taken = |slot: &usize| self.slots.values().any(|other| other == slot);
+                let mut slots = (0..room).map(|i| (wanted + i) % room);
+                if let Some(slot) = slots.find(|slot| !taken(slot)) {
+                    self.slots.insert(session.clone(), slot);
+                }
+            }
+        }
+        self.more = working.len() - self.slots.len();
+    }
+
+    fn boats(&self) -> Boats {
+        Boats {
+            slots: self.slots.values().copied().collect(),
+            more: self.more,
+        }
+    }
+}
+
+/// The same number for the same session in every run, by FNV-1a.
+fn hash((device, host, session): &Session) -> u32 {
+    let bytes = [device, host, session]
+        .into_iter()
+        .flat_map(|part| part.bytes().chain([0]));
+    bytes.fold(0x811c_9dc5, |hash, byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,6 +503,65 @@ mod tests {
     fn level(scene: &Scene) -> (u64, u64, bool) {
         let level = scene.level.as_ref().unwrap();
         (level.number, level.steps, level.is_new)
+    }
+
+    /// The session of each boat, by its slot.
+    fn boats(watch: &mut Watch, room: usize) -> (BTreeMap<usize, String>, usize) {
+        look(watch, 1.0);
+        watch.moor(room);
+        let boats = watch.scene(1.0).boats;
+        let named = watch.moorings.slots.iter();
+        let slots: BTreeMap<_, _> = named.map(|((.., id), slot)| (*slot, id.clone())).collect();
+        assert_eq!(boats.slots.len(), slots.len(), "two boats in one place");
+        assert!(boats.slots.iter().all(|slot| *slot < room));
+        (slots, boats.more)
+    }
+
+    #[test]
+    fn every_working_session_has_a_boat_that_stays_in_its_place() {
+        let dir = tempdir().unwrap();
+        let store = || Some(Store::at(dir.path().join("home")));
+        let mut watch = Watch::new(store());
+        assert_eq!(boats(&mut watch, 5), (BTreeMap::new(), 0));
+        let mut before = BTreeMap::new();
+        for count in 1..=5 {
+            record(&watch, count, Kind::Working);
+            let (now, more) = boats(&mut watch, 5);
+            assert_eq!((now.len(), more), (count, 0));
+            assert!(before.iter().all(|(slot, id)| now.get(slot) == Some(id)));
+            before = now;
+        }
+        // Too many for the sea. Nobody gives up a place for them.
+        for session in 6..9 {
+            record(&watch, session, Kind::Working);
+        }
+        assert_eq!(boats(&mut watch, 5), (before.clone(), 3));
+
+        // Each of these takes a boat away, and one that had none gets the place.
+        for (session, kind) in [(1, Kind::Finished), (2, Kind::Ended), (3, Kind::NeedsYou)] {
+            record(&watch, session, kind);
+            let (now, more) = boats(&mut watch, 5);
+            assert_eq!((now.len(), more), (5, 3 - session));
+            assert!(!now.values().any(|id| *id == session.to_string()));
+            let left = before.iter().filter(|(_, id)| **id != session.to_string());
+            assert!(left.into_iter().all(|(slot, id)| now.get(slot) == Some(id)));
+            before = now;
+        }
+        record(&watch, 4, Kind::Finished);
+        let (now, more) = boats(&mut watch, 5);
+        assert_eq!((now.len(), more), (4, 0));
+
+        // A smaller pane has fewer places, or none.
+        assert_eq!(boats(&mut watch, 2).1, 2);
+        assert_eq!(boats(&mut watch, 0), (BTreeMap::new(), 4));
+
+        // A single session has the same place in every view.
+        for session in 5..8 {
+            record(&watch, session, Kind::Ended);
+        }
+        let one = boats(&mut watch, 5);
+        assert_eq!((one.0.len(), one.1), (1, 0));
+        assert_eq!(boats(&mut Watch::new(store()), 5), one);
     }
 
     #[test]

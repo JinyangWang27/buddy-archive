@@ -392,6 +392,27 @@ fn what_was_asked_for_comes_before_the_only_pet_and_the_species_before_none_or_s
 }
 
 #[test]
+fn a_session_that_works_has_a_boat_until_it_finishes() {
+    let hull = String::from_utf8(code([120, 72, 52], true)).unwrap();
+    let home = tempdir().unwrap();
+    let home = home.path();
+    fs::create_dir_all(home.join("events")).unwrap();
+    let log = |kind: &str| {
+        let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let event = json!({
+            "v": 1, "id": kind, "device": "elsewhere", "device_label": "desk", "at": at.as_millis() as u64,
+            "host": "codex", "session": "s", "project": "p", "kind": kind,
+        });
+        fs::write(home.join("events/elsewhere.jsonl"), format!("{event}\n")).unwrap();
+    };
+    let shows_hull = |home: &Path| all_output(home, &[], (80, 8)).contains(&hull);
+    log("working");
+    assert!(shows_hull(home));
+    log("finished");
+    assert!(!shows_hull(home));
+}
+
+#[test]
 fn a_strip_keeps_the_reason_to_itself() {
     let home = tempdir().unwrap();
     install(home.path(), "torn", "sheet.png", b"no picture");
