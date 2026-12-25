@@ -48,8 +48,11 @@ const RESTORE: Duration = Duration::from_millis(100);
 /// `species` and `pet` are what the user asked for, see `choose`. `is_strip` tells that Buddy opened this view beside agent sessions, so it leaves with them.
 pub fn run(species: Option<Species>, pet: Option<&str>, is_strip: bool) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        // Nothing is drawn here, but a pet that is chosen in vain should not stay a secret.
-        explain(choose(Store::from_env().as_ref(), pet, species).why);
+        // Nothing is drawn here, but a pet that is chosen in vain should not stay a secret. A strip has
+        // nobody to tell.
+        if !is_strip {
+            explain(choose(Store::from_env().as_ref(), pet, species).why);
+        }
         return match write!(io::stdout(), "{}", report()) {
             // The reader left early, which is fine.
             Err(e) if e.kind() == ErrorKind::BrokenPipe => Ok(()),

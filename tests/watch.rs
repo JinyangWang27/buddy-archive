@@ -378,6 +378,17 @@ fn what_was_asked_for_comes_before_the_only_pet_and_the_species_before_none_or_s
     let sunshine = "Levey is enjoying the sunshine on the beach.\n";
     assert_eq!(String::from_utf8(output.stdout).unwrap(), sunshine);
     assert!(String::from_utf8(output.stderr).unwrap().starts_with(torn));
+
+    // A strip without a terminal has nobody to tell either.
+    let output = Command::new(env!("CARGO_BIN_EXE_buddy"))
+        .args(["watch", "--strip"])
+        .env("BUDDY_HOME", broken.path())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), sunshine);
+    assert!(output.stderr.is_empty());
 }
 
 #[test]
