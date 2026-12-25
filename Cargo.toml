@@ -7,6 +7,7 @@ edition = "2024"
 base64 = "0.22.1"
 clap = { version = "4.6.10", features = ["derive"] }
 image-webp = "0.2.4"
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
 png = "0.18.1"
 ratatui = "0.30.2"
 serde = { version = "1.0.230", features = ["derive"] }

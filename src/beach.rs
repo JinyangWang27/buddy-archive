@@ -9,18 +9,18 @@ use ratatui::{
     text::Span,
 };
 
+use crate::daylight::{Light, Rgb, TimeOfDay, contrast, mix};
 use crate::nap;
 use crate::pet::{Mood, NAP_COLOR};
 use crate::species::Look;
 use crate::sprite::Picture;
 
-type Rgb = [f32; 3];
-
-const FOAM: Rgb = [250.0, 253.0, 250.0];
-const SHADOW: Rgb = [204.0, 176.0, 128.0];
-/// The sea at the horizon.
-const SEA: Rgb = [38.0, 128.0, 176.0];
-const SAND: Rgb = [242.0, 216.0, 164.0];
+/// What is written on the beach is dark or pale, whichever can be read better.
+const DARK: Rgb = [44.0, 62.0, 58.0];
+const PALE: Rgb = [250.0, 253.0, 250.0];
+/// Less contrast than this makes a letter hard to read.
+const LEGIBLE: f32 = 3.0;
+const MOON: Rgb = [238.0, 238.0, 222.0];
 
 /// Rows the quiet strip takes at the bottom of the pane.
 const STRIP: u16 = 10;
@@ -51,8 +51,6 @@ const ARM_LEFT: f32 = 13.0;
 
 /// Where the "z"s of a napping species start: this column, and this row counted from the feet.
 const NAP: (i32, i32) = (12, 6);
-/// Their color on the beach, where they rise into the sky.
-const NAP_DARK: Rgb = [44.0, 62.0, 58.0];
 /// Columns at the right end that the level may take, with a gap.
 const LEVEL_COLUMNS: f32 = 17.0;
 
@@ -86,6 +84,7 @@ const LOWEST_SEA: f32 = 14.0;
 /// What the agents' news looks like on the beach.
 #[derive(Default)]
 pub struct Scene {
+    pub time: TimeOfDay,
     pub mood: Mood,
     /// Most urgent first. The first ones are drawn when there is not enough room.
     pub bottles: Vec<Bottle>,
@@ -147,6 +146,9 @@ struct View<'a> {
     mood: Mood,
     /// Where the "z"s are, during a nap.
     nap: Option<nap::Place>,
+    /// The color of the "z"s.
+    ink: Rgb,
+    light: &'a Light,
     bottles: &'a [Placed],
     /// The left edge and the row of the hull of each boat.
     boats: &'a [(f32, f32)],
@@ -280,8 +282,10 @@ fn write_more(area: Rect, buf: &mut Buffer, more: usize, view: View) {
     if more == 0 || sea_room(view.w, view.h).count == 0 {
         return;
     }
-    let shade = |c| color(if view.quiet { soften(c, 0.18, 0.82) } else { c });
-    let style = Style::new().fg(color(FOAM)).bg(shade(SEA)).bold();
+    let style = Style::new()
+        .fg(color(PALE))
+        .bg(color(subdue(view.light.sea[0], view.quiet)))
+        .bold();
     let text = format!("+{}", more.min(99));
     let left = area.width - 1 - text.len() as u16;
     let row = (horizon(view.h) / 2.0).ceil() as u16;
@@ -300,7 +304,8 @@ pub fn render(area: Rect, buf: &mut Buffer, t: f32, body: Body, scene: &Scene) {
     let bottles = place(&scene.bottles, w, h, t, quiet);
     let boats = sail(&scene.boats.slots, w, h, t, quiet);
     let surges = scene.bottles.iter().filter_map(|b| b.arrival);
-    let view = View {
+    let light = Light::at(scene.time);
+    let mut view = View {
         w,
         h,
         t,
@@ -310,11 +315,16 @@ pub fn render(area: Rect, buf: &mut Buffer, t: f32, body: Body, scene: &Scene) {
         nap: (scene.mood == Mood::Napping)
             .then(|| nap_place(body, w, h, quiet))
             .flatten(),
+        ink: DARK,
+        light: &light,
         bottles: &bottles,
         boats: &boats,
         boat_scale: sea_room(w, h).scale,
         surge: surges.map(|a| surge(t, a, quiet)).fold(0.0, f32::max),
     };
+    if let Some(nap) = view.nap {
+        view.ink = nap_ink(nap, view);
+    }
     for row in 0..area.height {
         for col in 0..area.width {
             let (x, y) = (f32::from(col), f32::from(row) * 2.0);
@@ -325,7 +335,7 @@ pub fn render(area: Rect, buf: &mut Buffer, t: f32, body: Body, scene: &Scene) {
         }
     }
     if let Some(level) = &scene.level {
-        write_level(area, buf, level);
+        write_level(area, buf, level, view);
     }
     write_more(area, buf, scene.boats.more, view);
     write_message(area, buf, &scene.message);
@@ -333,13 +343,13 @@ pub fn render(area: Rect, buf: &mut Buffer, t: f32, body: Body, scene: &Scene) {
 
 /// Writes the level into the right end of the sky, below the row of the message. Neither the Buddy nor a
 /// bottle ever gets there.
-fn write_level(area: Rect, buf: &mut Buffer, level: &Level) {
+fn write_level(area: Rect, buf: &mut Buffer, level: &Level, view: View) {
     if area.width < LEVEL_ROOM.0 || area.height < LEVEL_ROOM.1 {
         return;
     }
     let (text, style) = if level.is_new {
         let style = Style::new()
-            .fg(color(FOAM))
+            .fg(color(PALE))
             .bg(color([176.0, 38.0, 120.0]))
             .bold();
         (format!(" Level {}! ", level.number), style)
@@ -347,13 +357,52 @@ fn write_level(area: Rect, buf: &mut Buffer, level: &Level) {
         let steps: String = (0..LEVEL_STEPS)
             .map(|step| if step < level.steps { '▰' } else { '▱' })
             .collect();
-        // The sky shows behind it.
-        let style = Style::new().fg(color([44.0, 62.0, 58.0]));
-        (format!("Lv {} {steps}", level.number), style)
+        (format!("Lv {} {steps}", level.number), Style::new())
     };
     let room = usize::from(area.width) - 1;
     let left = room.saturating_sub(Span::raw(&text).width());
-    buf.set_stringn(area.x + left as u16, area.y + 1, text, room, style);
+    let (left, y) = (area.x + left as u16, area.y + 1);
+    buf.set_stringn(left, y, text, room, style);
+    if level.is_new {
+        return;
+    }
+    // The sky shows behind it. Where the sun, the moon, a star or a cloud there hides the text, the sky is
+    // drawn without them.
+    let clear = open_sky(3.0, view);
+    let ink = better_ink([clear]);
+    for x in left..area.right() - 1 {
+        let cell = &mut buf[(x, y)];
+        let behind = match cell.bg {
+            Color::Rgb(r, g, b) => [r, g, b].map(f32::from),
+            _ => clear,
+        };
+        if contrast(ink, behind) < LEGIBLE.min(contrast(ink, clear)) {
+            cell.bg = color(clear);
+        }
+        cell.fg = color(ink);
+    }
+}
+
+/// The dark or the pale ink, whichever stands out more from all of these together.
+fn better_ink(behind: impl IntoIterator<Item = Rgb>) -> Rgb {
+    let gain = |c: Rgb| contrast(DARK, c).ln() - contrast(PALE, c).ln();
+    if behind.into_iter().map(gain).sum::<f32>() >= 0.0 {
+        DARK
+    } else {
+        PALE
+    }
+}
+
+/// The color for the "z"s of a nap. It is chosen by the beach at rest, so that no wave changes it.
+fn nap_ink(nap: nap::Place, view: View) -> Rgb {
+    let still = View {
+        t: 0.0,
+        surge: 0.0,
+        ..view
+    };
+    let pixels = (0..view.h as i32).flat_map(|y| (0..view.w as i32).map(move |x| (x, y)));
+    let covered = pixels.filter(|&(x, y)| nap.is_drawn(x, y, 0));
+    better_ink(covered.map(|(x, y)| backdrop(x as f32, y as f32, still)))
 }
 
 /// Writes the longest version that fits into the sky.
@@ -368,17 +417,14 @@ fn write_message(area: Rect, buf: &mut Buffer, lines: &[String]) {
         return;
     }
     let style = Style::new()
-        .fg(color([44.0, 62.0, 58.0]))
+        .fg(color(DARK))
         .bg(color([250.0, 244.0, 226.0]));
     let margin = room.saturating_sub(Span::raw(&line).width()) / 2;
     buf.set_stringn(area.x + margin as u16, area.y, line, room, style);
 }
 
 fn pixel(x: f32, y: f32, view: View) -> Rgb {
-    let behind = || match scenery(x, y, view) {
-        c if view.quiet => soften(c, 0.18, 0.82),
-        c => c,
-    };
+    let behind = || backdrop(x, y, view);
     let (c, alpha) = match bottle(x, y, view) {
         Some(c) => (c, 1.0),
         None => match buddy(x, y, view) {
@@ -394,6 +440,15 @@ fn pixel(x: f32, y: f32, view: View) -> Rgb {
         return mix(behind(), c, alpha);
     }
     c
+}
+
+/// The scenery as it is drawn, calmer in a quiet pane.
+fn backdrop(x: f32, y: f32, view: View) -> Rgb {
+    subdue(scenery(x, y, view), view.quiet)
+}
+
+fn subdue(c: Rgb, quiet: bool) -> Rgb {
+    if quiet { soften(c, 0.18, 0.82) } else { c }
 }
 
 fn soften(c: Rgb, gray: f32, brightness: f32) -> Rgb {
@@ -520,7 +575,9 @@ fn glass(key: u8, urgent: bool) -> Option<Rgb> {
 }
 
 fn scenery(x: f32, y: f32, view: View) -> Rgb {
-    let View { w, h, quiet, .. } = view;
+    let View {
+        w, h, quiet, light, ..
+    } = view;
     // In the quiet strip everything but the lone wave holds still.
     let t = if quiet { 0.0 } else { view.t };
     let horizon = horizon(h);
@@ -538,41 +595,57 @@ fn scenery(x: f32, y: f32, view: View) -> Rgb {
     let shore = waterline(x, h, t, usual + (high - usual) * view.surge);
     if y < shore {
         let depth = (y - horizon) / (shore - horizon);
-        let sea = mix(SEA, [122.0, 218.0, 208.0], depth);
+        let sea = mix(light.sea[0], light.sea[1], depth);
         if shore - y < 1.5 {
-            return FOAM;
+            return light.foam;
         }
         if quiet {
             return sea;
         }
         // Swells roll toward the beach, wider apart as they get closer.
         let swell = (depth.sqrt() * 22.0 - t * 0.9 + (x * 0.09 + t * 0.15).sin()).sin();
-        let sea = mix(sea, FOAM, (swell - 0.72).max(0.0) * 1.1);
+        let sea = mix(sea, light.foam, (swell - 0.72).max(0.0) * 1.1);
         let glint = noise(x, y, (t * 2.0).floor());
         let spread = 2.0 + depth * w * 0.09;
         if (x - sun_x).abs() < spread && glint > 0.72 {
-            return mix(sea, [255.0, 240.0, 190.0], 0.75);
+            return mix(sea, light.glint, 0.75);
         }
         return sea;
     }
 
     let speckle = (noise(x, y, 0.0) - 0.5) * 12.0;
-    let sand = SAND.map(|c| c + speckle);
+    let sand = light.sand.map(|c| c + speckle);
     // The sand stays damp as far up as the highest tide.
     let damp = 1.0 - (y - shore) / (h * 0.07).max(1.0);
-    mix(sand, [196.0, 166.0, 122.0], damp.clamp(0.0, 1.0) * 0.8)
+    mix(sand, light.damp, damp.clamp(0.0, 1.0) * 0.8)
+}
+
+/// The color of the sky without anything in it, as it is drawn.
+fn open_sky(y: f32, view: View) -> Rgb {
+    let [top, low] = view.light.sky;
+    subdue(mix(top, low, y / horizon(view.h)), view.quiet)
 }
 
 fn sky(x: f32, y: f32, view: View, horizon: f32, sun_x: f32) -> Rgb {
-    let View { w, h, t, quiet, .. } = view;
-    let mut c = mix([96.0, 182.0, 236.0], [255.0, 232.0, 196.0], y / horizon);
+    let View {
+        w,
+        h,
+        t,
+        quiet,
+        light,
+        ..
+    } = view;
+    let mut c = mix(light.sky[0], light.sky[1], y / horizon);
     let radius = (h * 0.075).max(2.0);
-    let from_sun = (x - sun_x).hypot(y - h * 0.17);
+    let from_sun = (x - sun_x).hypot(y - h * light.sun_height);
     if from_sun < radius {
-        return [255.0, 226.0, 112.0];
+        return light.sun;
     }
     let glow = 1.0 - (from_sun - radius) / (radius * 3.0);
-    c = mix(c, [255.0, 238.0, 170.0], glow.clamp(0.0, 1.0) * 0.7);
+    c = mix(c, light.glow, glow.clamp(0.0, 1.0) * light.glow_strength);
+    if light.night > 0.0 {
+        c = night_sky(x, y, view, c, (sun_x, radius));
+    }
 
     if quiet {
         return c;
@@ -584,10 +657,34 @@ fn sky(x: f32, y: f32, view: View, horizon: f32, sun_x: f32) -> Rgb {
         let cx = (start * w + t * speed) % span - size * 2.0;
         for (dx, dy, r) in [(0.0, 0.0, 1.0), (-0.5, -1.0, 0.45), (0.3, -1.6, 0.5)] {
             let d = ((x - cx - dx * size) / (size * r)).hypot((y - h * height - dy) / 1.7);
-            c = mix(c, [255.0, 255.0, 255.0], ((1.0 - d) * 2.0).clamp(0.0, 0.85));
+            c = mix(c, light.cloud, ((1.0 - d) * 2.0).clamp(0.0, 0.85));
         }
     }
     c
+}
+
+/// Stars and the moon, which stands where the sun does at noon. It is a crescent where that can be made out.
+fn night_sky(x: f32, y: f32, view: View, sky: Rgb, (moon_x, radius): (f32, f32)) -> Rgb {
+    let View { h, t, light, .. } = view;
+    let (dx, dy) = (x - moon_x, y - h * 0.17);
+    let from_moon = dx.hypot(dy);
+    let is_lit = radius < 3.0 || (dx + radius * 0.6).hypot(dy + radius * 0.25) > radius * 0.85;
+    if from_moon < radius && is_lit {
+        return mix(sky, MOON, light.night);
+    }
+    let halo = 1.0 - from_moon / (radius * 4.0);
+    let sky = mix(
+        sky,
+        [150.0, 166.0, 210.0],
+        halo.max(0.0) * 0.3 * light.night,
+    );
+    let star = noise(x, y, 5.0);
+    if star < 0.982 || from_moon < radius * 1.5 {
+        return sky;
+    }
+    // Each twinkles at its own pace.
+    let brightness = 0.7 + 0.25 * (t * (0.5 + noise(x, y, 6.0)) + star * 900.0).sin();
+    mix(sky, [232.0, 238.0, 255.0], brightness * light.night)
 }
 
 /// The Buddy without the beach, row by row from the top, `None` where nothing is drawn.
@@ -616,7 +713,7 @@ fn buddy(x: f32, y: f32, mut view: View) -> Option<(Rgb, f32)> {
             .nap
             .is_some_and(|nap| nap.is_drawn(x as i32, y as i32, nap_step(view.t)))
         {
-            return Some((NAP_DARK, 1.0));
+            return Some((view.ink, 1.0));
         }
     }
     match view.body {
@@ -696,7 +793,7 @@ fn own(x: f32, y: f32, picture: &Picture, view: View) -> Option<(Rgb, f32)> {
     if py >= height {
         let (scale, _) = stance(w, h);
         let shadow = !quiet && py < height + scale && (scale..width - scale).contains(&px);
-        return shadow.then_some((SHADOW, 1.0));
+        return shadow.then_some((view.light.shadow, 1.0));
     }
     let [r, g, b, a] = picture.pixels[py as usize * picture.width + px as usize];
     (a > 0).then(|| ([r, g, b].map(f32::from), f32::from(a) / 255.0))
@@ -715,7 +812,7 @@ fn species(x: f32, y: f32, look: &Look, view: View) -> Option<Rgb> {
     let up = ((feet - y) / scale).floor();
     if up < 0.0 {
         let shadow = up == -1.0 && (1.0..17.0).contains(&px);
-        return shadow.then_some(SHADOW);
+        return shadow.then_some(view.light.shadow);
     }
     figure(px, up, t, look, view.mood)
 }
@@ -787,10 +884,6 @@ fn key_at(row: &str, px: f32) -> Option<u8> {
     row.as_bytes()
         .get(usize::try_from(px as i32).ok()?)
         .copied()
-}
-
-fn mix(a: Rgb, b: Rgb, amount: f32) -> Rgb {
-    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * amount)
 }
 
 /// Repeatable speckle between 0 and 1.
@@ -1005,7 +1098,7 @@ mod tests {
                     let cell = &beach[(x as u16, y as u16 / 2)];
                     let drawn = if y % 2 == 0 { cell.fg } else { cell.bg };
                     if *pixel == Some(NAP_COLOR) {
-                        assert_eq!(drawn, color(NAP_DARK), "{species:?} at {t}");
+                        assert_eq!(drawn, color(DARK), "{species:?} at {t}");
                     } else if let Some([r, g, b]) = *pixel {
                         assert_eq!(drawn, Color::Rgb(r, g, b), "{species:?} at {t}");
                     }
@@ -1056,9 +1149,7 @@ mod tests {
                 }
             }
             for (w, h) in [(80, 24), (100, 44)] {
-                let seen: Vec<_> = [0.1, 1.6, 3.1]
-                    .map(|t| find(&nap(w, h, t), NAP_DARK))
-                    .into();
+                let seen: Vec<_> = [0.1, 1.6, 3.1].map(|t| find(&nap(w, h, t), DARK)).into();
                 assert!(seen.iter().all(|z| !z.is_empty()));
                 assert!(seen[0] == seen[1] && seen[2].len() < seen[1].len());
             }
@@ -1076,8 +1167,8 @@ mod tests {
             scene.mood = Mood::Napping;
             let nap = own_frame(&picture, w, h, &scene);
             // The level is written in the same color.
-            let mut drawn = find(&nap, NAP_DARK);
-            let written = find(&idle, NAP_DARK);
+            let mut drawn = find(&nap, DARK);
+            let written = find(&idle, DARK);
             drawn.retain(|p| !written.contains(p));
             let (scale, _) = stance(f32::from(w), pixels(drawn_area(w, h)).1);
             let scale = scale as i32;
@@ -1133,7 +1224,7 @@ mod tests {
                 let picture = shrunk(&faint, (192, 208), size);
                 let nap = own_frame(&picture, w, h, &napping_scene());
                 // The small one at least.
-                assert!(find(&nap, NAP_DARK).len() >= 10, "{w}x{h}, alpha {alpha}");
+                assert!(find(&nap, DARK).len() >= 10, "{w}x{h}, alpha {alpha}");
             }
         }
     }
@@ -1155,6 +1246,144 @@ mod tests {
             width,
             height,
             pixels: (0..width * height).map(pixel).collect(),
+        }
+    }
+
+    fn at_minute(minute: u16) -> Scene {
+        Scene {
+            time: TimeOfDay::from_minutes(minute),
+            ..Scene::default()
+        }
+    }
+
+    fn rgb(color: Color) -> Rgb {
+        let Color::Rgb(r, g, b) = color else {
+            panic!("{color}");
+        };
+        [r, g, b].map(f32::from)
+    }
+
+    /// Times all over the day, closer together than anything changes much.
+    fn minutes() -> impl Iterator<Item = u16> {
+        (0..24 * 60).step_by(6)
+    }
+
+    #[test]
+    fn what_is_written_can_be_read_at_any_time() {
+        for (w, h) in [(40, 10), (60, 10), (80, 24), (100, 44)] {
+            for minute in minutes() {
+                for t in [0.0, 60.0, 90.0] {
+                    let mut scene = at_minute(minute);
+                    scene.level = with_level(false).level;
+                    scene.boats.more = 3;
+                    let buf = frame_with(Species::Sprout, w, h, t, &scene);
+                    let written = buf.content.iter().filter(|c| c.symbol().trim() != "▀");
+                    let written: Vec<_> = written.filter(|c| c.symbol() != " ").collect();
+                    assert_eq!(written.len(), "Lv6▰▰▱▱▱▱▱▱+3".chars().count());
+                    for cell in written {
+                        let contrast = contrast(rgb(cell.fg), rgb(cell.bg));
+                        assert!(contrast >= LEGIBLE, "{contrast} at {minute} in {w}x{h}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_letters_of_a_nap_stand_out_at_any_time() {
+        for (w, h) in [(80, 8), (60, 10), (80, 24), (100, 44)] {
+            let area = Rect::new(0, 0, w, h);
+            let own = shrunk(&nap::tests::dragon(), (192, 208), room(area));
+            for body in [Body::Species(Species::Sprout.look()), Body::Own(&own)] {
+                let (width, height) = pixels(drawn_area(w, h));
+                let place = nap_place(body, width, height, is_quiet(area)).unwrap();
+                let all = (0..w).flat_map(|x| (0..h * 2).map(move |y| (x, y)));
+                let letters: Vec<_> = all
+                    .filter(|&(x, y)| place.is_drawn(x.into(), y.into(), 0))
+                    .collect();
+                for minute in minutes() {
+                    let draw = |mood| {
+                        let mut buf = Buffer::empty(area);
+                        let mut scene = at_minute(minute);
+                        scene.mood = mood;
+                        render(area, &mut buf, 0.0, body, &scene);
+                        buf
+                    };
+                    let (awake, nap) = (draw(Mood::Idle), draw(Mood::Napping));
+                    let at = |buf: &Buffer, (x, y): (u16, u16)| {
+                        let cell = &buf[(x, y / 2)];
+                        rgb(if y % 2 == 0 { cell.fg } else { cell.bg })
+                    };
+                    let pairs = letters
+                        .iter()
+                        .map(|&p| contrast(at(&nap, p), at(&awake, p)));
+                    let mut found: Vec<f32> = pairs.collect();
+                    found.sort_by(f32::total_cmp);
+                    // The foam and the pet itself may be as bright as a pale letter, but never most of it.
+                    let low = found[found.len() / 4];
+                    assert!(low > 1.6, "{low} at {minute} in {w}x{h}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn whoever_is_there_stands_out_at_any_time() {
+        let things = [
+            ("a dark pet", [20.0, 20.0, 30.0]),
+            ("a pale pet", [250.0, 245.0, 235.0]),
+            ("a bottle", glass(b'G', false).unwrap()),
+            ("a sail", [255.0, 250.0, 240.0]),
+            ("a hull", [120.0, 72.0, 52.0]),
+        ];
+        let distance = |a: Rgb, b: Rgb| {
+            let squares = a.iter().zip(b).map(|(a, b)| (a - b).powi(2));
+            squares.sum::<f32>().sqrt()
+        };
+        for minute in minutes() {
+            let light = Light::at(TimeOfDay::from_minutes(minute));
+            for (name, thing) in things {
+                for behind in [light.sky[1], light.sea[0], light.sea[1], light.sand] {
+                    // A pale pet on the sand or before the sky at noon was always the hardest to see.
+                    let apart = distance(thing, behind);
+                    assert!(apart > 40.0, "{name}: {apart} at {minute}, {behind:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_time_of_day_makes_the_same_moment_look_different() {
+        for (w, h) in [(80, 8), (40, 10), (80, 24)] {
+            let draw = |minute| frame_with(Species::Sprout, w, h, 3.0, &at_minute(minute));
+            assert_eq!(draw(12 * 60), frame(w, h, 3.0));
+            for minute in [0, 390, 720, 1140] {
+                assert_eq!(draw(minute), draw(minute));
+                assert_eq!(draw(minute), draw(minute + 24 * 60));
+            }
+            let looks = [0, 390, 720, 1140].map(draw);
+            for (i, look) in looks.iter().enumerate() {
+                assert!(!looks[i + 1..].contains(look), "{w}x{h}");
+            }
+            // The pet has its own colors at any time.
+            let look = Species::Sprout.look();
+            for key in *b"GKP" {
+                let of = |buf: &Buffer| find(buf, look.color(key, false).unwrap());
+                assert_eq!(of(&looks[0]), of(&looks[2]), "{w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn quiet_panes_are_as_quiet_at_any_time() {
+        for minute in [0, 345, 390, 720, 1100, 1140, 1190] {
+            let mut scene = at_minute(minute);
+            scene.mood = Mood::Napping;
+            let at = |t| frame_with(Species::Sprout, 40, 10, t, &scene);
+            // The stars do not twinkle, and nothing blends between two looks at the clock.
+            for second in 1..17 {
+                assert_eq!(at(0.0), at(second as f32), "at {minute}");
+            }
         }
     }
 
@@ -1333,6 +1562,8 @@ mod tests {
                         body: own.map_or(Body::Species(Species::Sprout.look()), Body::Own),
                         mood: Mood::Waiting,
                         nap: None,
+                        ink: DARK,
+                        light: &Light::at(TimeOfDay::NOON),
                         bottles: &placed,
                         boats: &[],
                         boat_scale: 1.0,
@@ -1496,6 +1727,8 @@ mod tests {
                         body: Body::Species(species.look()),
                         mood: Mood::Waiting,
                         nap: None,
+                        ink: DARK,
+                        light: &Light::at(TimeOfDay::NOON),
                         bottles: &place(
                             &scene.bottles,
                             f32::from(w),

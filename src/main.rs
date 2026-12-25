@@ -5,6 +5,7 @@ mod cmux;
 mod codex;
 mod config_file;
 mod connect;
+mod daylight;
 mod entries;
 mod events;
 mod frames;

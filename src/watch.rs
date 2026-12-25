@@ -17,6 +17,7 @@ use signal_hook::flag;
 
 use crate::beach::{self, Boats, Body, Bottle, LEVEL_STEPS, Level, Scene};
 use crate::choice::{self, choose};
+use crate::daylight::TimeOfDay;
 use crate::events::{Event, State};
 use crate::hatch::DEFAULT_NAME;
 use crate::identity::Buddy;
@@ -91,6 +92,7 @@ pub fn run(species: Option<Species>, pet: Option<&str>, is_strip: bool) -> io::R
             // without a boat could be that of the size before.
             terminal.autoresize()?;
             watch.moor(beach::boat_room(terminal.get_frame().area()));
+            watch.clock.look(store::now(), store::time_of_day);
             let scene = watch.scene(t);
             let look = species.or(watch.hatched).unwrap_or_default().look();
             let has_own = own.is_some();
@@ -263,6 +265,7 @@ struct Watch {
     moorings: Moorings,
     /// The text on screen and when it goes away.
     message: Option<(Vec<String>, f32)>,
+    clock: Clock,
     /// The event whose text was shown last.
     shown: Option<String>,
     /// Shared with the guard, which has to stop them when the loop cannot.
@@ -290,6 +293,7 @@ impl Watch {
             berths: Berths::default(),
             moorings: Moorings::default(),
             message: None,
+            clock: Clock::default(),
             shown: None,
             helpers: Arc::default(),
         }
@@ -327,6 +331,7 @@ impl Watch {
     fn scene(&self, t: f32) -> Scene {
         let now = store::now();
         Scene {
+            time: self.clock.time,
             mood: choice::mood(&self.state, now),
             bottles: self.berths.bottles(&self.state.bottles(now)),
             message: match &self.message {
@@ -379,6 +384,23 @@ impl Watch {
         self.message = Some((lines, t + READING));
         // Read the new event back before the next frame.
         self.last_read = self.last_read.and_then(|read| read.checked_sub(POLL));
+    }
+}
+
+/// The time of day, looked up once a minute.
+#[derive(Default)]
+struct Clock {
+    minute: Option<u64>,
+    /// Noon where the time zone cannot be found.
+    time: TimeOfDay,
+}
+
+impl Clock {
+    fn look(&mut self, now: u64, time_of_day: impl Fn(u64) -> Option<TimeOfDay>) {
+        let minute = now / 60_000;
+        if self.minute.replace(minute) != Some(minute) {
+            self.time = time_of_day(now).unwrap_or_default();
+        }
     }
 }
 
@@ -562,6 +584,26 @@ mod tests {
         let one = boats(&mut watch, 5);
         assert_eq!((one.0.len(), one.1), (1, 0));
         assert_eq!(boats(&mut Watch::new(store()), 5), one);
+    }
+
+    #[test]
+    fn the_time_of_day_is_looked_up_once_a_minute_and_is_noon_without_a_zone() {
+        let looks = std::cell::Cell::new(0);
+        let mut clock = Clock::default();
+        let evening = TimeOfDay::parse("19:00");
+        for (now, zone, looked, time) in [
+            (60_000, evening, 1, evening),
+            (60_100, None, 1, evening),
+            (119_999, None, 1, evening),
+            (120_000, None, 2, Some(TimeOfDay::NOON)),
+            (180_000, evening, 3, evening),
+        ] {
+            clock.look(now, |_| {
+                looks.set(looks.get() + 1);
+                zone
+            });
+            assert_eq!((looks.get(), Some(clock.time)), (looked, time), "at {now}");
+        }
     }
 
     #[test]
