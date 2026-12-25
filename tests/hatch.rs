@@ -1,4 +1,4 @@
-//! Runs the real binary to check `buddy hatch` and `buddy status` in temporary data directories.
+//! Runs the real binary to check `buddy hatch`, `buddy rename` and `buddy status` in temporary data directories.
 
 mod sheet;
 
@@ -453,4 +453,189 @@ fn logs_without_a_hatch_have_a_level_but_no_buddy() {
     let before = views();
     ok(old.path(), &["hatch"]);
     assert_eq!(views(), before);
+}
+
+/// A line that renames the Buddy with this ID, as a device writes it.
+fn renamed(device: &str, id: &str, at: u64, buddy: &str, name: &str) -> Value {
+    json!({
+        "v": 1, "id": id, "device": device, "device_label": "desk", "at": at,
+        "host": "", "session": "", "project": "", "kind": "renamed",
+        "buddy": buddy, "name": name,
+    })
+}
+
+#[test]
+fn a_renamed_buddy_is_the_same_buddy_under_its_new_name() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    ok(home, &["hatch", "Momo", "--species", "ember"]);
+    let mut expected = status(home);
+    for (args, name, said) in [
+        (
+            ["rename", " Kiki "],
+            "Kiki",
+            "Momo the ember is now called Kiki.\n",
+        ),
+        (
+            ["rename", "Lulu"],
+            "Lulu",
+            "Kiki the ember is now called Lulu.\n",
+        ),
+        // Also back to one it had before.
+        (
+            ["rename", "Momo"],
+            "Momo",
+            "Lulu the ember is now called Momo.\n",
+        ),
+    ] {
+        assert_eq!(ok(home, &args), said);
+        // Nothing else changes, not even the XP.
+        expected["buddy"]["name"] = name.into();
+        assert_eq!(status(home), expected);
+        let text = ok(home, &["status"]);
+        assert!(text.starts_with(&format!("{name} the ember\n")), "{text}");
+        let text = ok(home, &["hatch", "Other"]);
+        let here = format!("{name} the ember is already here, hatched ");
+        assert!(text.starts_with(&here), "{text}");
+        let text = ok(home, &["watch"]);
+        assert_eq!(
+            text,
+            format!("{name} is enjoying the sunshine on the beach.\n")
+        );
+    }
+
+    let before = files(home);
+    let said = "Your Buddy is already called Momo. Nothing was changed.\n";
+    assert_eq!(ok(home, &["rename", "Momo"]), said);
+    assert_eq!(files(home), before);
+
+    // The species is no part of the name beside a pet of the user's own.
+    install(home, "dragon", "sheet.png", &own_sheet());
+    assert_eq!(ok(home, &["rename", "Kiki"]), "Momo is now called Kiki.\n");
+}
+
+#[test]
+fn the_latest_name_counts_in_either_read_order_and_only_for_the_buddy_that_counts() {
+    for (one, other) in [(A, B), (B, A)] {
+        let born = hatched(one, "0", AT, "Born");
+        let late = renamed(other, "1", AT + 2, one, "Late");
+        for (earlier, expected) in [
+            (renamed(one, "2", AT + 1, one, "Early"), "Late"),
+            // The higher ID of two at the same time.
+            (renamed(one, "2", AT + 2, one, "Same"), "Same"),
+        ] {
+            let logs = home(&[
+                (one, &[born.clone(), earlier]),
+                (other, std::slice::from_ref(&late)),
+            ]);
+            assert_eq!(name(logs.path()), expected);
+        }
+        // The Buddy of the other device lost to the earlier hatch, and its new name with it.
+        let lost = hatched(other, "3", AT + 1, "Lost");
+        let vain = renamed(other, "4", AT + 9, other, "Vain");
+        let logs = home(&[(one, std::slice::from_ref(&born)), (other, &[lost, vain])]);
+        assert_eq!(name(logs.path()), "Born");
+    }
+}
+
+#[test]
+fn an_invalid_rename_is_skipped_and_never_shown() {
+    for (field, value) in [
+        ("name", json!("a\u{1b}[2Jb")),
+        ("name", json!("")),
+        ("name", json!(" x")),
+        ("name", json!("x".repeat(33))),
+        ("name", json!(7)),
+        ("buddy", json!(null)),
+        ("at", json!(-1)),
+        ("v", json!(2)),
+    ] {
+        let mut bad = renamed(B, "3", AT + 2, A, "Bad");
+        bad[field] = value;
+        let good = renamed(A, "2", AT + 1, A, "Good");
+        let logs = home(&[
+            (A, &[hatched(A, "1", AT, "Born"), good]),
+            (B, &[bad.clone()]),
+        ]);
+        assert_eq!(name(logs.path()), "Good", "{bad}");
+    }
+}
+
+#[test]
+fn a_name_given_here_counts_after_one_from_a_clock_that_runs_ahead() {
+    // The year 2100.
+    let ahead = 4_102_444_800_000;
+    let theirs = renamed(B, "2", ahead, A, "Ahead");
+    let home = home(&[(A, &[hatched(A, "1", AT, "Born")]), (B, &[theirs])]);
+    let said = ok(home.path(), &["rename", "Mine"]);
+    assert_eq!(said, "Ahead the ember is now called Mine.\n");
+    assert_eq!(name(home.path()), "Mine");
+}
+
+#[test]
+fn a_later_name_without_its_line_break_is_reported_and_not_the_new_one() {
+    let home = home(&[]);
+    let home = home.path();
+    fs::write(home.join("device-id"), A).unwrap();
+    let (born, later) = (
+        hatched(A, "1", AT, "Born"),
+        renamed(A, "2", 4_102_444_800_000, A, "Later"),
+    );
+    fs::write(
+        home.join(format!("events/{A}.jsonl")),
+        format!("{born}\n{later}"),
+    )
+    .unwrap();
+    assert_eq!(name(home), "Born");
+    let said = "Your Buddy is Later the ember. The new name counts for nothing.\n";
+    assert_eq!(ok(home, &["rename", "Mine"]), said);
+    assert_eq!(name(home), "Later");
+}
+
+#[test]
+fn renaming_fails_without_a_buddy_or_with_a_name_that_is_none() {
+    let parent = tempdir().unwrap();
+    let home = parent.path().join("home");
+    let output = run(&home, &["rename", "Momo"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let errors = "buddy rename: there is no Buddy yet, hatch one with `buddy hatch [NAME]`\n";
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), errors);
+    for args in [
+        &["rename"][..],
+        &["rename", ""],
+        &["rename", "  "],
+        &["rename", &"x".repeat(33)],
+        &["rename", "a\nb"],
+    ] {
+        assert_eq!(run(&home, args).status.code(), Some(2), "{args:?}");
+    }
+    assert!(!home.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn what_cannot_be_read_stops_a_rename() {
+    use std::os::unix::fs::PermissionsExt;
+
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let home = home(&[
+        (A, &[hatched(A, "1", AT, "Momo")]),
+        (B, &[renamed(B, "2", AT + 1, A, "Kiki")]),
+    ]);
+    let home = home.path();
+    let before = files(home);
+    let log = home.join(format!("events/{B}.jsonl"));
+    let allow = |mode| fs::set_permissions(&log, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o000);
+    let output = run(home, &["rename", "Other"]);
+    allow(0o644);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    let errors = String::from_utf8(output.stderr).unwrap();
+    let start = "buddy rename: cannot read the event log";
+    assert!(errors.starts_with(start), "{errors}");
+    assert_eq!(files(home), before);
 }

@@ -54,12 +54,20 @@ pub enum Kind {
         name: String,
         species: String,
     },
+    /// The Buddy with this ID got another name. Otherwise like `Hatched`.
+    Renamed {
+        buddy: String,
+        name: String,
+    },
 }
 
 impl Kind {
     /// Whether it says what a session does.
     pub fn is_of_session(&self) -> bool {
-        !matches!(self, Self::Opened { .. } | Self::Hatched { .. })
+        !matches!(
+            self,
+            Self::Opened { .. } | Self::Hatched { .. } | Self::Renamed { .. }
+        )
     }
 }
 
@@ -551,12 +559,25 @@ mod tests {
         for event in [
             event("a", "s", "1", NOW, Kind::NeedsYou),
             opened("a", "2", "1"),
+            event(
+                "a",
+                "",
+                "3",
+                NOW,
+                Kind::Renamed {
+                    buddy: "b".into(),
+                    name: "Momo".into(),
+                },
+            ),
         ] {
             let line = serde_json::to_string(&event).unwrap();
             assert_eq!(Event::parse(line.as_bytes()), Some(event));
             let newer = line.replace("\"v\":1", "\"v\":2");
             assert_eq!(Event::parse(newer.as_bytes()), None);
         }
+        let line = serde_json::to_string(&event("a", "s", "1", NOW, Kind::Ended)).unwrap();
+        let newer = line.replace("ended", "a_later_kind");
+        assert_eq!(Event::parse(newer.as_bytes()), None);
         assert_eq!(Event::parse(b"{\"v\":1}"), None);
         assert_eq!(Event::parse(b"\xff"), None);
     }

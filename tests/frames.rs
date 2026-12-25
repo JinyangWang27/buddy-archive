@@ -468,6 +468,28 @@ fn a_hatch_that_arrives_changes_a_running_stream() {
 }
 
 #[test]
+fn a_rename_changes_the_name_in_a_running_stream() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    hatch(home, "other", 5, "Momo", "ember");
+    let stream = Stream::start(home, &[]);
+    let is_name = |m: &Value| m["type"] == "buddy";
+    assert_eq!(stream.wait_for("a name", is_name), named(json!("Momo")));
+    for name in ["Kiki", "Momo"] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_buddy"));
+        command.args(["rename", name]).env("BUDDY_HOME", home);
+        let output = {
+            let _alone = alone();
+            command.output().unwrap()
+        };
+        assert!(output.status.success());
+        let asked = Instant::now();
+        assert_eq!(stream.wait_for("a name", is_name), named(json!(name)));
+        assert!(asked.elapsed() < Duration::from_secs(1));
+    }
+}
+
+#[test]
 fn a_pet_of_the_users_own_stays_and_takes_the_name() {
     let home = tempdir().unwrap();
     let home = home.path();

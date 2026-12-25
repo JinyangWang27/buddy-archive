@@ -28,7 +28,9 @@ flowchart LR
     Fold --> Open
     Fold --> Level[buddy level and status]
     Hatch[buddy hatch] -->|hatched| Own
+    Rename[buddy rename] -->|renamed| Own
     Hatch -.->|starts| Sync
+    Rename -.->|starts| Sync
     Panes --> Open
     Open -->|opened| Own
     Open -->|focus| Terminal
@@ -54,7 +56,7 @@ flowchart LR
 | application | `open` | Open the next bottle and find its pane, shared by `buddy watch` and `buddy open`. Also the JSON answer of `buddy open`. |
 | application | `level` | The command `buddy level`, as text or as one JSON object. |
 | application | `choice` | Decide [which pet is drawn](agent-integration.md#your-own-pet), for `watch`, `frames` and `status`, and what a pet of your own does in a state. |
-| application | `hatch` | The commands `buddy hatch` and `buddy status`, the latter as text or as one JSON object. |
+| application | `hatch` | The commands `buddy hatch`, `buddy rename` and `buddy status`, the last as text or as one JSON object. |
 | application | `strip` | When a [strip](agent-integration.md#the-strip) opens, when it leaves and which windows go without. The commands of `buddy strip`. |
 | application | `connect` | The commands `buddy connect` and `buddy disconnect`: preview, question and result. Its `Host` holds what is particular to one agent program: the settings file, the entries, and what to tell the user before and after a change. |
 | application | `entries` | Which hooks are Buddy's own, and how to add, update and remove them in parsed settings. No files and no terminal. |
@@ -76,7 +78,7 @@ Introduce a trait where substitution or testing needs one. There are two, `Trans
 | `device-id` | Random ID, created when it is first needed | Never |
 | `device-name` | The name set with `buddy device-name`. If it is missing or invalid, the name is `device-` and the first four characters of the device ID. | Only the name, as the [label](sync.md#labels) of events |
 | `events/<device-id>.jsonl` | One [event](domain-model.md#events) per line. This device appends only to its own. The others are [copies that arrived](sync.md#the-contract-of-a-transport), replaced as a whole. | A copy of its own, if sync is set up |
-| `hatch.lock` | Empty, held while a Buddy hatches | Never |
+| `hatch.lock` | Empty, held while a Buddy hatches or is renamed | Never |
 | `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events, and whether it was inferred. While a hook looks for the pane of a Codex session, the ID of that search. | Never |
 | `panes.lock` | Empty, held while a hook replaces `panes.json` | Never |
 | `strip-on` | Empty, there while [strips](agent-integration.md#the-strip) are on | Never |

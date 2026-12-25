@@ -1,11 +1,12 @@
-//! The commands `buddy hatch` and `buddy status`: bring the Buddy into the logs, and tell who it is.
+//! The commands `buddy hatch`, `buddy rename` and `buddy status`: bring the Buddy into the logs, give it
+//! another name, and tell who it is.
 
 use std::io::{self, ErrorKind, Write};
 
 use serde::Serialize;
 
 use crate::choice::{Choice, choose};
-use crate::events::{Event, Kind, OwnDevice, SCHEMA, ago};
+use crate::events::{Event, Kind, Logs, OwnDevice, SCHEMA, ago};
 use crate::identity::Buddy;
 use crate::progression::Progress;
 use crate::species::Species;
@@ -32,25 +33,12 @@ pub fn hatch(name: &str, asked: Option<Species>) -> io::Result<()> {
     if let Some(text) = present(&store)? {
         return say(&format!("{text} Nothing was changed."));
     }
-    let id = store::new_id();
-    let device = store.device()?;
-    store.append(&Event {
-        schema: SCHEMA,
-        id: id.clone(),
-        device_label: store.device_name(&device),
-        device,
-        at: store::now(),
-        // It belongs to no session.
-        host: String::new(),
-        session: String::new(),
-        project: String::new(),
-        kind: Kind::Hatched {
-            buddy: store::new_id(),
-            name: name.into(),
-            species: species.key(),
-        },
-    })?;
-    sync::request(&store);
+    let kind = Kind::Hatched {
+        buddy: store::new_id(),
+        name: name.into(),
+        species: species.key(),
+    };
+    let id = append(&store, store::now(), kind)?;
     // The logs decide who it is. An older hatch may have come with a sync, or was a last line without its
     // line break, which counts only since another line follows it.
     let mut reader = store.reader();
@@ -75,6 +63,78 @@ pub fn hatch(name: &str, asked: Option<Species>) -> io::Result<()> {
             "the hatch was recorded, but is not in the logs",
         )),
     }
+}
+
+/// Writes an event that belongs to no session, asks for a sync and returns the event's ID.
+fn append(store: &Store, at: u64, kind: Kind) -> io::Result<String> {
+    let id = store::new_id();
+    let device = store.device()?;
+    store.append(&Event {
+        schema: SCHEMA,
+        id: id.clone(),
+        device_label: store.device_name(&device),
+        device,
+        at,
+        host: String::new(),
+        session: String::new(),
+        project: String::new(),
+        kind,
+    })?;
+    sync::request(store);
+    Ok(id)
+}
+
+/// Gives the Buddy another name. Without a Buddy it fails, and if that is its name already, it writes
+/// nothing.
+pub fn rename(name: &str) -> io::Result<()> {
+    let store = open_store()?;
+    let same = || {
+        say(&format!(
+            "Your Buddy is already called {name}. Nothing was changed."
+        ))
+    };
+    let mut reader = store.reader();
+    reader.read()?;
+    if find(reader.logs())?.name == name {
+        return same();
+    }
+    // Only one hatch or rename at a time, so each sees the one before.
+    let _lock = store.lock_hatch()?;
+    reader.read()?;
+    let buddy = find(reader.logs())?;
+    if buddy.name == name {
+        return same();
+    }
+    let choice = choose(Some(&store), None, None);
+    let (id, before) = (
+        buddy.id.to_string(),
+        title(buddy.name, buddy.species, &choice),
+    );
+    // Later than the name it replaces, also if that came from a device whose clock runs ahead.
+    let after = buddy.renamed.map_or(0, |event| event.at.saturating_add(1));
+    let kind = Kind::Renamed {
+        buddy: id.clone(),
+        name: name.into(),
+    };
+    append(&store, store::now().max(after), kind)?;
+    // As after a hatch, the logs decide.
+    reader.read().map_err(|e| {
+        let text = format!("the name {name} was recorded, but may not count: {e}");
+        io::Error::new(e.kind(), text)
+    })?;
+    let buddy = find(reader.logs())?;
+    if buddy.id == id && buddy.name == name {
+        return say(&format!("{before} is now called {name}."));
+    }
+    say(&format!(
+        "Your Buddy is {}. The new name counts for nothing.",
+        title(buddy.name, buddy.species, &choice)
+    ))
+}
+
+fn find(logs: &Logs) -> io::Result<Buddy<'_>> {
+    let none = "there is no Buddy yet, hatch one with `buddy hatch [NAME]`";
+    Buddy::find(logs).ok_or_else(|| io::Error::other(none))
 }
 
 /// What to say if there is a Buddy already. Fails if a log that may hold one cannot be read.

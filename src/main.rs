@@ -90,6 +90,12 @@ enum Command {
         #[arg(long, value_enum)]
         species: Option<Species>,
     },
+    /// Give your Buddy another name, on all your devices.
+    Rename {
+        /// 1 to 32 characters.
+        #[arg(value_name = "NAME", value_parser = store::parse_name)]
+        name: String,
+    },
     /// Print who your Buddy is, when and where it hatched, and its level.
     Status {
         /// Print one JSON object instead.
@@ -239,6 +245,13 @@ fn main() -> io::Result<()> {
         Command::Hatch { name, species } => {
             if let Err(e) = hatch::hatch(&name, species) {
                 let _ = writeln!(io::stderr(), "buddy hatch: {e}");
+                process::exit(1);
+            }
+            Ok(())
+        }
+        Command::Rename { name } => {
+            if let Err(e) = hatch::rename(&name) {
+                let _ = writeln!(io::stderr(), "buddy rename: {e}");
                 process::exit(1);
             }
             Ok(())

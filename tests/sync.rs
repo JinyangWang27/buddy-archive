@@ -368,18 +368,41 @@ fn two_devices_agree_on_the_earlier_buddy_after_a_sync() {
 }
 
 #[test]
-fn a_hatch_is_sent_by_itself() {
+fn a_rename_reaches_every_device_and_the_later_one_counts() {
+    let world = World::new();
+    let (a, b) = (world.device("a"), world.device("b"));
+    let name = |device: &Device| -> Value {
+        let answer: Value = serde_json::from_str(&device.ok(&["status", "--json"])).unwrap();
+        answer["buddy"]["name"].clone()
+    };
+    a.ok(&["hatch", "Momo"]);
+    a.set_up();
+    b.set_up();
+    // On two devices before the next sync.
+    a.ok(&["rename", "First"]);
+    thread::sleep(Duration::from_millis(5));
+    b.ok(&["rename", "Second"]);
+    for device in [&a, &b, &a] {
+        device.ok(&["sync"]);
+    }
+    assert_eq!((name(&a), name(&b)), ("Second".into(), "Second".into()));
+}
+
+#[test]
+fn a_hatch_and_a_rename_are_sent_by_themselves() {
     let world = World::new();
     let a = world.device("a");
     a.set_up();
-    a.ok(&["hatch", "Momo"]);
-    wait_until("the hatch arrives", || {
-        let branch = a.branch();
-        world.branches().contains(&branch)
-            && world
-                .on_remote(&["show", &format!("{branch}:events.jsonl")], b"")
-                .contains("Momo")
-    });
+    for (command, name) in [("hatch", "Momo"), ("rename", "Kiki")] {
+        a.ok(&[command, name]);
+        wait_until("the name arrives", || {
+            let branch = a.branch();
+            world.branches().contains(&branch)
+                && world
+                    .on_remote(&["show", &format!("{branch}:events.jsonl")], b"")
+                    .contains(name)
+        });
+    }
 }
 
 #[test]
