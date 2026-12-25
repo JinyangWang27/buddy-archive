@@ -1,6 +1,6 @@
 //! Runs the Codex hook the way the shared background server of Codex does, with stand-ins for the
-//! programs that look at other processes. On Linux, Buddy reads `/proc` instead, which the unit tests
-//! of `src/codex.rs` cover.
+//! programs that look at other processes. On Linux, Buddy reads `/proc` instead, which
+//! `tests/codex_proc.rs` tries with real processes.
 #![cfg(target_os = "macos")]
 
 mod executable;

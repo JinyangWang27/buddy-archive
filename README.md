@@ -42,6 +42,14 @@ echo '{"hook_event_name":"Notification","notification_type":"permission_prompt",
 buddy watch
 ```
 
+### Platforms
+
+| System | State |
+| --- | --- |
+| macOS | In daily use, and tested in CI |
+| Linux | Tested in CI on Ubuntu, with stand-ins for Rex, tmux and cmux. Not yet tried in a live terminal, Rex or cmux. |
+| Windows | Not supported yet. It compiles, and CI tests the hook, the event log, the level, sync and the entries for Claude Code, which need Git Bash. Read about [what is missing](docs/architecture.md#windows). |
+
 ### Inside Claude Code
 
 With the binary installed and the hooks in place, type this at the prompt of a Claude Code session in the terminal:

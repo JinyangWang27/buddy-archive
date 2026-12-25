@@ -38,4 +38,4 @@ Later still, each after its own design review:
 
 ## Decisions still open
 
-Playtest species artwork, the wave, the XP curve and the stages of the sandcastle. Define supported OS and host versions from integration tests. Settle the [open questions about sync](sync.md#open-questions), first how long "needs you" takes between real devices.
+Playtest species artwork, the wave, the XP curve and the stages of the sandcastle. Define supported versions of operating systems and hosts from integration tests. [CI](../CONTRIBUTING.md) runs them on Ubuntu and macOS, and part of them on Windows, which is [not supported yet](architecture.md#windows). Settle the [open questions about sync](sync.md#open-questions), first how long "needs you" takes between real devices.

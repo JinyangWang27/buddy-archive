@@ -46,6 +46,8 @@ Without `--file`, it is `settings.json` in `CLAUDE_CONFIG_DIR`, or in `~/.claude
 
 That end also hides Buddy's diagnostics. The path is the one the binary was started by. On macOS, a symbolic link in it stays. On Linux, the system resolves it, so after an update that moves the binary, run `buddy connect claude` again. A path with special characters is quoted.
 
+On Windows, which is [not supported yet](architecture.md#windows), the entry needs Git Bash, and the program may be called `buddy.exe`.
+
 **What counts as Buddy's own.** A hook of type `command`, on any event, whose command only runs a program with the file name `buddy` and exactly the arguments `hook claude`. It may end with `2>/dev/null || true`, written just like that. A path, quotes and variables such as `$HOME` in it are fine. Any other command around it, another redirection or a variable set in front makes it someone else's. Buddy leaves those alone and does not count them, so remove them first if they run Buddy. For the same reason, a binary under another name refuses to connect.
 
 - If one of Buddy's own entries has another command than the one above, `connect` changes the command in place. Its matcher, timeout and other fields stay.
@@ -323,7 +325,7 @@ With none or several in the folder, or with anything in doubt, for example a Cod
 
 How Buddy looks:
 
-- On macOS it runs `ps` and `lsof`, on Linux it reads `/proc`. On other systems no pane is found.
+- On macOS it runs `ps` and `lsof`, on Linux `ps`, and it reads `/proc`. On other systems no pane is found.
 - Of the environment of the one process that was found, only the variables in [this table](#jump-to-the-pane), `TERM_PROGRAM` and, for the strip, `CMUX_WORKSPACE_ID` are taken. Everything else is dropped at once. It is never stored, logged or shown.
 - `ps` on macOS writes the arguments and the environment into one line, joined by spaces. Buddy takes off the arguments, which it asks for separately. A variable counts only if its name starts exactly one word, and its value ends before the next word that looks like `NAME=`. If a name occurs twice, if another word with a `=` follows the value, or if the value holds a backslash, which `ps` uses for characters it cannot show, there is no pane.
 - **A text in another variable can pass for a pane on macOS.** `ps` does not show where a value ends. With `NOTE=use TMUX_PANE=%3 TMUX=/tmp/default,7,0`, Buddy takes the last two for variables. This needs three things at once: the Codex process has none of the real variables for that terminal, its `TERM_PROGRAM` is not set or names that terminal, and the value of some other variable contains such a text after a space. The jump and the strip then go to the pane that the text names.
