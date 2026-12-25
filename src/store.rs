@@ -10,12 +10,13 @@ use std::path::{self, Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::{Timestamp, ZonedDateTime, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::daylight::TimeOfDay;
 use crate::events::{Event, Logs, OwnDevice};
+use crate::journal::{Days, PAST};
 use crate::pane::Pane;
 
 /// How much of the log's end to search for a session's last state, so hooks stay fast.
@@ -679,9 +680,30 @@ pub fn time_of_day(now: u64) -> Option<TimeOfDay> {
     time_in(TimeZone::try_system().ok()?, now)
 }
 
-fn time_in(zone: TimeZone, now: u64) -> Option<TimeOfDay> {
+/// Today and the days before on the calendar of this device, or `None` where its time zone cannot be found.
+pub fn days(now: u64) -> Option<Days> {
+    days_in(TimeZone::try_system().ok()?, now)
+}
+
+fn days_in(zone: TimeZone, now: u64) -> Option<Days> {
+    let mut date = local(zone.clone(), now)?.date().tomorrow().ok()?;
+    let mut starts = [0; PAST + 2];
+    for start in starts.iter_mut().rev() {
+        // Not always 0:00, some zones skip that hour when summer time begins.
+        let midnight = date.to_zoned_datetime(zone.clone()).ok()?;
+        *start = midnight.timestamp().as_millisecond().try_into().ok()?;
+        date = date.yesterday().ok()?;
+    }
+    Some(Days::starting(starts))
+}
+
+fn local(zone: TimeZone, now: u64) -> Option<ZonedDateTime> {
     let now = Timestamp::from_millisecond(now.try_into().ok()?).ok()?;
-    let now = now.to_zoned_datetime(zone);
+    Some(now.to_zoned_datetime(zone))
+}
+
+fn time_in(zone: TimeZone, now: u64) -> Option<TimeOfDay> {
+    let now = local(zone, now)?;
     let minutes = i32::from(now.hour()) * 60 + i32::from(now.minute());
     Some(TimeOfDay::from_minutes(minutes.try_into().ok()?))
 }
@@ -832,6 +854,33 @@ mod tests {
             assert_eq!(time_in(zone, now), TimeOfDay::parse(time), "{time}");
         }
         assert_eq!(time_in(TimeZone::UTC, u64::MAX), None);
+    }
+
+    #[test]
+    fn days_start_at_local_midnight_also_when_summer_time_changes() {
+        const HOUR: u64 = 3_600_000;
+        // 2027-03-28 and 2027-10-31, both 00:00 in Berlin, when summer time begins and ends there.
+        let (spring, autumn) = (1_806_188_400_000, 1_824_933_600_000);
+        let berlin = || TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        for (midnight, hours) in [(spring, 23), (autumn, 25)] {
+            let next = midnight + hours * HOUR;
+            // The seven days before, today and tomorrow.
+            let of_day = std::array::from_fn(|i| midnight - (7 - (i as u64).min(7)) * 24 * HOUR);
+            let mut on_the_day: [u64; 9] = of_day;
+            on_the_day[8] = next;
+            for now in [midnight, next - 1] {
+                let days = days_in(berlin(), now);
+                assert_eq!(days, Some(Days::starting(on_the_day)), "{now}");
+            }
+            let mut day_after = [0; 9];
+            day_after[..8].copy_from_slice(&on_the_day[1..]);
+            day_after[8] = next + 24 * HOUR;
+            assert_eq!(days_in(berlin(), next), Some(Days::starting(day_after)));
+        }
+        // Without a rule for summer time, the zone only moves the days.
+        assert_eq!(days_in(TimeZone::UTC, NOW), Some(Days::utc(NOW)));
+        assert_ne!(days_in(berlin(), NOW), Some(Days::utc(NOW)));
+        assert_eq!(days_in(TimeZone::UTC, u64::MAX), None);
     }
 
     #[test]

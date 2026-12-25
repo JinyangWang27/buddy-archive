@@ -40,6 +40,7 @@ flowchart LR
 | --- | --- | --- |
 | domain | `events` | Event types, the order in which every fold reads the logs, the fold of the state, what to open next and every time limit. Time and IDs come from outside. |
 | domain | `progression` | Count what earns [XP](progression.md) in the logs, turn it into a level, and tell a running view when that rose. Every number of the rule set is here. |
+| domain | `journal` | Count the finished turns of today and of the seven days before, and turn them into a [castle and shells](domain-model.md#the-journal). Where a day starts comes from outside. |
 | domain | `identity` | Find the [Buddy](decisions/011-identity-from-the-event-logs.md) in the logs, and check every value of a hatch. |
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
 | infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, request and record, the switch and record of strips, files of a pet and clock. |
@@ -63,7 +64,7 @@ flowchart LR
 | presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. The hosts share one handler and differ in their event names and in when a pane counts. |
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
 | presentation | `frames` | The pet and the state as a stream for the mod. Clock and process end stay here. |
-| presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look or picture, and scene state, which includes the time of day. The pet without the beach is one of time, look and pose. |
+| presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look or picture, and scene state, which includes the time of day and the journal. The pet without the beach is one of time, look and pose. |
 | presentation | `daylight` | The colors of the beach, the sun and the moon for a [time of day](#time-of-day). |
 | presentation | `nap` | The "z"s of a nap, their pace and their place at the head of a pet, for the beach and for pictures. |
 | presentation | `sprite` | Scale the pictures of a pet of your own to the room it has on the beach. |
@@ -100,7 +101,7 @@ An append is a single write to a file opened in append mode, so lines from concu
 
 ## The live view
 
-`buddy watch` looks for new events every 250 ms. It reads each file from where it stopped, and from the start if the file shrank or was replaced. It folds all events again only when something changed, for the sessions and for the [level](progression.md).
+`buddy watch` looks for new events every 250 ms. It reads each file from where it stopped, and from the start if the file shrank or was replaced. It folds all events again only when something changed, for the sessions, the [level](progression.md) and the [journal](domain-model.md#the-journal). It counts the journal again when a new day starts, too.
 
 A new bottle arrives with the next high water, or with a wave of its own if that is more than 4.5 seconds away. Bottles from before the view opened already lie on the sand. At most five are drawn, fewer in narrow panes, and those that [come first](domain-model.md#state) are chosen. A bottle keeps its place in the picture while the others come and go, unless there are more than fit. So the picture does not show the order. In the quiet strip only the Buddy, the lone wave and arriving bottles move.
 
@@ -120,7 +121,7 @@ The beach has the time of day of the device that shows it, also in the strip and
 - Only the scenery changes. Buddy, a pet of your own, bottles and boats keep their colors, and the night is bright enough for a dark pet to stand out.
 - The level and the "z"s of a nap are dark or pale, whichever can be read better on what is behind them. The sky behind a letter of the level is drawn without sun, moon or star if those would hide it.
 - In quiet panes the stars do not twinkle. The moon is a crescent only where it is large enough.
-- `BUDDY_TIME=21:30 buddy watch` shows the beach at another time. Anything that is not a time is ignored.
+- `BUDDY_TIME=21:30 buddy watch` shows the beach at another time. Anything that is not a time is ignored. It does not move the days of the [journal](#the-journal).
 - `buddy frames` and the mod show the pet without the beach, so they have no time of day.
 
 ### Napping
@@ -135,6 +136,23 @@ Each session that works is a boat out at sea. When it finishes, the boat is gone
 - The place of a boat follows from the device, the host and the ID of its session. If another boat lies there already, it takes the next free one. It stays there while others come and go, until the pane becomes too small for it. So after a restart, boats whose places collided can lie in another order.
 - Bottles that float by and the Buddy are in front of the boats. The number waits while a bottle is in its place.
 - On the full beach they lie at different distances and bob by a pixel. In quiet panes they stand still, just behind the horizon, with the sail against the sky.
+
+### The journal
+
+The sandcastle is the work of today, and the shells are the seven days before, with a starfish for a big day. The [domain model](domain-model.md#the-journal) says what counts and when the castle grows. At local midnight the tide takes it: it is gone, and the day leaves its shell. If the time zone cannot be found, the days are those of UTC.
+
+| Pane | What it shows |
+| --- | --- |
+| From 80 columns and 24 rows | The castle at the right end of the sand, and the shells in one row to the left of it. Yesterday is beside the castle, the oldest day furthest left. |
+| Below 80 columns or 24 rows, which a strip normally is | Neither. There is no free sand, and small panes stay quiet. |
+
+- Only the size of the pane decides, as for the rest of the beach. A strip that you make large enough shows the journal, too.
+- Both lie below the highest wave and the bottles, and leave out the room for a pet of your own. So nothing covers them and they cover nothing.
+- Seven shells are wider than the sand between the Buddy and the castle at 80 columns. There the row goes on beyond the Buddy, with the two oldest days at the left edge. In tall panes it passes in front of its feet.
+- Each day has its own place, so a day without work is a gap.
+- The castle grows with the Buddy in tall panes, as long as the shells keep their room. They grow only where there is room for that too.
+- Castle and shells take on the light of the hour, but less than the sand, so that they can be made out at night. Nothing about them moves.
+- `buddy frames` and the mod show the pet without the beach, so they have no journal.
 
 Enter opens the most urgent bottle, appends an opened event and [goes to the session's pane](agent-integration.md#jump-to-the-pane) if this device knows it. The jump runs on its own thread and never holds up the view. The text stays until the next key or for 8 seconds, shortened to fit the pane. With no bottles left, Enter shows a session that still waits again and goes to its pane, without another event. If none waits, it says so and how many sessions are working. Without a terminal, `buddy watch` prints one line per unopened bottle and opens nothing.
 

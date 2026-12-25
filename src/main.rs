@@ -13,6 +13,7 @@ mod git;
 mod hatch;
 mod hook;
 mod identity;
+mod journal;
 mod json;
 mod level;
 mod nap;

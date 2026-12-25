@@ -21,6 +21,7 @@ use crate::daylight::TimeOfDay;
 use crate::events::{Event, State};
 use crate::hatch::DEFAULT_NAME;
 use crate::identity::Buddy;
+use crate::journal::{Days, Journal};
 use crate::open::{self, Place};
 use crate::pane::Jumper;
 use crate::progression::{Progress, Rises};
@@ -87,12 +88,14 @@ pub fn run(species: Option<Species>, pet: Option<&str>, is_strip: bool) -> io::R
     let mut view = |terminal: &mut ratatui::DefaultTerminal| -> io::Result<()> {
         while !stop.load(Ordering::Relaxed) {
             let t = start.elapsed().as_secs_f32();
+            watch.clock.look(store::now(), |now| {
+                (store::time_of_day(now), store::days(now))
+            });
             watch.look_out(t);
             // `draw` would do this only after the boats have their places, so the number of those
             // without a boat could be that of the size before.
             terminal.autoresize()?;
             watch.moor(beach::boat_room(terminal.get_frame().area()));
-            watch.clock.look(store::now(), store::time_of_day);
             let scene = watch.scene(t);
             let look = species.or(watch.hatched).unwrap_or_default().look();
             let has_own = own.is_some();
@@ -266,6 +269,9 @@ struct Watch {
     /// The text on screen and when it goes away.
     message: Option<(Vec<String>, f32)>,
     clock: Clock,
+    journal: Journal,
+    /// The days for which `journal` was counted.
+    counted: Days,
     /// The event whose text was shown last.
     shown: Option<String>,
     /// Shared with the guard, which has to stop them when the loop cannot.
@@ -294,6 +300,8 @@ impl Watch {
             moorings: Moorings::default(),
             message: None,
             clock: Clock::default(),
+            journal: Journal::default(),
+            counted: Days::default(),
             shown: None,
             helpers: Arc::default(),
         }
@@ -309,12 +317,18 @@ impl Watch {
         if let Some(store) = &self.store {
             self.receiving.keep_up(store);
         }
-        if let Some(reader) = &mut self.reader
-            && reader.poll()
-        {
-            self.hatched = Buddy::find(reader.logs()).map(|buddy| buddy.species);
-            self.state = State::fold(reader.logs());
-            self.progress = Progress::fold(reader.logs());
+        if let Some(reader) = &mut self.reader {
+            let is_new = reader.poll();
+            if is_new {
+                self.hatched = Buddy::find(reader.logs()).map(|buddy| buddy.species);
+                self.state = State::fold(reader.logs());
+                self.progress = Progress::fold(reader.logs());
+            }
+            // The tide takes the castle at midnight, without any news.
+            if is_new || self.counted != self.clock.days {
+                self.journal = Journal::fold(reader.logs(), &self.clock.days);
+                self.counted = self.clock.days;
+            }
         }
         if self.rises.see(self.progress.level) {
             self.risen = Some((self.progress.level, t + MOMENT));
@@ -346,6 +360,7 @@ impl Watch {
                     .is_some_and(|(level, until)| level == self.progress.level && t < until),
             }),
             boats: self.moorings.boats(),
+            journal: self.journal,
         }
     }
 
@@ -387,19 +402,23 @@ impl Watch {
     }
 }
 
-/// The time of day, looked up once a minute.
+/// The time of day and the days, looked up once a minute.
 #[derive(Default)]
 struct Clock {
     minute: Option<u64>,
     /// Noon where the time zone cannot be found.
     time: TimeOfDay,
+    /// Those of UTC where the time zone cannot be found.
+    days: Days,
 }
 
 impl Clock {
-    fn look(&mut self, now: u64, time_of_day: impl Fn(u64) -> Option<TimeOfDay>) {
+    fn look(&mut self, now: u64, local: impl Fn(u64) -> (Option<TimeOfDay>, Option<Days>)) {
         let minute = now / 60_000;
         if self.minute.replace(minute) != Some(minute) {
-            self.time = time_of_day(now).unwrap_or_default();
+            let (time, days) = local(now);
+            self.time = time.unwrap_or_default();
+            self.days = days.unwrap_or_else(|| Days::utc(now));
         }
     }
 }
@@ -497,16 +516,21 @@ fn hash((device, host, session): &Session) -> u32 {
 mod tests {
     use super::*;
     use crate::events::{Kind, SCHEMA};
+    use crate::journal::Shell;
     use crate::pet::Mood;
     use tempfile::tempdir;
 
     fn record(watch: &Watch, session: usize, kind: Kind) {
+        record_at(watch, session, kind, store::now());
+    }
+
+    fn record_at(watch: &Watch, session: usize, kind: Kind, at: u64) {
         let event = Event {
             schema: SCHEMA,
             id: store::new_id(),
             device: "a".into(),
             device_label: "test".into(),
-            at: store::now(),
+            at,
             host: "claude".into(),
             session: session.to_string(),
             project: "buddy".into(),
@@ -591,6 +615,7 @@ mod tests {
         let looks = std::cell::Cell::new(0);
         let mut clock = Clock::default();
         let evening = TimeOfDay::parse("19:00");
+        let local = Days::starting(std::array::from_fn(|i| i as u64));
         for (now, zone, looked, time) in [
             (60_000, evening, 1, evening),
             (60_100, None, 1, evening),
@@ -600,10 +625,32 @@ mod tests {
         ] {
             clock.look(now, |_| {
                 looks.set(looks.get() + 1);
-                zone
+                (zone, zone.map(|_| local))
             });
             assert_eq!((looks.get(), Some(clock.time)), (looked, time), "at {now}");
+            let has_zone = time == evening;
+            let days = if has_zone { local } else { Days::utc(now) };
+            assert_eq!(clock.days, days, "at {now}");
         }
+    }
+
+    #[test]
+    fn the_castle_is_gone_at_midnight_without_any_news() {
+        let dir = tempdir().unwrap();
+        let mut watch = Watch::new(Some(Store::at(dir.path().join("home"))));
+        // Whenever this runs, the last moment of one day.
+        const DAY: u64 = 24 * 60 * 60_000;
+        let now = 20_000 * DAY - 1;
+        for session in 0..9 {
+            record_at(&watch, session, Kind::Finished, now);
+        }
+        watch.clock.days = Days::utc(now);
+        let today = look(&mut watch, 0.0).journal;
+        assert_eq!((today.castle(), today.shells()), (3, [None; 7]));
+        watch.clock.days = Days::utc(now + 1);
+        let next = look(&mut watch, 1.0).journal;
+        assert_eq!(next.castle(), 0);
+        assert_eq!(next.shells()[6], Some(Shell::Scallop));
     }
 
     #[test]

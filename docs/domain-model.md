@@ -12,6 +12,7 @@
 | Pane | Host and host session ID, on one device | Comes only from the environment of this device's own processes: the hook's or, for Codex in its shared server, that of [the one Codex process in the session's folder](agent-integration.md#the-pane-of-a-codex-session), and is then marked as inferred. Never syncs, and never part of an event. |
 | Buddy | Stable Buddy ID, shared by the devices that hold its hatch | The [earliest valid hatch](decisions/011-identity-from-the-event-logs.md) in all logs. A later hatch changes nothing, and neither does changing projects. Its name is the one of its latest valid rename, else the one it hatched with. Renaming changes nothing else. Never stored apart from the logs. |
 | Progression | The event logs a device holds | XP and level follow from the events alone, under a numbered [rule set](progression.md). Never stored, never an event, and never a permission. |
+| Journal | The event logs a device holds, and the days of the device that shows it | Counts follow from the events alone. Never stored, never an event. |
 | Species | Stable catalog key | Appearance and animations never grant permissions. |
 
 ### Events
@@ -77,6 +78,28 @@ The Buddy naps while no session waits or works and the last event is at least 10
 - Any new event in any log wakes it, also an opened bottle or one from another device.
 - Before the first event it is awake.
 - An event 10 minutes or more ahead of the clock does not end the quiet until then. Otherwise a device with a wrong date would keep the Buddy awake. This is only about the quiet time. A session that the views count as waiting or working keeps the Buddy awake, also one from a device whose [clock is ahead](sync.md#open-questions).
+
+### The journal
+
+The journal counts the finished turns of today and of the seven days before, from all devices. `src/journal.rs` holds its rules.
+
+- It counts the same turns that [earn XP](progression.md#what-earns-xp), through one shared function. An end that is reported twice counts once, on the day of the first report.
+- A day goes from midnight to midnight where the view runs. The caller supplies these moments. So two devices in different time zones can put the same turn on different days.
+- The day of a turn follows from the clock of the device that recorded it. A turn dated tomorrow or later is left out until that day.
+
+| Finished today | Sandcastle |
+| --- | --- |
+| 0 | None |
+| 1 | A mound |
+| 4 | A tower |
+| 9 | A wall around the tower |
+| 16 | Two corner towers |
+| 25 | All towers higher |
+| 36 | A flag. This is the last stage. |
+
+Stage n takes n × n turns. So the first turn shows at once, and a busy day still has something to build.
+
+A past day with 1 to 24 finished turns leaves a scallop, and one with 25 or more a starfish for a big day. A day without any leaves its place empty. There is no streak and no number, and nothing is lost by being away.
 
 ## Planned
 
