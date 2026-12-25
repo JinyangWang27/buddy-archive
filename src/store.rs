@@ -31,7 +31,7 @@ const LONGEST_NAME_FILE: u64 = 256;
 const HOOK_PATIENCE: Duration = Duration::from_millis(200);
 /// How long a sync waits for another one, which may have started by itself.
 const SYNC_PATIENCE: Duration = Duration::from_secs(5);
-/// How long `buddy hatch` waits for another one, which only has to read the logs and add a line.
+/// How long `buddy hatch` and `buddy rename` wait for another one, which only has to read the logs and add a line.
 const HATCH_PATIENCE: Duration = Duration::from_secs(5);
 
 /// Where a session of this device lives. It stays on the device.

@@ -39,4 +39,15 @@ A sixth species would be different. Versions that do not know it would skip that
 - A device that hatched its own Buddy before its first sync can see it replaced by an earlier one.
 - Whoever can write to the logs can replace the Buddy with an earlier hatch. They can already [open any bottle](../sync.md#open-questions).
 - Compacting logs one day must keep the hatch that counts. Deleting its log takes the Buddy away.
-- Renaming can follow as an event of its own that names the Buddy ID and the new name, where the latest one counts. The ID and the hatch stay as they are.
+- Compacting must also keep the rename that counts.
+
+## Later changes
+
+**Renaming.** `buddy rename` adds an event of the kind `renamed` with the Buddy ID and the new name. The hatch stays as it is. Of the valid renames of the Buddy that counts, the latest by its time gives the name, and the higher event ID if two times are equal. Without one, it is the name it hatched with.
+
+- **The latest and not the earliest,** because a name is meant to be changed. Two devices that rename before they sync agree after it, whatever the order in which they read the logs.
+- **A rename belongs to one Buddy ID.** If that Buddy loses to an earlier hatch, its new name is lost with it.
+- **Checked when read,** by the same rules as the name in a hatch. An invalid rename counts for nothing, and the one before it does.
+- **The new event is never older than the name it replaces.** Its time is that of the clock, or a millisecond after the rename that counts so far if that is later. Otherwise a device whose clock runs ahead could give a name that no other device can change until that time has come. So the `at` of a rename can lie ahead of the clock that wrote it. Nothing else uses it.
+- **Two devices that do not know of each other's rename** can still have clocks that differ. Then the one whose clock is ahead wins, also if it was renamed first.
+- **Versions that do not know it** skip the line and go on showing the name before. Tried with a build of the version before: with a rename in the logs, `status`, `level`, `watch`, `frames`, `open` and `hatch` work as without it.

@@ -10,7 +10,7 @@
 | Session | Device, host and host session ID | All its events come from one device, in the order of that device's file. |
 | Bottle | ID of the event that left it | At most one per session, for its latest needs-you or finished state. |
 | Pane | Host and host session ID, on one device | Comes only from the environment of this device's own processes: the hook's or, for Codex in its shared server, that of [the one Codex process in the session's folder](agent-integration.md#the-pane-of-a-codex-session), and is then marked as inferred. Never syncs, and never part of an event. |
-| Buddy | Stable Buddy ID, shared by the devices that hold its hatch | The [earliest valid hatch](decisions/011-identity-from-the-event-logs.md) in all logs. A later hatch changes nothing, and neither does changing projects. Never stored apart from the logs. |
+| Buddy | Stable Buddy ID, shared by the devices that hold its hatch | The [earliest valid hatch](decisions/011-identity-from-the-event-logs.md) in all logs. A later hatch changes nothing, and neither does changing projects. Its name is the one of its latest valid rename, else the one it hatched with. Renaming changes nothing else. Never stored apart from the logs. |
 | Progression | The event logs a device holds | XP and level follow from the events alone, under a numbered [rule set](progression.md). Never stored, never an event, and never a permission. |
 | Species | Stable catalog key | Appearance and animations never grant permissions. |
 
@@ -24,15 +24,20 @@
 | `at` | Milliseconds since the Unix epoch by the writer's clock |
 | `host`, `session` | `claude` or `codex`, and the host's session ID |
 | `project` | Last part of the session's working directory |
-| `kind` | `working`, `needs_you`, `finished`, `ended`, `opened` or `hatched`. Readers skip kinds they do not know. |
+| `kind` | `working`, `needs_you`, `finished`, `ended`, `opened`, `hatched` or `renamed`. Readers skip kinds they do not know. |
 | `bottle` | Only for `opened`, the ID of the event whose bottle was opened |
-| `buddy`, `name`, `species` | Only for `hatched`, the new Buddy ID, 1 to 32 characters without control characters, and one of the five species. A reader ignores a hatch that breaks these rules. |
+| `buddy`, `name` | For `hatched`, the new Buddy ID. For `renamed`, the ID of the Buddy that gets the name. The name has 1 to 32 characters without control characters. |
+| `species` | Only for `hatched`, one of the five species. A reader ignores a hatch or a rename that breaks these rules. |
 
-An opened event carries the host, session and project of its bottle. Its device is the one where the bottle was opened. A hatched event belongs to no session, so its host, session and project are empty.
+An opened event carries the host, session and project of its bottle. Its device is the one where the bottle was opened. A hatched or renamed event belongs to no session, so its host, session and project are empty.
 
 ### The Buddy
 
-`buddy hatch [NAME] [--species S]` hatches one, by default Levey the sprout. If the views draw [a pet of the user's own](agent-integration.md#your-own-pet), the answers of `buddy hatch` and `buddy status` leave the species out of the name: `Levey has hatched. It is drawn as your own pet dragon.` The species then only stands in for that pet, for example on a device without it. `buddy status` says so in its last line, `Drawn as your own pet dragon, and as the sprout where that cannot be drawn`, and `buddy hatch` if `--species` was given. If the logs hold a Buddy already, it writes nothing. If a log cannot be read, it fails and writes nothing, because that log may hold one. After hatching it reads the logs again, and says so if an older hatch counts instead. `buddy status` prints who it is and writes nothing either. A log it cannot read is named on stderr, only the first if there are several, and the answer comes from the others. `buddy status --json` writes one JSON object to stdout:
+`buddy hatch [NAME] [--species S]` hatches one, by default Levey the sprout. If the views draw [a pet of the user's own](agent-integration.md#your-own-pet), the answers of `buddy hatch` and `buddy status` leave the species out of the name: `Levey has hatched. It is drawn as your own pet dragon.` The species then only stands in for that pet, for example on a device without it. `buddy status` says so in its last line, `Drawn as your own pet dragon, and as the sprout where that cannot be drawn`, and `buddy hatch` if `--species` was given. If the logs hold a Buddy already, it writes nothing. If a log cannot be read, it fails and writes nothing, because that log may hold one. After hatching it reads the logs again, and says so if an older hatch counts instead.
+
+`buddy rename NAME` gives it another name, on every device that holds the event. The [latest rename](decisions/011-identity-from-the-event-logs.md#later-changes) counts. The species, the ID and the level stay. If it has that name already, or there is no Buddy or a log cannot be read, nothing is written, and in the last two cases the command fails. Afterwards it reads the logs again, and says so if another name counts instead. A `buddy frames` that runs sends the new name after its next look at the logs. The live view of `buddy watch` shows no name.
+
+`buddy status` prints who it is and writes nothing either. A log it cannot read is named on stderr, only the first if there are several, and the answer comes from the others. `buddy status --json` writes one JSON object to stdout:
 
 | Field | Meaning |
 | --- | --- |
@@ -67,7 +72,6 @@ These limits live in `src/events.rs`:
 
 | Concept | Identity and scope | Invariant |
 | --- | --- | --- |
-| Name of the Buddy | Buddy ID | Renaming preserves identity. Today the name is the one it hatched with. |
 | Skill definition | Skill ID and version | Declares inputs, result shape and required capabilities. |
 | Learned skill | Buddy ID and skill ID | Learning twice is harmless. Availability depends on local installation and policy. |
 | Mastery | Buddy ID and skill ID | A successful execution contributes at most once. |

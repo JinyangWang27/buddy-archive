@@ -562,7 +562,7 @@ The mod runs `buddy frames`, with `--species SPECIES` if one is set in `/config`
 | | `pixels` | As in a frame, with any alpha |
 | `show` | `picture` | Shows the picture with this ID. Stands in for a frame. |
 | `notice` | `text` | One line for the user, such as why a pet cannot be shown. Frames of the species follow. |
-| `buddy` | `name` | What the [hatched Buddy](domain-model.md#the-buddy) is called, or `null` if it is gone from the logs. Not sent before one has hatched. |
+| `buddy` | `name` | What the [hatched Buddy](domain-model.md#the-buddy) is called now, or `null` if it is gone from the logs. Sent again when it is renamed. Not sent before one has hatched. |
 | `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. |
 | | `working` | Sessions that work |
 | | `bottles` | Unopened bottles, at most 200, in the [order](domain-model.md#state) in which they open: the longest wait first, then the latest finished. With `--from`, without the finished bottle of that Claude Code session on this device, which then does not change the pose either. |
@@ -574,7 +574,7 @@ The first `level`, and before it `buddy` if there is one, come before the first 
 
 Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`, its text from complete to shortest. A reader skips types it does not know and refuses another `v`. So a mod from before `buddy` ignores that line and says `Buddy`. It always asks for a species, by default `sprout`, and so never shows the hatched one.
 
-Without `--species` and a [pet of your own](#your-own-pet), the frames show the species of the hatched Buddy. A mod from before `hatched` always asks for a species, so it shows your own pet only if its option names one. Later ones can draw a pet they did not ask for. A hatch that arrives while the stream runs, as with a [sync](sync.md#syncing-by-itself), changes the name and the frames at the next look at the logs, within about 0.4 seconds. The mod checks the name again: it removes control characters and those that turn the direction of text, and keeps at most 32 characters.
+Without `--species` and a [pet of your own](#your-own-pet), the frames show the species of the hatched Buddy. A mod from before `hatched` always asks for a species, so it shows your own pet only if its option names one. Later ones can draw a pet they did not ask for. A hatch that arrives while the stream runs, as with a [sync](sync.md#syncing-by-itself), changes the name and the frames at the next look at the logs, within about 0.4 seconds. A rename changes the name in the same way, and with it the band and the title of an open pane. The mod checks the name again: it removes control characters and those that turn the direction of text, and keeps at most 32 characters.
 
 ### What the mod reads
 

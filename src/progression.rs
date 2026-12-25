@@ -205,17 +205,23 @@ mod tests {
     }
 
     #[test]
-    fn a_hatch_earns_nothing_and_stands_between_no_events() {
+    fn a_hatch_and_a_rename_earn_nothing_and_stand_between_no_events() {
         use Kind::{Finished, NeedsYou, Working};
         let hatched = Kind::Hatched {
             buddy: "b".into(),
             name: "Levey".into(),
             species: "sprout".into(),
         };
-        assert_eq!(counts(std::slice::from_ref(&hatched)), (0, 0, 0));
-        let kinds = [Finished, hatched.clone(), Finished, opened("1")];
-        assert_eq!(counts(&kinds), (1, 0, 0));
-        assert_eq!(counts(&[NeedsYou, hatched, Working]), (0, 1, 0));
+        let renamed = Kind::Renamed {
+            buddy: "b".into(),
+            name: "Momo".into(),
+        };
+        for kind in [hatched, renamed] {
+            assert_eq!(counts(std::slice::from_ref(&kind)), (0, 0, 0));
+            let kinds = [Finished, kind.clone(), Finished, opened("1")];
+            assert_eq!(counts(&kinds), (1, 0, 0));
+            assert_eq!(counts(&[NeedsYou, kind, Working]), (0, 1, 0));
+        }
     }
 
     #[test]
