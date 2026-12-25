@@ -453,6 +453,8 @@ mod linux {
 
     fn arguments_in(proc: &Path, pid: i32) -> Option<Vec<String>> {
         let text = fs::read(proc.join(format!("{pid}/cmdline"))).ok()?;
+        // Each argument ends with a NUL, the last one too. That end is not one more argument.
+        let text = text.strip_suffix(&[0]).unwrap_or(&text);
         let words = text.split(|&byte| byte == 0);
         Some(words.map(|w| String::from_utf8_lossy(w).into()).collect())
     }
@@ -497,6 +499,17 @@ mod linux {
             assert_eq!(folders_in(proc.path(), &[12, 13]), None);
             let arguments = arguments_in(proc.path(), 12).unwrap();
             assert_eq!(super::super::is_server(&arguments), Some(false));
+            assert_eq!(arguments, ["codex", "say app-server"]);
+            for (line, expected) in [
+                ("codex\0app-server\0", Some(true)),
+                ("codex\0app-server\0--listen\0", Some(true)),
+                ("codex\0app-server docs need an update\0", Some(false)),
+                ("codex\0app-server\0\0", None),
+            ] {
+                fs::write(dir.join("cmdline"), line).unwrap();
+                let arguments = arguments_in(proc.path(), 12).unwrap();
+                assert_eq!(super::super::is_server(&arguments), expected, "{line:?}");
+            }
             let expected = vec![
                 ("TMUX_PANE", "%3".to_string()),
                 ("TMUX", "/a b=c,1,0".into()),
