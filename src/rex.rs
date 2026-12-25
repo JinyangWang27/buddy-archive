@@ -10,9 +10,12 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::pane::{PATIENCE, Pane, has_id, outcome};
+use crate::strip::{ARGS, Around, Block, LABEL, LARGEST_SHARE, Launch, ROWS, Terminal};
 
 /// How Rex says that there is no such block.
 const NOT_FOUND: i32 = 3;
+/// The strip's share of a block whose height is unknown, in percent.
+const USUAL_SHARE: u64 = 20;
 
 /// One block and the server that holds it, for a few commands in a row.
 pub struct Rex<'a> {
@@ -23,19 +26,13 @@ pub struct Rex<'a> {
 }
 
 /// Where a block is.
-#[derive(Debug, PartialEq)]
-pub enum Whereabouts {
+enum Whereabouts {
     Window(String),
     /// It runs, but no window shows it, such as while closing it can still be undone.
     NoWindow,
     Gone,
     /// Rex did not answer, or not in a way this version understands.
     Unknown,
-}
-
-pub struct Block {
-    pub id: String,
-    pub label: String,
 }
 
 impl<'a> Rex<'a> {
@@ -86,7 +83,7 @@ impl<'a> Rex<'a> {
     }
 
     /// The window that shows the block.
-    pub fn whereabouts(&self) -> Whereabouts {
+    fn whereabouts(&self) -> Whereabouts {
         let found = match self.run(["block", "inspect", "-s", self.block, self.block, "--json"]) {
             Ok(found) => found,
             Err(Some(NOT_FOUND)) => return Whereabouts::Gone,
@@ -108,7 +105,7 @@ impl<'a> Rex<'a> {
 
     /// All blocks of a window that `whereabouts` returned. `None` if the answer cannot be the whole truth:
     /// this block has to be among them, and each needs a proper ID.
-    pub fn blocks(&self, window: &str) -> Option<Vec<Block>> {
+    fn blocks(&self, window: &str) -> Option<Vec<Block>> {
         let args = ["block", "ls", "-s", self.block, "-w", window, "--json"];
         let found: Value = serde_json::from_slice(&self.run(args).ok()?).ok()?;
         let block = |block: &Value| {
@@ -128,17 +125,10 @@ impl<'a> Rex<'a> {
         blocks.iter().any(|b| b.id == self.block).then_some(blocks)
     }
 
-    /// How many rows of text the block shows.
-    pub fn rows(&self) -> Option<u64> {
-        let args = ["block", "call", "-s", self.block, "-b", self.block, "size"];
-        let size: Value = serde_json::from_slice(&self.run(args).ok()?).ok()?;
-        size["rows"].as_u64()
-    }
-
     /// Opens a block below this one, which keeps the focus, and starts a command in it without a shell.
     /// `percent` is its share of the height. `env` holds variables to set, or to copy without a value.
     /// Returns the ID of the new block if Rex named one.
-    pub fn split_below(
+    fn split(
         &self,
         percent: u64,
         label: &str,
@@ -159,5 +149,67 @@ impl<'a> Rex<'a> {
         let created: Value = serde_json::from_slice(&self.run(args).ok()?).ok()?;
         let block = created["block_ids"][0].as_str()?;
         (has_id(block, "block:") && block != self.block).then(|| block.into())
+    }
+}
+
+impl Terminal for Rex<'_> {
+    fn block(&self) -> &str {
+        self.block
+    }
+
+    fn block_of(&self, pane: &Pane) -> Option<String> {
+        match pane {
+            Pane::Rex { block, .. } => Some(block.clone()),
+            _ => None,
+        }
+    }
+
+    fn around(&self) -> Around {
+        match self.whereabouts() {
+            Whereabouts::Window(window) => match self.blocks(&window) {
+                Some(blocks) => Around::Window { window, blocks },
+                None => Around::Unknown,
+            },
+            Whereabouts::Gone => Around::Gone,
+            Whereabouts::NoWindow | Whereabouts::Unknown => Around::Unknown,
+        }
+    }
+
+    fn rows(&self) -> Option<u64> {
+        let args = ["block", "call", "-s", self.block, "-b", self.block, "size"];
+        let size: Value = serde_json::from_slice(&self.run(args).ok()?).ok()?;
+        size["rows"].as_u64()
+    }
+
+    fn split_below(&self, rows: Option<u64>, launch: &Launch) -> Option<String> {
+        let mut home = OsString::from("BUDDY_HOME=");
+        home.push(&launch.home);
+        // It starts without a shell, so it may lack what the shell of the session set up. The strip
+        // needs `rex`, and syncing needs git and the keys of the user's SSH agent.
+        let env = [home, "PATH".into(), "SSH_AUTH_SOCK".into()];
+        let mut command = vec![launch.program.clone().into_os_string()];
+        command.extend(ARGS.map(Into::into));
+        self.split(share(rows), LABEL, &env, &command)
+    }
+}
+
+/// The strip's part of a block with this many rows, in percent.
+fn share(rows: Option<u64>) -> u64 {
+    rows.filter(|&rows| rows > 0)
+        .map_or(USUAL_SHARE, |rows| (ROWS * 100).div_ceil(rows))
+        .clamp(1, LARGEST_SHARE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_share_gives_eight_rows_and_leaves_the_agent_most_of_a_low_pane() {
+        for (rows, percent) in [(66, 13), (40, 20), (24, 34), (12, 40), (1, 40), (5000, 1)] {
+            assert_eq!(share(Some(rows)), percent, "{rows}");
+        }
+        assert_eq!(share(None), USUAL_SHARE);
+        assert_eq!(share(Some(0)), USUAL_SHARE);
     }
 }

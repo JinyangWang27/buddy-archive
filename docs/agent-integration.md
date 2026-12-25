@@ -327,7 +327,7 @@ So the hook asks `ps` whether the process that started it has a terminal. The se
 
 ## The strip
 
-`buddy watch` can open by itself in a small pane below an agent session, for agents that cannot draw a pet themselves, such as Codex. This works in Rex only. A strip in cmux is [planned](roadmap.md). [Decision 009](decisions/009-strip-beside-sessions.md) explains the design.
+`buddy watch` can open by itself in a small pane below an agent session, for agents that cannot draw a pet themselves, such as Codex. This works in Rex and in cmux. What a window is in Rex is a workspace in cmux: the panes one sees together. [Decision 009](decisions/009-strip-beside-sessions.md) explains the design.
 
 | Command | Effect |
 | --- | --- |
@@ -337,13 +337,15 @@ So the hook asks `ps` whether the process that started it has a terminal. The se
 
 It is off until you turn it on. The hooks have to be in place, for [Claude Code](#set-it-up) or [Codex](#add-the-codex-hooks). Sessions of both open a strip, also if the mod already shows the pet inside Claude Code.
 
-**It opens** when a hook records an event of a session in a Rex pane, unless the event is the end of the session. Each window gets at most one, below the session that came first. It asks for 8 rows, but takes at most 40 percent of the pane. The focus stays where it is. In the strip, the keys work as in any `buddy watch`, and it goes to another pane only when you press Enter in it.
+**It opens** when a hook records an event of a session in a Rex pane or a cmux surface, unless the event is the end of the session. Each window or workspace gets at most one, below the session that came first. It asks for 8 rows, but takes at most 40 percent of the pane. In cmux, it opens with half of the pane and [shrinks](#the-height-in-cmux) once it runs and is on screen. The focus stays where it is. In the strip, the keys work as in any `buddy watch`, and it goes to another pane only when you press Enter in it.
 
-**It closes** by itself about ten seconds after the last session in its window ended, its pane closed or moved away, or it recorded nothing for 12 hours. The strip looks every three seconds. If Rex does not answer, the strip stays. It also stays while it cannot write down that it is leaving, for a minute at most.
+**It closes** by itself about ten seconds after the last session in its window ended, its pane closed or moved away, or it recorded nothing for 12 hours. The strip looks every three seconds. If the terminal does not answer, the strip stays. It also stays while it cannot write down that it is leaving, for a minute at most.
 
-**If you close it**, with `q` or like any other pane, that window gets none again until `buddy strip on`. This also holds in the ten seconds after the last session ended. Buddy notices it at the next event, when a strip is gone that had not decided to leave. So one that crashed or was killed counts as closed by you too.
+**If you close it**, with `q` or like any other pane, that window or workspace gets none again until `buddy strip on`. This also holds in the ten seconds after the last session ended. Buddy notices it at the next event, when a strip is gone that had not decided to leave. So one that crashed or was killed counts as closed by you too.
 
-The hook only starts a process in the background and does not wait for it. That process runs these commands, without a shell and for five seconds at most in total. The strip repeats the first two to look at its window.
+The hook only starts a process in the background and does not wait for it. That process runs the commands of the terminal, without a shell and for five seconds at most in total.
+
+In Rex, the strip repeats the first two to look at its window.
 
 ```sh
 rex -S SERVER --autostart=false block inspect -s BLOCK BLOCK --json
@@ -352,16 +354,62 @@ rex -S SERVER --autostart=false block call -s BLOCK -b BLOCK size
 rex -S SERVER --autostart=false split -s BLOCK -b BLOCK --split=below --focus=false --shell=none --ratio=PERCENT "--label=buddy strip" --env BUDDY_HOME=DIR --env PATH --env SSH_AUTH_SOCK --json -- /path/to/buddy watch --strip
 ```
 
-A strip is recognized by its label or by its block ID in `strips.json`, so you may rename it. What Rex answers is checked. A list of blocks counts only if every ID in it has the expected shape and the block that was asked about is among them. Otherwise nothing changes until the next event or look. Only an ID with the expected shape becomes an argument.
+In cmux, the strip repeats the first one. `WORKSPACE` is `CMUX_WORKSPACE_ID`, which the process and the strip read from their own environment. It has to be a UUID, like every ID below.
+
+```sh
+cmux --socket SOCKET --json --id-format uuids list-panes --workspace WORKSPACE
+cmux --socket SOCKET --json --id-format uuids new-split down --workspace WORKSPACE --surface SURFACE --command LINE --focus false
+```
+
+cmux types `LINE` into the login shell of the new pane:
+
+```sh
+exec /usr/bin/env BUDDY_HOME=DIR /path/to/buddy watch --strip
+```
+
+`exec` replaces the shell, so the pane closes when the strip ends, and Buddy needs no command to close it. zsh, bash and fish read the line alike. A path with other characters than letters, digits and a few signs is put in single quotes, as `buddy connect` does. No strip opens if a path holds a backslash or a control character, because fish reads the first differently and the second would be a key, or if the line is longer than 1000 bytes.
+
+In Rex, a strip is recognized by its label or by its block ID in `strips.json`, so you may rename it. In cmux, only the surface ID in `strips.json` tells. What the terminal answers is checked. A list of blocks or panes counts only if every ID in it has the expected shape and the one that was asked about is among them. In cmux, it also has to name the workspace. Otherwise nothing changes until the next event or look. Only an ID with the expected shape becomes an argument.
+
+### The height in cmux
+
+cmux always splits a pane in half. So the strip sets its height itself, after it has looked at its workspace:
+
+```sh
+cmux --socket SOCKET resize-pane --pane PANE_ABOVE --workspace WORKSPACE -D --amount POINTS
+```
+
+- The list of panes tells the height of the strip in points, and its own terminal tells the rows. That gives the height of a row. The strip keeps nine of them, because the padding takes part of the height, or 40 percent of both panes if that is less. The pane above gets the rest.
+- If there is less than one row to give, nothing happens. After it worked once, the strip never does it again, so a height you choose stays.
+- While the workspace is not on screen, all heights are 0. The strip then waits until it is.
+- If no pane of the same width lies right above, or the command fails, the strip tries again with its next look, three times in all. Then it keeps its height.
+
+### Access to cmux
+
+[By default](#jump-to-the-pane), cmux only accepts commands from processes started in its own terminals. The strip is one. The process that the hook starts was started by one, but has left its terminal. cmux 0.65.2 accepts it, because it inherits `CMUX_SOCKET_CAPABILITY` from the terminal. Tried live: with the default mode, in which a command from a Rex pane was refused, a prompt opened a strip and the strip set its height. So the strip needs no setting in cmux. Should cmux refuse it, no strip opens, nothing is said, and the next event tries again.
 
 ### Known limits of the strip
 
-- Tried once in a live Rex 1.0.1, in a tab in the background: a strip opened without taking the focus, a second session in the window opened no second one, it closed 13 seconds after the sessions ended, came back with a new prompt, and closed with `buddy strip off`. A tab in the background has no layout, so how the strip looks at its real size has not been judged. Closing it by hand and a restart of the Rex server have not been tried.
+- In cmux, tried in a live 0.65.2 with one Claude Code session:
+  - A prompt opened a strip within two seconds, and the focus stayed on the session.
+  - In a workspace that was not shown, the strip kept half of the height until the workspace was shown, and then took 158 of 1052 points, which were 8 rows.
+  - Further prompts opened no second one.
+  - `buddy strip off` closed it, and after `buddy strip on` the next prompt opened a new one at the right height.
+  - After `q` in the strip, a prompt opened none, until `buddy strip on`.
+  - It left between 12 and 16 seconds after the session ended, and its pane closed.
+- Not tried in cmux: two sessions in one workspace, strips in two workspaces, Enter in the strip, a low pane, and how it looks. cmux's own close asks before it closes a pane with a running program, the strip included (`confirmation_required` from the command line).
+- After cmux is quit and opened again, a strip does not come back as one. Whether cmux restores its pane with a plain shell has not been tried.
+- A surface in cmux keeps the `CMUX_WORKSPACE_ID` it started with. After a session is moved to another workspace, it opens no strip there. A strip that is moved stays open until you close it or run `buddy strip off`.
+- If cmux makes the split but answers too late, Buddy knows the strip only once it runs. An event in between can open a second one.
+- The line that starts the strip in cmux may end up in the history of your shell.
+- A shell that asks something when it starts, or starts another program, may keep the strip in cmux from opening.
+
+- In Rex, tried once in a live 1.0.1, in a tab in the background: a strip opened without taking the focus, a second session in the window opened no second one, it closed 13 seconds after the sessions ended, came back with a new prompt, and closed with `buddy strip off`. A tab in the background has no layout, so how the strip looks at its real size has not been judged. Closing it by hand and a restart of the Rex server have not been tried.
 - A Codex session in the shared background server [records no pane](#the-pane-of-a-codex-session), so it opens no strip and keeps none open.
 - Interrupting a turn in Codex counts as the end of the session. The strip then closes after ten seconds, and the next prompt opens it again.
 - An agent that was killed reports no end. The strip stays until its pane closes, or for 12 hours.
-- Sessions in tmux inside Rex open no strip.
-- `rex` must be on the `PATH` of the agent.
+- Sessions in tmux inside Rex or cmux open no strip.
+- `rex` must be on the `PATH` of the agent. `cmux` is found [as for the jump](#jump-to-the-pane).
 - While a pane is zoomed, a new strip stays hidden behind it.
 - For about three seconds after `buddy strip on`, closing a strip that was already open may not count, and the next event opens it again. Close it once more.
 - If Rex restarts and brings back a window under its old ID but without the strip, that counts as closed by you.

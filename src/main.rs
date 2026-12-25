@@ -43,7 +43,7 @@ enum Command {
         // shortcut: read this from storage once `buddy hatch` exists
         #[arg(long, value_enum, default_value_t = Species::Sprout)]
         species: Species,
-        /// Leave when no agent session is left in this window. The strip runs this.
+        /// Leave when no agent session is left beside it. The strip runs this.
         #[arg(long, hide = true)]
         strip: bool,
     },
