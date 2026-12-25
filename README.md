@@ -9,7 +9,7 @@ Buddy is a triage tool for people who run several coding agents at once, and it 
 - `buddy hook claude` records when a Claude Code session works, needs you, finishes or ends. It stores no prompts, messages, tool input or full paths.
 - `buddy connect claude` and `buddy connect codex` add the hooks to the settings of Claude Code and Codex after they showed them and asked. `buddy disconnect` removes them. No live session of Claude Code has run entries written this way yet.
 - `buddy hook codex` does the same for Codex sessions. Tried live with Codex CLI 0.180.0 on macOS.
-- `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
+- `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle. Each one that works is a boat out at sea.
 - `buddy hatch [NAME] --species ember` gives your Buddy its name and species, once. Your other devices get the same Buddy [when they sync](docs/decisions/011-identity-from-the-event-logs.md).
 - `buddy rename NAME` gives it another name, on all of them.
 - `buddy status` prints who your Buddy is, where it hatched and its level. `buddy watch` and the pet inside Claude Code show [your own pet](#your-own-pet) if there is exactly one, else its species, unless you choose something else. The mod also shows its name.
