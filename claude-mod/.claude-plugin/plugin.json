@@ -12,9 +12,9 @@
     "species": {
       "type": "string",
       "title": "Species",
-      "description": "Which Buddy to show",
-      "default": "sprout",
-      "options": ["glint", "sprout", "ripple", "ember", "pebble"]
+      "description": "Which species to show. 'hatched' is that of the Buddy you hatched with `buddy hatch`, or sprout before that.",
+      "default": "hatched",
+      "options": ["hatched", "glint", "sprout", "ripple", "ember", "pebble"]
     },
     "pet": {
       "type": "string",

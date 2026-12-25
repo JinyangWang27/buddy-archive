@@ -8,6 +8,30 @@ const WIDE = /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f
 /** Columns a text takes, close enough to choose between versions of a line. */
 export const widthOf = (text: string) => [...text].reduce((sum, char) => sum + (WIDE.test(char) ? 2 : 1), 0)
 
+/** What to call it. */
+export const nameOf = (pet: Pet) => (pet.link === 'live' && pet.name) || 'Buddy'
+
+/** The columns a name gets where space is short, even if the text beside it is cut for that: those of `Buddy`. */
+const LEAST_NAME = 5
+/** More than this it does not get in one line with other text. */
+const MOST_NAME = 12
+
+/** Starts a line about the pet. The name is cut to the columns that are left. */
+export function prefix(pet: Pet, columns: number): string {
+  const name = nameOf(pet)
+  const room = Math.min(MOST_NAME, Math.max(LEAST_NAME, columns - ': '.length))
+  if (widthOf(name) <= room) return `${name}: `
+  let short = ''
+  for (const char of name) {
+    if (widthOf(short + char) >= room) break
+    short += char
+  }
+  return `${short.trimEnd()}…: `
+}
+
+/** The columns of the shortest one. */
+export const LEAST_PREFIX = LEAST_NAME + ': '.length
+
 const TROUBLE = {
   starting: 'waking up',
   missing: 'buddy not found, install it or set its path in /config',

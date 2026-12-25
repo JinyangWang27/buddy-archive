@@ -40,6 +40,8 @@ An opened event carries the host, session and project of its bottle. Its device 
 | `buddy` | `null` without a Buddy. Otherwise its `id`, `name`, `species`, `hatched_at` in milliseconds since the Unix epoch, and `hatched_on`, the name of the device. |
 | `level`, `xp` | Those of [`buddy level`](progression.md#the-command) |
 
+`buddy watch` and `buddy frames` draw its species unless `--species` names another, and [the mod](agent-integration.md#inside-claude-code) follows them. `buddy watch` never draws a pet of the user's own.
+
 ### State
 
 | Kind | Session | Bottle |

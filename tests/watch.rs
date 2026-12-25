@@ -128,6 +128,61 @@ fn text_fallback_lists_bottles_without_opening_them() {
     assert_eq!(fs::read_dir(home.path()).unwrap().count(), 1);
 }
 
+/// Hatches a Buddy on another device, at a time that makes later ones count for nothing.
+fn hatch(home: &Path, name: &str, species: &str) {
+    let events = home.join("events");
+    fs::create_dir_all(&events).unwrap();
+    let event = json!({
+        "v": 1, "id": name, "device": "elsewhere", "device_label": "desk", "at": 1,
+        "host": "", "session": "", "project": "", "kind": "hatched",
+        "buddy": OWN, "name": name, "species": species,
+    });
+    fs::write(events.join("elsewhere.jsonl"), format!("{event}\n")).unwrap();
+}
+
+#[test]
+fn text_fallback_names_the_hatched_buddy() {
+    let home = tempdir().unwrap();
+    hatch(home.path(), "Momo", "ember");
+    let sunshine = "Momo is enjoying the sunshine on the beach.\n";
+    assert_eq!(report(home.path()), sunshine);
+    // An invalid one is none.
+    hatch(home.path(), "a\u{1b}[2J", "ember");
+    let sunshine = "Levey is enjoying the sunshine on the beach.\n";
+    assert_eq!(report(home.path()), sunshine);
+}
+
+#[test]
+fn the_view_draws_the_hatched_species_unless_another_was_asked_for() {
+    // The color of each body, softened as in every small pane.
+    const SPROUT: &[u8] = b"2;131;187;120";
+    const EMBER: &[u8] = b"2;214;122;77";
+    const PEBBLE: &[u8] = b"2;160;123;94";
+    for (hatched, args, expected) in [
+        (false, &[][..], SPROUT),
+        (true, &[], EMBER),
+        (true, &["--species", "pebble"], PEBBLE),
+        (true, &["--species", "sprout"], SPROUT),
+    ] {
+        let home = tempdir().unwrap();
+        let home = home.path();
+        if hatched {
+            hatch(home, "Momo", "ember");
+        }
+        let (mut child, _tty, mut master) =
+            spawn_watch_with(home, &home.join("no-commands"), args, false);
+        let output = read_in_background(master.try_clone().unwrap());
+        assert!(wait_for(&output, expected), "{hatched} {args:?}");
+        if !hatched {
+            // One that arrives while the view is open, as with a sync.
+            hatch(home, "Momo", "ember");
+            assert!(wait_for(&output, EMBER), "never changed");
+        }
+        master.write_all(b"q").unwrap();
+        assert!(wait(&mut child).success());
+    }
+}
+
 #[test]
 fn text_fallback_accepts_a_closed_pipe() {
     let home = tempdir().unwrap();
@@ -183,9 +238,19 @@ fn watch_with_path(home: &Path, path: &Path) -> (Child, File, File) {
 
 /// The same, optionally with the terminal as its controlling terminal, as in a real pane.
 fn spawn_watch(home: &Path, path: &Path, controlling: bool) -> (Child, File, File) {
+    spawn_watch_with(home, path, &[], controlling)
+}
+
+fn spawn_watch_with(
+    home: &Path,
+    path: &Path,
+    args: &[&str],
+    controlling: bool,
+) -> (Child, File, File) {
     let mut command = Command::new(env!("CARGO_BIN_EXE_buddy"));
     command
         .arg("watch")
+        .args(args)
         .env("BUDDY_HOME", home)
         .env("HOME", home)
         .env("PATH", path);

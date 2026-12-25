@@ -38,6 +38,8 @@ export type Message =
   | { type: 'state'; news: News }
   /** `rose` says that this level was reached just now. */
   | { type: 'level'; level: Level; rose: boolean }
+  /** What the Buddy is called, or `null` if there is none any more. */
+  | { type: 'buddy'; name: string | null }
   /** Something the user should know. */
   | { type: 'notice'; text: string }
 
@@ -77,6 +79,9 @@ export class Lines {
       case 'notice':
         if (typeof message.text !== 'string') throw new Error('notice without text')
         return { type: 'notice', text: message.text }
+      case 'buddy':
+        if (message.name !== null && typeof message.name !== 'string') throw new Error('Buddy without a name')
+        return { type: 'buddy', name: message.name === null ? null : plainName(message.name) }
       case 'state': {
         const { waiting, working, bottles } = message
         if (!isCount(waiting) || !isCount(working) || !Array.isArray(bottles) || !bottles.every(isBottle)) {
@@ -96,6 +101,16 @@ export class Lines {
         return null
     }
   }
+}
+
+/** Characters in a name, as in the program. */
+const LONGEST_NAME = 32
+/** Control characters, halves of characters, line breaks, and what turns the direction of the text around it. */
+const UNSAFE = /[\p{Cc}\p{Cs}\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/gu
+
+/** A name that is safe to show, or `null` if nothing is left of it. The program checks it too. */
+function plainName(name: string): string | null {
+  return [...name.replace(UNSAFE, '')].slice(0, LONGEST_NAME).join('').trim() || null
 }
 
 function picture(message: Record<string, unknown>, isPainted: boolean): Picture {

@@ -17,6 +17,8 @@ use signal_hook::flag;
 
 use crate::beach::{self, Bottle, LEVEL_STEPS, Level, Scene};
 use crate::events::{Event, State};
+use crate::hatch::DEFAULT_NAME;
+use crate::identity::Buddy;
 use crate::open::{self, Place};
 use crate::pane::Jumper;
 use crate::progression::{Progress, Rises};
@@ -38,8 +40,8 @@ const GRACE: Duration = Duration::from_millis(400);
 /// How long the guard may take to restore a terminal that might be frozen.
 const RESTORE: Duration = Duration::from_millis(100);
 
-/// `is_strip` tells that Buddy opened this view beside agent sessions, so it leaves with them.
-pub fn run(species: Species, is_strip: bool) -> io::Result<()> {
+/// `species` is what the user asked for. Without it, the Buddy in the logs decides. `is_strip` tells that Buddy opened this view beside agent sessions, so it leaves with them.
+pub fn run(species: Option<Species>, is_strip: bool) -> io::Result<()> {
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
         return match write!(io::stdout(), "{}", report()) {
             // The reader left early, which is fine.
@@ -74,9 +76,10 @@ pub fn run(species: Species, is_strip: bool) -> io::Result<()> {
             let t = start.elapsed().as_secs_f32();
             watch.look_out(t);
             let scene = watch.scene(t);
+            let look = species.or(watch.hatched).unwrap_or_default().look();
             let area = terminal
                 .draw(|frame| {
-                    beach::render(frame.area(), frame.buffer_mut(), t, species.look(), &scene);
+                    beach::render(frame.area(), frame.buffer_mut(), t, look, &scene);
                 })?
                 .area;
             let pause = if beach::is_quiet(area) { 250 } else { 100 };
@@ -183,11 +186,15 @@ fn is_quit(key: KeyEvent) -> bool {
 /// Plain text for scripts and terminals without a live view. It opens nothing.
 fn report() -> String {
     let (mut state, mut own) = (State::default(), None);
+    let mut name = DEFAULT_NAME.to_string();
     if let Some(store) = Store::from_env() {
         let mut reader = store.reader();
         reader.poll();
         state = State::fold(reader.logs());
         own = store.own_device();
+        if let Some(buddy) = Buddy::find(reader.logs()) {
+            name = buddy.name.into();
+        }
     }
     let now = store::now();
     let lines: String = state
@@ -196,8 +203,7 @@ fn report() -> String {
         .map(|bottle| bottle.lines(now, own.as_ref())[0].clone() + "\n")
         .collect();
     if lines.is_empty() {
-        // shortcut: the name is fixed, the views do not show the hatched Buddy yet
-        return "Levey is enjoying the sunshine on the beach.\n".into();
+        return format!("{name} is enjoying the sunshine on the beach.\n");
     }
     lines
 }
@@ -207,6 +213,8 @@ struct Watch {
     reader: Option<Reader>,
     last_read: Option<Instant>,
     receiving: Receiving,
+    /// The species of the Buddy in the logs. It can arrive or change with a sync.
+    hatched: Option<Species>,
     state: State,
     progress: Progress,
     rises: Rises,
@@ -234,6 +242,7 @@ impl Watch {
             store,
             last_read: None,
             receiving: Receiving::default(),
+            hatched: None,
             state: State::default(),
             progress: Progress::default(),
             rises: Rises::default(),
@@ -258,6 +267,7 @@ impl Watch {
         if let Some(reader) = &mut self.reader
             && reader.poll()
         {
+            self.hatched = Buddy::find(reader.logs()).map(|buddy| buddy.species);
             self.state = State::fold(reader.logs());
             self.progress = Progress::fold(reader.logs());
         }

@@ -44,9 +44,9 @@ struct Cli {
 enum Command {
     /// Watch your Buddy on the beach. Press Enter to open a bottle and q, Esc or Ctrl-C to leave.
     Watch {
-        // shortcut: the views do not show the species of the hatched Buddy yet
-        #[arg(long, value_enum, default_value_t = Species::Sprout)]
-        species: Species,
+        /// Without it, the species of the hatched Buddy, else sprout.
+        #[arg(long, value_enum)]
+        species: Option<Species>,
         /// Leave when no agent session is left beside it. The strip runs this.
         #[arg(long, hide = true)]
         strip: bool,
@@ -64,8 +64,9 @@ enum Command {
     },
     /// Stream the Buddy alone and the sessions' state as JSON lines, for a program that draws them.
     Frames {
-        #[arg(long, value_enum, default_value_t = Species::Sprout)]
-        species: Species,
+        /// Without it, the species of the hatched Buddy, else sprout.
+        #[arg(long, value_enum)]
+        species: Option<Species>,
         /// Show the pet in this folder of `pets/` in the data directory instead of the species.
         #[arg(long, value_name = "ID")]
         pet: Option<String>,
@@ -78,7 +79,7 @@ enum Command {
         /// 1 to 32 characters.
         #[arg(value_name = "NAME", value_parser = store::parse_name, default_value = hatch::DEFAULT_NAME)]
         name: String,
-        #[arg(long, value_enum, default_value_t = Species::Sprout)]
+        #[arg(long, value_enum, default_value_t)]
         species: Species,
     },
     /// Print who your Buddy is, when and where it hatched, and its level.

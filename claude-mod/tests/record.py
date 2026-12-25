@@ -80,12 +80,20 @@ WAITING = [
     event("c", "docs", "working", 0),
 ]
 
+HATCH = json.dumps({
+    "v": 1, "id": "h", "device": "other", "device_label": "laptop", "at": int(time.time() * 1000),
+    "host": "", "session": "", "project": "", "kind": "hatched",
+    "buddy": "00000000-0000-4000-8000-00000000000b", "name": "Momo", "species": "ember",
+})  # fmt: skip
+
 ASK = event("00000000-0000-4000-8000-0000000000e1", "buddy", "needs_you", 2)
 
 print("// Output of `buddy frames` and `buddy open`, written by record.py. Do not edit.\n")
 for name, lines in {
     "CALM": record(CALM),
     "WAITING": record(WAITING),
+    # A Buddy with a name and a species of its own.
+    "HATCHED": record([HATCH, *CALM]),
     # A pet of the user's own: two pictures, each shown twice, the level and the state.
     "OWN_PET": record(WAITING, "block", 8),
     # A pet that is not there: the notice, then the species.

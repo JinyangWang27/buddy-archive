@@ -380,6 +380,109 @@ fn the_level_is_sent_at_the_start_and_when_xp_changes_and_a_rise_once() {
     assert_eq!(later.level(), message(4, 615, 600, 1000, false));
 }
 
+/// Puts the log of a device with this hatch into the data directory, as a sync does.
+fn hatch(home: &Path, device: &str, at: u64, name: &str, species: &str) {
+    let events = home.join("events");
+    fs::create_dir_all(&events).unwrap();
+    let event = json!({
+        "v": 1, "id": name, "device": device, "device_label": "desk", "at": at,
+        "host": "", "session": "", "project": "", "kind": "hatched",
+        "buddy": "00000000-0000-4000-8000-00000000000b", "name": name, "species": species,
+    });
+    let draft = events.join(format!(".{device}.new"));
+    fs::write(&draft, format!("{event}\n")).unwrap();
+    fs::rename(draft, events.join(format!("{device}.jsonl"))).unwrap();
+}
+
+/// Which species a frame shows, by the color of its body.
+fn species_in(frame: &Value) -> &'static str {
+    let pixels = decode(frame).concat();
+    let skins = [
+        ("sprout", [142, 208, 128, 255]),
+        ("ember", [240, 132, 78, 255]),
+        ("pebble", [178, 134, 100, 255]),
+    ];
+    let shown = skins.iter().find(|(_, skin)| pixels.contains(skin));
+    shown.expect("no known species").0
+}
+
+fn named(name: Value) -> Value {
+    json!({"v": 1, "type": "buddy", "name": name})
+}
+
+#[test]
+fn the_hatched_buddy_gives_its_name_and_the_species_unless_one_was_asked_for() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    hatch(home, "other", 5, "Momo", "ember");
+    for (args, species) in [
+        (&[][..], "ember"),
+        (&["--species", "pebble"], "pebble"),
+        // Also when it is the one that is shown before any hatch.
+        (&["--species", "sprout"], "sprout"),
+    ] {
+        let stream = Stream::start(home, args);
+        assert_eq!(species_in(&stream.next()), species);
+        assert_eq!(stream.next(), named(json!("Momo")));
+        assert_eq!(stream.next()["type"], "level");
+        assert_eq!(stream.next()["type"], "state");
+    }
+}
+
+#[test]
+fn a_hatch_that_arrives_changes_a_running_stream() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    let stream = Stream::start(home, &[]);
+    let explicit = Stream::start(home, &["--species=pebble"]);
+    // Without a hatch there is no line about it.
+    for (stream, species) in [(&stream, "sprout"), (&explicit, "pebble")] {
+        assert_eq!(species_in(&stream.next()), species);
+        assert_eq!(stream.next()["type"], "level");
+        assert_eq!(stream.next()["type"], "state");
+    }
+    let expect = |name: Value, species: &str| {
+        let is_new = |m: &Value| m["type"] == "buddy";
+        let asked = Instant::now();
+        assert_eq!(stream.wait_for("the name", is_new), named(name.clone()));
+        assert!(asked.elapsed() < Duration::from_secs(1));
+        let frame = stream.wait_for("a frame", |m| m["type"] == "frame");
+        assert_eq!(species_in(&frame), species);
+        assert_eq!(explicit.wait_for("the name", is_new), named(name));
+        let frame = explicit.wait_for("a frame", |m| m["type"] == "frame");
+        assert_eq!(species_in(&frame), "pebble");
+    };
+    hatch(home, "late", 9, "Late", "ember");
+    expect(json!("Late"), "ember");
+    // An earlier one of another device takes its place.
+    hatch(home, "early", 5, "Early", "sprout");
+    expect(json!("Early"), "sprout");
+    fs::remove_file(home.join("events/early.jsonl")).unwrap();
+    expect(json!("Late"), "ember");
+    fs::remove_file(home.join("events/late.jsonl")).unwrap();
+    expect(Value::Null, "sprout");
+}
+
+#[test]
+fn a_pet_of_the_users_own_stays_and_takes_the_name() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    install(
+        home,
+        "own-pet",
+        "sheet.png",
+        &png(&draw_sheet(&[1; 9]), sheet_size(9)),
+    );
+    hatch(home, "other", 5, "Momo", "ember");
+    let stream = Stream::start(home, &["--pet=own-pet"]);
+    let types: Vec<Value> = (0..5).map(|_| stream.next()["type"].clone()).collect();
+    assert_eq!(types, ["picture", "show", "buddy", "level", "state"]);
+    // If it cannot be read, the hatched species stands in for it.
+    let stream = Stream::start(home, &["--pet=nowhere"]);
+    assert_eq!(stream.next()["type"], "notice");
+    assert_eq!(species_in(&stream.next()), "ember");
+}
+
 #[test]
 fn a_reader_that_skips_what_it_does_not_know_misses_nothing_else() {
     let home = tempdir().unwrap();

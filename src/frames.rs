@@ -1,7 +1,7 @@
 //! The Buddy alone and the state of the sessions as a stream, for a program that draws them itself.
 //!
-//! One JSON object per line. Frames, states and levels are sent only when they differ from the last one, and
-//! each picture of a pet of the user's own is sent once.
+//! One JSON object per line. Everything is sent only when it differs from the last one of its type, and each
+//! picture of a pet of the user's own is sent once.
 
 use std::io::ErrorKind::{BrokenPipe, ConnectionReset, NotConnected};
 use std::io::{self, Write};
@@ -17,6 +17,7 @@ use signal_hook::flag;
 
 use crate::beach;
 use crate::events::{OwnDevice, State};
+use crate::identity::Buddy;
 use crate::pet::{self, Mood, Pet};
 use crate::progression::{Progress, Rises};
 use crate::species::{Look, Species};
@@ -64,6 +65,8 @@ enum Message {
     Show { picture: usize },
     /// Something the user should know, in one line.
     Notice { text: String },
+    /// Who the Buddy is, `None` if it is gone from the logs. Not sent before one has hatched.
+    Buddy { name: Option<String> },
     State {
         /// Sessions that wait for the user, also after their bottles were opened.
         waiting: usize,
@@ -151,8 +154,8 @@ impl Player {
     }
 }
 
-/// `from` is the Claude Code session that shows the stream. Its own finished bottle is left out.
-pub fn run(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result<()> {
+/// `species` is what the user asked for. Without it, the Buddy in the logs decides. `from` is the Claude Code session that shows the stream. Its own finished bottle is left out.
+pub fn run(species: Option<Species>, pet: Option<&str>, from: Option<&str>) -> io::Result<()> {
     // Nothing needs cleaning up, so end right in the handler. That also works while a write
     // blocks because the reader has stopped reading.
     let always = Arc::new(AtomicBool::new(true));
@@ -172,11 +175,11 @@ pub fn run(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Resul
     }
 }
 
-fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result<()> {
+fn stream(species: Option<Species>, pet: Option<&str>, from: Option<&str>) -> io::Result<()> {
     let parent = parent();
     let store = Store::from_env();
     let mut figure = Figure::Species {
-        look: species.look(),
+        look: species.unwrap_or_default().look(),
         last: None,
     };
     match pet.map(|id| load(store.as_ref(), id)) {
@@ -188,6 +191,7 @@ fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result
     let mut reader = store.as_ref().map(Store::reader);
     let mut receiving = Receiving::default();
     let mut state = State::default();
+    let (mut name, mut last_name) = (None, None);
     let (mut progress, mut rises, mut last_progress) =
         (Progress::default(), Rises::default(), None);
     let (mut mood, mut last_news) = (Mood::Idle, None);
@@ -204,6 +208,12 @@ fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result
         {
             state = State::fold(reader.logs());
             progress = Progress::fold(reader.logs());
+            let buddy = Buddy::find(reader.logs());
+            name = buddy.as_ref().map(|buddy| buddy.name.to_string());
+            if let Figure::Species { look, .. } = &mut figure {
+                let hatched = buddy.map(|buddy| buddy.species);
+                *look = species.or(hatched).unwrap_or_default().look();
+            }
             // Without an ID, this device has not written any event yet. The first hook creates it.
             if let Some(session) = from
                 && let Some(device) = store.as_ref().and_then(Store::known_device)
@@ -228,7 +238,11 @@ fn stream(species: Species, pet: Option<&str>, from: Option<&str>) -> io::Result
                 player.messages(mood, elapsed).iter().try_for_each(send)?;
             }
         }
-        // Before the first state, after which a reader draws.
+        // This and the level come before the first state, after which a reader draws.
+        if name != last_name {
+            send(&Message::Buddy { name: name.clone() })?;
+            last_name.clone_from(&name);
+        }
         if tick % POLL == 0 && last_progress != Some(progress) {
             send(&level(&progress, rises.see(progress.level)))?;
             last_progress = Some(progress);

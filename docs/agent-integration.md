@@ -478,13 +478,16 @@ Then type `/reload-plugins` in sessions that are open, or start them again. Upda
 - The band becomes one line of text when the pet and 12 columns of text beside it do not fit. For a species that is below 8 rows or 34 columns. [Your own pet](#your-own-pet) takes 10 rows if there is room, else 8, and as many columns as its shape needs at that height. Outside fullscreen, that already happens in terminals with fewer than 16 rows. It gives way to Claude Code's surveys.
 - VS Code and mobile apps get one line of text.
 - The desktop app gets the same line, with [the pet as a picture](#the-desktop-app) to its left. In the pane, a larger one stands above the text.
-- Three options in `/config` set the program (`buddy`), the species (`sprout`) and the ID of [your own pet](#your-own-pet) (empty).
+- The one line of the band starts with the name of the [hatched Buddy](domain-model.md#the-buddy), or `Buddy` without one. A long name is cut to at most 12 columns, and to 5 where the text needs the room. The pane has the whole name as its title, which Claude Code draws only while more than one pane is open.
+- Three options in `/config` set the program (`buddy`), the species (`hatched`) and the ID of [your own pet](#your-own-pet) (empty).
+
+**Which pet appears** Your own pet comes first, if the option names one. Then comes the species set in `/config`. With `hatched`, the default, the mod asks for none, and `buddy frames` takes that of the hatched Buddy, or `sprout` without one. Before this, the default was `sprout`. Whoever never touched the option now gets the hatched species. Whoever chose one keeps it, also `sprout`, until they set the option to `hatched`.
 
 ### The desktop app
 
 The desktop app shows the same pet in the same poses as the terminal, a species or [your own pet](#your-own-pet).
 
-- The picture is up to 4 rows high in the band and up to 12 in the pane, as wide as the pet's shape needs. The sizes are constants in `claude-mod/hooks/cells.ts`. The band leaves the pet out if the button and 12 columns of text after `Buddy:` do not fit beside it. For a species that is below 40 columns, or 31 without the button.
+- The picture is up to 4 rows high in the band and up to 12 in the pane, as wide as the pet's shape needs. The sizes are constants in `claude-mod/hooks/cells.ts`. The band leaves the pet out if the button and 12 columns of text after the name do not fit beside it. For a species that is below 40 columns, or 31 without the button.
 - It changes at most four times a second, because the app replaces the whole picture each time. A new pose appears within a quarter of a second. The text beside it changes at once.
 - Where the app cannot draw a picture, the place stays empty and the text says everything. By the types of the mod API, that is so in a cloud session and for a remote viewer.
 - If your own pet cannot be read, there is no picture. The reason is shown only in the terminal.
@@ -532,7 +535,7 @@ Of `pet.json`, Buddy uses only `spritesheetPath`, a path inside the folder. The 
 
 ### The stream
 
-The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your own and `--from=ID` for the ID of its session, and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A frame, `show`, `level` or state is sent only if it differs from the last one. The first line is a frame, or with `--pet` a picture or a notice.
+The mod runs `buddy frames`, with `--species SPECIES` if one is set in `/config`, `--pet=ID` for a pet of your own and `--from=ID` for the ID of its session, and reads its stdout. Each line is one JSON object with `v`, currently 1, and a `type`. A frame, `show`, `level` or state is sent only if it differs from the last one. The first line is a frame, or with `--pet` a picture or a notice.
 
 | Type | Field | Meaning |
 | --- | --- | --- |
@@ -543,6 +546,7 @@ The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your
 | | `pixels` | As in a frame, with any alpha |
 | `show` | `picture` | Shows the picture with this ID. Stands in for a frame. |
 | `notice` | `text` | One line for the user, such as why a pet cannot be shown. Frames of the species follow. |
+| `buddy` | `name` | What the [hatched Buddy](domain-model.md#the-buddy) is called, or `null` if it is gone from the logs. Not sent before one has hatched. |
 | `state` | `waiting` | Sessions that wait for the user, also after their bottles were opened. The pet waves while there is one. |
 | | `working` | Sessions that work |
 | | `bottles` | Unopened bottles, at most 200, in the [order](domain-model.md#state) in which they open: the longest wait first, then the latest finished. With `--from`, without the finished bottle of that Claude Code session on this device, which then does not change the pose either. |
@@ -550,9 +554,11 @@ The mod runs `buddy frames --species SPECIES`, with `--pet=ID` for a pet of your
 | | `level_xp`, `next_level_xp` | The totals at which this level started and the next one starts |
 | | `rose` | `true` if this message brings a higher level than every one before it in this stream, also if it skips some. The first message is never a rise. A message about more XP in the same level says `false`, which does not end the moment. The reader decides how long that lasts. |
 
-The first `level` comes before the first `state`. Its number fields have the names that `buddy level --json` uses.
+The first `level`, and before it `buddy` if there is one, come before the first `state`. Its number fields have the names that `buddy level --json` uses.
 
-Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`, its text from complete to shortest. A reader skips types it does not know and refuses another `v`.
+Each bottle has `urgent`, `at` in milliseconds since the Unix epoch, and `lines`, its text from complete to shortest. A reader skips types it does not know and refuses another `v`. So a mod from before `buddy` ignores that line and says `Buddy`. It always asks for a species, by default `sprout`, and so never shows the hatched one.
+
+Without `--species`, the frames show the species of the hatched Buddy. A hatch that arrives while the stream runs, as with a [sync](sync.md#syncing-by-itself), changes the name and the frames at the next look at the logs, within about 0.4 seconds. The mod checks the name again: it removes control characters and those that turn the direction of text, and keeps at most 32 characters.
 
 ### What the mod reads
 

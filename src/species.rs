@@ -5,11 +5,12 @@ use clap::ValueEnum;
 type Rgb = [f32; 3];
 
 /// One species for each of the five elements.
-#[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, ValueEnum)]
 pub enum Species {
     /// Metal: a little bell with a golden ring
     Glint,
     /// Wood: a seedling with a leaf
+    #[default]
     Sprout,
     /// Water: a droplet with a curl
     Ripple,
