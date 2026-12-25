@@ -1,6 +1,7 @@
 //! Runs the real binary to check `buddy watch` in a terminal and in pipes, and `buddy open`.
 #![cfg(unix)]
 
+mod rex_home;
 mod terminal;
 
 use std::fs::{self, File, OpenOptions};
@@ -17,6 +18,7 @@ use rustix::termios::{LocalModes, tcgetattr};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
+use rex_home::{REX_IN_HOME, move_rex_home};
 use terminal::{LIMIT, read_in_background, spawn, wait, wait_for};
 
 #[test]
@@ -185,6 +187,7 @@ fn spawn_watch(home: &Path, path: &Path, controlling: bool) -> (Child, File, Fil
     command
         .arg("watch")
         .env("BUDDY_HOME", home)
+        .env("HOME", home)
         .env("PATH", path);
     spawn(command, controlling)
 }
@@ -251,6 +254,7 @@ impl Desk {
             .arg("open")
             .args(args)
             .env("BUDDY_HOME", self.path("home"))
+            .env("HOME", self.path("home"))
             .env("PATH", self.path("bin"))
             .stdin(Stdio::null());
         command
@@ -720,6 +724,27 @@ fn open_says_the_jump_failed_when_rex_names_no_session_to_select() {
     assert_eq!(answer["jump"], "failed");
     // The focus within the session and the question, but nothing made from the answer.
     assert_eq!(desk.calls().len(), 2);
+}
+
+#[test]
+fn open_finds_rex_where_it_keeps_its_command() {
+    let desk = Desk::new(OWN, &rex_pane(BLOCK));
+    desk.stub("rex", &answer());
+    move_rex_home(&desk.path("bin/rex"), &desk.path("home"));
+    let found = desk.answer(&[]);
+    assert_eq!(found["jump"], "done");
+    assert_eq!(found["terminal"], "rex");
+    assert_eq!(desk.calls().len(), 3);
+
+    // Without it, only the file that cannot be started is left, then nothing. The session still waits.
+    fs::remove_file(desk.path("home").join(REX_IN_HOME)).unwrap();
+    for _ in 0..2 {
+        let missing = desk.answer(&[]);
+        assert_eq!(missing["jump"], "failed");
+        assert_eq!(missing["terminal"], "rex");
+        let _ = fs::remove_file(desk.path("bin/rex"));
+    }
+    assert_eq!(desk.calls().len(), 3);
 }
 
 #[test]

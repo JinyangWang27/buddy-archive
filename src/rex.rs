@@ -2,7 +2,9 @@
 //!
 //! What Rex prints is checked before it is used, and nothing but an ID becomes an argument.
 
+use std::env;
 use std::ffi::{OsStr, OsString};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
 use std::time::Instant;
@@ -10,12 +12,23 @@ use std::time::Instant;
 use serde_json::Value;
 
 use crate::pane::{PATIENCE, Pane, has_id, outcome};
+use crate::program::find;
 use crate::strip::{ARGS, Around, Block, LABEL, LARGEST_SHARE, Launch, ROWS, Terminal};
 
 /// How Rex says that there is no such block.
 const NOT_FOUND: i32 = 3;
 /// The strip's share of a block whose height is unknown, in percent.
 const USUAL_SHARE: u64 = 20;
+
+/// Where Rex keeps its command, below the user's home. Only its own terminals have that directory on the
+/// `PATH`. On a Mac, Rex points `Current` to another version when it updates. Elsewhere, this is where its
+/// install script puts it for a single user.
+const IN_HOME: &str = if cfg!(target_os = "macos") {
+    "Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/\
+     Rex Server.app/Contents/MacOS/rex"
+} else {
+    ".local/bin/rex"
+};
 
 /// One block and the server that holds it, for a few commands in a row.
 pub struct Rex<'a> {
@@ -54,7 +67,7 @@ impl<'a> Rex<'a> {
         &self,
         args: impl IntoIterator<Item = S>,
     ) -> Result<Vec<u8>, Option<i32>> {
-        let mut command = Command::new("rex");
+        let mut command = Command::new(find("rex", known_place()));
         if let Some(server) = self.server {
             command.args(["-S", server]);
         }
@@ -193,6 +206,15 @@ impl Terminal for Rex<'_> {
     }
 }
 
+fn known_place() -> Option<PathBuf> {
+    known_place_in(env::home_dir()?)
+}
+
+/// A relative home would let the folder Buddy was started in choose what runs.
+fn known_place_in(home: PathBuf) -> Option<PathBuf> {
+    home.is_absolute().then(|| home.join(IN_HOME))
+}
+
 /// The strip's part of a block with this many rows, in percent.
 fn share(rows: Option<u64>) -> u64 {
     rows.filter(|&rows| rows > 0)
@@ -211,5 +233,16 @@ mod tests {
         }
         assert_eq!(share(None), USUAL_SHARE);
         assert_eq!(share(Some(0)), USUAL_SHARE);
+    }
+
+    #[test]
+    fn only_an_absolute_home_names_the_known_place() {
+        assert_eq!(
+            known_place_in("/home/pat".into()),
+            Some(PathBuf::from("/home/pat").join(IN_HOME))
+        );
+        for relative in ["", ".", "home/pat", "../pat"] {
+            assert_eq!(known_place_in(relative.into()), None, "{relative:?}");
+        }
     }
 }

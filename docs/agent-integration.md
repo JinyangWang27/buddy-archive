@@ -170,7 +170,8 @@ Tried by hand in a live cmux 0.65.2:
 
 Not tried in cmux: a surface in another window or in a minimized one, a surface that was moved, password mode, `cmux claude-teams` and `cmux ssh`.
 
-- `rex` or `tmux` must be on the `PATH` of `buddy watch`, or of Claude Code for the mod.
+- `tmux` must be on the `PATH` of `buddy watch`, or of Claude Code for the mod.
+- For Rex, Buddy runs `rex` from the `PATH`, else the one below your home directory that Rex keeps there: on macOS `~/Library/Application Support/com.superlogical.rex/RexServer/Versions/Current/Rex Server.app/Contents/MacOS/rex`, elsewhere `~/.local/bin/rex`, where [its install script](https://www.superlogical.com/rex/docs/linux/installation) puts it with `--user`. On macOS, Rex puts its command on the `PATH` of its own terminals only. Buddy does not use `REX_BIN_DIR`, and no recorded pane decides which program runs. A file on the `PATH` counts only if you may start it, and the one below the home directory only if that directory is an absolute path.
 - Rex refuses `session.select` unless Remote Control is on in the app's settings. It is off by default. It also needs exactly one connected app, or `REX_CLIENT` to name one. Otherwise the pane has the focus in its session, but the app may keep showing another session.
 - tmux can only switch a terminal that is attached to the same server. With several attached, tmux chooses one. If tmux runs inside Rex, the Rex pane around it does not get the focus.
 - For cmux, Buddy runs `cmux` from the `PATH`, else `/Applications/cmux.app/Contents/Resources/bin/cmux`. cmux puts its command on the `PATH` of its own terminals only.
@@ -409,7 +410,7 @@ cmux --socket SOCKET resize-pane --pane PANE_ABOVE --workspace WORKSPACE -D --am
 - Interrupting a turn in Codex counts as the end of the session. The strip then closes after ten seconds, and the next prompt opens it again.
 - An agent that was killed reports no end. The strip stays until its pane closes, or for 12 hours.
 - Sessions in tmux inside Rex or cmux open no strip.
-- `rex` must be on the `PATH` of the agent. `cmux` is found [as for the jump](#jump-to-the-pane).
+- `rex` and `cmux` are found [as for the jump](#jump-to-the-pane), so neither has to be on the `PATH` of the agent.
 - While a pane is zoomed, a new strip stays hidden behind it.
 - For about three seconds after `buddy strip on`, closing a strip that was already open may not count, and the next event opens it again. Close it once more.
 - If Rex restarts and brings back a window under its old ID but without the strip, that counts as closed by you.
