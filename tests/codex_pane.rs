@@ -165,9 +165,13 @@ esac"#,
         self.hook("codex", "Stop", &[]);
     }
 
+    /// The panes on record, without the searches that found none.
     fn panes(&self) -> Value {
         let panes = fs::read_to_string(self.path("home/panes.json"));
-        panes.map_or(json!([]), |panes| serde_json::from_str(&panes).unwrap())
+        let mut panes: Vec<Value> =
+            panes.map_or(Vec::new(), |panes| serde_json::from_str(&panes).unwrap());
+        panes.retain(|place| place.get("search").is_none());
+        panes.into()
     }
 
     fn events(&self) -> usize {
@@ -338,6 +342,36 @@ fn the_event_is_written_before_the_search() {
     assert_eq!(device.panes(), inferred(1));
     let seen = fs::read_to_string(device.path("seen")).unwrap();
     assert!(seen.ends_with("}\n") && seen.contains("finished"), "{seen}");
+}
+
+#[test]
+fn a_folder_that_cannot_be_resolved_gives_no_pane() {
+    let mut device = Device::new();
+    device.codex(1, "here");
+    device.codex(2, "gone");
+    device.stop();
+    assert_eq!(device.panes(), json!([]));
+    assert_eq!(device.events(), 1);
+}
+
+#[test]
+fn a_session_that_ends_during_the_search_gets_no_pane_and_no_strip() {
+    let mut device = Device::new();
+    device.codex(1, "here");
+    device.script("rex", "echo \"$*\" >> calls; exit 1");
+    let on = device.buddy().args(["strip", "on"]).output().unwrap();
+    assert!(on.status.success());
+    let end = json!({"session_id": SESSION, "cwd": "/", "hook_event_name": "SessionEnd"});
+    let buddy = env!("CARGO_BIN_EXE_buddy");
+    let script = format!("echo '{end}' | '{buddy}' hook codex; exec /bin/cat folders");
+    device.script("lsof", &script);
+    device.stop();
+    assert_eq!(device.events(), 2);
+    let panes = fs::read_to_string(device.path("home/panes.json")).unwrap();
+    assert_eq!(panes, "[]");
+    // A strip would ask Rex within a moment.
+    thread::sleep(Duration::from_millis(300));
+    assert!(!device.path("calls").exists());
 }
 
 #[test]

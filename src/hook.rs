@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::codex::Processes;
+use crate::codex::{self, Processes};
 use crate::events::{Event, Kind, SCHEMA, work_is_news};
 use crate::pane::Pane;
 use crate::store::{self, Store};
@@ -134,29 +134,42 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
         // the terminal that happened to start it.
         Host::Codex => processes.insert(Processes::look()).host_has_terminal(),
     });
-    let recorded = store.record_pane(host.name(), &payload.session_id, pane.clone());
+    let (name, session) = (host.name(), &payload.session_id);
     let is_over = kind == Kind::Ended;
+    let search = match (host, &pane, &payload.cwd) {
+        (Host::Codex, None, Some(cwd)) if !is_over => Some((store::new_id(), cwd)),
+        _ => None,
+    };
+    let recorded = match &search {
+        Some((id, _)) => store.begin_search(name, session, id),
+        None => store.record_pane(name, session, pane.clone()),
+    };
     store.append(&Event {
         schema: SCHEMA,
         id: store::new_id(),
         device_label: store.device_name(&device),
         device,
         at: now,
-        host: host.name().into(),
+        host: name.into(),
         project: payload.project(),
-        session: payload.session_id.clone(),
+        session: session.clone(),
         kind,
     })?;
     sync::request(&store);
-    recorded?;
+    // Again, because an older hook of this session may have begun its search right before the event. An
+    // ended session must not get a pane back.
+    let forgotten = if is_over && pane.is_none() {
+        store.record_pane(name, session, None)
+    } else {
+        Ok(())
+    };
+    recorded.and(forgotten)?;
     // After the event, which must not wait for this. Until it is done, no pane is on record.
-    if let (Host::Codex, None, false, Some(cwd)) = (host, &pane, is_over, &payload.cwd) {
-        pane = processes
-            .unwrap_or_else(Processes::look)
-            .pane_in(Path::new(cwd));
-        if let Some(pane) = &pane {
-            store.record_inferred_pane(host.name(), &payload.session_id, pane.clone())?;
-        }
+    if let Some((id, cwd)) = search
+        && let Some(found) = codex::pane_in(Path::new(cwd), processes)
+        && store.end_search(name, session, &id, found.clone())?
+    {
+        pane = Some(found);
     }
     // A strip that does not find the session on record would close again.
     if let Some(pane) = pane.filter(|_| !is_over) {

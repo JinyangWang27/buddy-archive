@@ -139,7 +139,7 @@ With each event it records, the hook also notes the terminal pane it runs in. It
 
 Elsewhere, or when a value does not have the expected shape, nothing is recorded and an older entry of the session is removed. A pane that cannot be recorded never costs the event. Codex sessions have [a condition of their own](#the-pane-of-a-codex-session).
 
-The record is `panes.json` in the [data directory](architecture.md#data-directory), outside `events/`, and **never syncs**. It keeps the 200 sessions with the latest events. A pane that was [found by the folder of a Codex session](#the-pane-of-a-codex-session) has the field `inferred`. Older versions ignore it and use the pane like any other. If an older hook rewrites the file, the field is gone until the session's next event.
+The record is `panes.json` in the [data directory](architecture.md#data-directory), outside `events/`, and **never syncs**. It keeps the 200 sessions with the latest events. A pane that was [found by the folder of a Codex session](#the-pane-of-a-codex-session) has the field `inferred`. Older versions ignore it and use the pane like any other. If an older hook rewrites the file, the field is gone until the session's next event. While Buddy looks for such a pane, and after it found none, the session's entry holds only an ID named `search`. Older versions skip that entry.
 
 Opening a bottle looks up its host and session ID there, but only if the bottle's device is this one. Files in `events/` may come from other devices, so nothing in them becomes a command, an argument or a path. They can only select a pane this device recorded itself. Its shape is checked again before use, and the commands run without a shell:
 
@@ -225,7 +225,7 @@ Both take a UUID and nothing else. They are only compared with what the logs hol
 
 Codex runs `buddy hook codex` in the same way, and the same rules hold: at most one event per payload, nothing on stdout, always exit 0. Its sessions appear among the bottles as `codex · project · device`. Codex has no way to draw in its own interface, so nothing is shown there. The [strip](#the-strip) shows the pet beside it.
 
-The events and fields follow the [Codex hooks page](https://learn.chatgpt.com/docs/hooks), read in December 2026, and the source of Codex 0.179.0. In the source of 0.180.0, nothing about hooks that Buddy relies on is different. **Tried live** with Codex CLI 0.180.0 on macOS on 2026-12-24: after the hooks were trusted, `working`, `finished` and, a minute after `/quit`, `ended` were recorded. The other events have not been seen live yet.
+The events and fields follow the [Codex hooks page](https://learn.chatgpt.com/docs/hooks), read in December 2026, and the source of Codex 0.179.0. In the source of 0.180.0, nothing about hooks that Buddy relies on is different. **Tried live** with Codex CLI 0.180.0 on macOS on 2026-12-24: after the hooks were trusted, `working`, `finished` and, a minute after `/quit`, `ended` were recorded. The other events have not been seen live yet. A session in the shared server got the right pane in Rex, marked as inferred. `buddy open` selected its tab, but answered `failed`, because Remote Control was off and Rex refused [the last step](#jump-to-the-pane), as for any Rex pane. [The strip](#known-limits-of-the-strip) did not open by itself.
 
 | Hook event | Recorded as | Notes |
 | --- | --- | --- |
@@ -313,7 +313,7 @@ So the hook asks `ps` whether the process that started it has a terminal. If it 
 
 The server has no terminal, and nothing in the payload leads to one. **Then the pane is that of the one Codex process in the session's folder.** Buddy looks at your own processes that are called `codex`, have a terminal and are not the server. If exactly one of them has the `cwd` of the payload as its working directory, its pane is recorded and marked as `inferred`. The strip and the jump use it like any other. `buddy open` then says `"inferred": true`.
 
-With none or several in the folder, or with anything in doubt, no pane is recorded, and opening the bottle only shows the text. This is what to expect:
+With none or several in the folder, or with anything in doubt, for example a Codex process whose folder cannot be resolved, no pane is recorded, and opening the bottle only shows the text. This is what to expect:
 
 - **Two sessions in one folder get no pane**, neither of them, from the next event on. A session keeps the pane it already has until its own next event.
 - With `codex -C DIR`, or if the session changes its folder, the process stays in the folder it was started in. So no pane is found, or that of another session which runs alone in that folder.
@@ -326,7 +326,9 @@ How Buddy looks:
 - Of the environment of the one process that was found, only the variables in [this table](#jump-to-the-pane) and `TERM_PROGRAM` are taken. Everything else is dropped at once. It is never stored, logged or shown.
 - `ps` on macOS writes the arguments and the environment into one line, joined by spaces. Buddy takes off the arguments, which it asks for separately. A variable counts only if its name starts exactly one word, and its value ends before the next word that looks like `NAME=`. If a name occurs twice, if another word with a `=` follows the value, or if the value holds a backslash, which `ps` uses for characters it cannot show, there is no pane.
 - With more than eight Codex processes in terminals, none is looked at.
-- **The event is written first and never waits for this.** Before it, an older pane of the session is removed. The search takes about 0.15 seconds, and at most one second. A view that opens the bottle in between shows only the text. The search is left out when the session ends.
+- **The event is written first and never waits for this.** Before it, an older pane of the session is removed. The search usually takes about 0.15 seconds. A view that opens the bottle in between shows only the text. The search is left out when the session ends.
+- **After one second, the hook goes on without a pane**, whatever the search is waiting for, for example a folder on a network drive that does not answer. The search runs on a thread that only reads, and ends with the hook.
+- **A later hook of the same session wins.** Each search has an ID on record, and its result counts only if that ID is still there. So a slow search cannot bring back the pane of a session that has ended or moved meanwhile, and opens no strip for it.
 
 ### Known limits of Codex
 
@@ -372,11 +374,11 @@ A strip is recognized by its label or by its block ID in `strips.json`, so you m
 ### Known limits of the strip
 
 - Tried once in a live Rex 1.0.1, in a tab in the background: a strip opened without taking the focus, a second session in the window opened no second one, it closed 13 seconds after the sessions ended, came back with a new prompt, and closed with `buddy strip off`. A tab in the background has no layout, so how the strip looks at its real size has not been judged. Closing it by hand and a restart of the Rex server have not been tried.
-- For a Codex session in the shared background server, the strip opens beside [the one Codex process in its folder](#the-pane-of-a-codex-session). With two in one folder, it opens none and keeps none open. Not tried live yet.
+- For a Codex session in the shared background server, the strip opens beside [the one Codex process in its folder](#the-pane-of-a-codex-session). With two in one folder, it opens none and keeps none open. Tried live with Codex CLI 0.180.0 in Rex: it did not open by itself, because the server's `PATH` has no `rex`. Started by hand with the same variables, it opened in the right tab.
 - Interrupting a turn in Codex counts as the end of the session. The strip then closes after ten seconds, and the next prompt opens it again.
 - An agent that was killed reports no end. The strip stays until its pane closes, or for 12 hours.
 - Sessions in tmux inside Rex open no strip.
-- `rex` must be on the `PATH` of the agent.
+- `rex` must be on the `PATH` of the agent. **The shared server of Codex usually lacks it**, because Rex adds its folder only inside its own terminals. Then no strip opens for its sessions.
 - While a pane is zoomed, a new strip stays hidden behind it.
 - For about three seconds after `buddy strip on`, closing a strip that was already open may not count, and the next event opens it again. Close it once more.
 - If Rex restarts and brings back a window under its old ID but without the strip, that counts as closed by you.

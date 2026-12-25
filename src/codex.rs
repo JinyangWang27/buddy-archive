@@ -6,15 +6,19 @@
 //! is exactly one. This is a guess, and the record says so.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::pane::Pane;
 
 /// How long the list of processes may take.
 const GLANCE: Duration = Duration::from_millis(500);
-/// How long everything here may take together. Some hooks of Codex are stopped after three seconds.
-const PATIENCE: Duration = Duration::from_secs(1);
+/// How long a search may take. Some hooks of Codex are stopped after three seconds.
+const PATIENCE: Duration = Duration::from_millis(900);
+/// How long after that the hook goes on without an answer.
+const LAST_MOMENT: Duration = Duration::from_millis(100);
 /// With more Codex processes than this, none is looked at.
 const MOST: usize = 8;
 /// The name of the program, and the command that makes it a server.
@@ -43,9 +47,8 @@ impl Processes {
         self.host_terminal().is_some_and(is_terminal)
     }
 
-    /// The pane of the one Codex process with a terminal in this directory. `None` if there are several,
-    /// if anything about them is in doubt, or if Codex has a terminal itself and needs no guess.
-    pub fn pane_in(&self, folder: &Path) -> Option<Pane> {
+    /// Blocks for as long as the file system does, so only `pane_in` calls it.
+    fn search(&self, folder: &Path) -> Option<Pane> {
         if is_terminal(self.host_terminal()?) {
             return None;
         }
@@ -53,18 +56,11 @@ impl Processes {
         if candidates.is_empty() || candidates.len() > MOST {
             return None;
         }
-        let folder = fs::canonicalize(folder).ok()?;
-        let mut found = None;
-        for (pid, its_folder) in system::folders(&candidates, self.deadline)? {
-            if fs::canonicalize(its_folder).ok().as_ref() != Some(&folder) {
-                continue;
-            }
-            let arguments = system::arguments(pid, self.deadline)?;
-            if !is_server(&arguments)? && found.replace(pid).is_some() {
-                return None;
-            }
-        }
-        let variables = system::variables(found?, self.deadline)?;
+        let folder = resolve(folder)?;
+        let folders = system::folders(&candidates, self.deadline)?;
+        let is_server = |pid| is_server(&system::arguments(pid, self.deadline)?);
+        let pid = only_one_in(&folder, &folders, self.deadline, resolve, is_server)?;
+        let variables = system::variables(pid, self.deadline)?;
         Pane::from_vars(|wanted| {
             let (_, value) = variables.iter().find(|(name, _)| *name == wanted)?;
             Some(value.clone())
@@ -74,6 +70,66 @@ impl Processes {
     fn host_terminal(&self) -> Option<&str> {
         terminal_of_parent(self.table.as_deref()?, system::group()?)
     }
+}
+
+/// The pane of the one Codex process with a terminal in this directory. `None` if there are several, if
+/// anything about them is in doubt, or if Codex has a terminal itself and needs no guess.
+///
+/// Returns within `PATIENCE`, counted from an earlier look if there was one. Reading a directory on a
+/// dead network drive can take forever, and nothing can stop that. So the search runs on a thread of its
+/// own, which only reads. If it is stuck, it is left behind and ends with this process.
+pub fn pane_in(folder: &Path, processes: Option<Processes>) -> Option<Pane> {
+    let deadline = processes
+        .as_ref()
+        .map_or_else(|| Instant::now() + PATIENCE, |known| known.deadline);
+    let folder = folder.to_path_buf();
+    // The search gives up a little earlier, to stop a program that still runs.
+    within(deadline + LAST_MOMENT, move || {
+        let processes = processes.unwrap_or_else(Processes::look);
+        processes.search(&folder)
+    })?
+}
+
+/// Does this on another thread, and returns without an answer if there is none in time.
+fn within<T: Send + 'static>(
+    deadline: Instant,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = mpsc::channel();
+    thread::Builder::new()
+        // Nobody may be waiting any more.
+        .spawn(move || sender.send(work()))
+        .ok()?;
+    let left = deadline.saturating_duration_since(Instant::now());
+    receiver.recv_timeout(left).ok()
+}
+
+/// The directory behind every link. A path that is not absolute would depend on where the hook runs.
+fn resolve(folder: &Path) -> Option<PathBuf> {
+    folder
+        .is_absolute()
+        .then(|| fs::canonicalize(folder).ok())?
+}
+
+/// The one process in this directory that is no server. One whose directory cannot be resolved could be
+/// in the same, so then there is no answer.
+fn only_one_in(
+    folder: &Path,
+    folders: &[(i32, PathBuf)],
+    deadline: Instant,
+    resolve: impl Fn(&Path) -> Option<PathBuf>,
+    is_server: impl Fn(i32) -> Option<bool>,
+) -> Option<i32> {
+    let mut found = None;
+    for (pid, its_folder) in folders {
+        if Instant::now() >= deadline {
+            return None;
+        }
+        if resolve(its_folder)? == folder && !is_server(*pid)? && found.replace(*pid).is_some() {
+            return None;
+        }
+    }
+    found
 }
 
 /// Without a terminal, the column holds `?`, `??` or `-`.
@@ -465,6 +521,68 @@ mod tests {
         for broken in ["", "garbage", "30", "30 20 ttys002", "30 x ttys002"] {
             assert_eq!(has_terminal(broken), None, "{broken}");
         }
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(60)
+    }
+
+    #[test]
+    fn a_folder_that_cannot_be_resolved_leaves_no_answer() {
+        let here = Path::new("/here");
+        let resolve = |path: &Path| match path.to_str()? {
+            "/link" => Some("/here".into()),
+            "/gone" => None,
+            _ => Some(path.into()),
+        };
+        // Process 9 is the server, and nothing is known about 8.
+        let is_server = |pid| (pid != 8).then_some(pid == 9);
+        for (folders, expected) in [
+            (&[(1, "/link"), (2, "/there")][..], Some(1)),
+            (&[(1, "/here"), (9, "/here"), (8, "/there")], Some(1)),
+            (&[(1, "/here"), (2, "/gone")], None),
+            (&[(2, "/gone"), (1, "/here")], None),
+            (&[(1, "/here"), (8, "/here")], None),
+            (&[(1, "/here"), (2, "/link")], None),
+            (&[(2, "/there")], None),
+        ] {
+            let folders: Vec<(i32, PathBuf)> = folders
+                .iter()
+                .map(|(pid, path)| (*pid, path.into()))
+                .collect();
+            let found = only_one_in(here, &folders, soon(), resolve, is_server);
+            assert_eq!(found, expected, "{folders:?}");
+            let late = only_one_in(here, &folders, Instant::now(), resolve, is_server);
+            assert_eq!(late, None, "{folders:?}");
+        }
+    }
+
+    #[test]
+    fn only_an_absolute_path_that_exists_is_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(resolve(dir.path()).is_some());
+        assert_eq!(resolve(&dir.path().join("gone")), None);
+        assert_eq!(resolve(Path::new(".")), None);
+    }
+
+    #[test]
+    fn a_file_system_that_hangs_does_not_hold_up_the_hook() {
+        let start = Instant::now();
+        let (_release, stuck) = mpsc::channel::<()>();
+        let found = within(start + Duration::from_millis(50), move || {
+            let folders = [(1, PathBuf::from("/dead")), (2, "/here".into())];
+            // Returns only once the test is over.
+            let resolve = |path: &Path| {
+                let _ = stuck.recv();
+                Some(path.into())
+            };
+            only_one_in(Path::new("/here"), &folders, soon(), resolve, |_| {
+                Some(false)
+            })
+        });
+        assert_eq!(found, None);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        assert_eq!(within(soon(), || 1), Some(1));
     }
 
     #[test]
