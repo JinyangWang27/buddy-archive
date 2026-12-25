@@ -521,12 +521,16 @@ mod tests {
     use tempfile::tempdir;
 
     fn record(watch: &Watch, session: usize, kind: Kind) {
+        record_at(watch, session, kind, store::now());
+    }
+
+    fn record_at(watch: &Watch, session: usize, kind: Kind, at: u64) {
         let event = Event {
             schema: SCHEMA,
             id: store::new_id(),
             device: "a".into(),
             device_label: "test".into(),
-            at: store::now(),
+            at,
             host: "claude".into(),
             session: session.to_string(),
             project: "buddy".into(),
@@ -634,13 +638,16 @@ mod tests {
     fn the_castle_is_gone_at_midnight_without_any_news() {
         let dir = tempdir().unwrap();
         let mut watch = Watch::new(Some(Store::at(dir.path().join("home"))));
+        // Whenever this runs, the last moment of one day.
+        const DAY: u64 = 24 * 60 * 60_000;
+        let now = 20_000 * DAY - 1;
         for session in 0..9 {
-            record(&watch, session, Kind::Finished);
+            record_at(&watch, session, Kind::Finished, now);
         }
-        watch.clock.days = Days::utc(store::now());
+        watch.clock.days = Days::utc(now);
         let today = look(&mut watch, 0.0).journal;
         assert_eq!((today.castle(), today.shells()), (3, [None; 7]));
-        watch.clock.days = Days::utc(store::now() + 24 * 60 * 60_000);
+        watch.clock.days = Days::utc(now + 1);
         let next = look(&mut watch, 1.0).journal;
         assert_eq!(next.castle(), 0);
         assert_eq!(next.shells()[6], Some(Shell::Scallop));

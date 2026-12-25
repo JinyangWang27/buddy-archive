@@ -144,8 +144,9 @@ The sandcastle is the work of today, and the shells are the seven days before, w
 | Pane | What it shows |
 | --- | --- |
 | From 80 columns and 24 rows | The castle at the right end of the sand, and the shells in one row to the left of it. Yesterday is beside the castle, the oldest day furthest left. |
-| Smaller, and the strip | Neither. There is no free sand, and small panes stay quiet. |
+| Below 80 columns or 24 rows, which a strip normally is | Neither. There is no free sand, and small panes stay quiet. |
 
+- Only the size of the pane decides, as for the rest of the beach. A strip that you make large enough shows the journal, too.
 - Both lie below the highest wave and the bottles, and leave out the room for a pet of your own. So nothing covers them and they cover nothing.
 - Seven shells are wider than the sand between the Buddy and the castle at 80 columns. There the row goes on beyond the Buddy, with the two oldest days at the left edge. In tall panes it passes in front of its feet.
 - Each day has its own place, so a day without work is a gap.

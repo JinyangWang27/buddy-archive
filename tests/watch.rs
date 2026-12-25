@@ -348,6 +348,41 @@ fn a_strip_shows_a_nap_until_something_happens() {
 }
 
 #[test]
+fn the_size_decides_about_the_journal_and_not_the_strip() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    // It is on, or the strip would leave at once.
+    let on = Command::new(env!("CARGO_BIN_EXE_buddy"))
+        .args(["strip", "on"])
+        .env("BUDDY_HOME", home)
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    assert!(on.status.success());
+    // A big day in the middle of the week, whichever day it is by the time the view looks.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let at = now.as_millis() as u64 - 4 * 24 * 60 * 60_000;
+    let turn = |n| {
+        json!({
+            "v": 1, "id": format!("e{n}"), "device": "elsewhere", "device_label": "desk", "at": at,
+            "host": "claude", "session": format!("s{n}"), "project": "p", "kind": "finished",
+        })
+    };
+    let log: String = (0..25).map(|n| format!("{}\n", turn(n))).collect();
+    fs::create_dir_all(home.join("events")).unwrap();
+    fs::write(home.join("events/elsewhere.jsonl"), log).unwrap();
+    // The orange of a starfish at noon, and as a quiet pane would soften the scenery.
+    let starfish = ["2;236;112;40", "2;177;94;45"];
+    for (size, is_shown) in [((80, 24), true), ((80, 23), false), ((80, 8), false)] {
+        for args in [&[][..], &["--strip"]] {
+            let seen = all_output(home, args, size);
+            let is_there = starfish.iter().any(|color| seen.contains(color));
+            assert_eq!(is_there, is_shown, "{args:?} {size:?}");
+        }
+    }
+}
+
+#[test]
 fn the_beach_has_the_time_of_day_of_this_device_and_noon_without_a_zone() {
     let home = tempdir().unwrap();
     let home = home.path();
