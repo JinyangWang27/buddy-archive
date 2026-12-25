@@ -25,7 +25,7 @@ const LONGEST_SHEET: u64 = 32 * 1024 * 1024;
 const LONGEST_ID: usize = 64;
 
 /// A pixel with less alpha counts as empty.
-const VISIBLE: u8 = 16;
+pub const VISIBLE: u8 = 16;
 /// A frame with fewer visible pixels is empty. Image tools leave specks behind.
 const SPECKS: usize = 64;
 
@@ -429,6 +429,21 @@ mod tests {
                     assert!(apart <= pet.height / NAP_SCALE, "{apart}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_translucent_pet_gets_its_letters_too() {
+        for alpha in [VISIBLE, 127] {
+            let mut sheet = sheet(&[1; 9]);
+            for pixel in sheet.as_chunks_mut::<4>().0 {
+                pixel[3] = pixel[3].min(alpha);
+            }
+            let mut pet = cut(&sheet).unwrap();
+            let still = pet.pictures[0].clone();
+            pet.add_naps();
+            let nap = &pet.pictures[pet.picture(Mood::Napping, Duration::ZERO)];
+            assert_ne!(*nap, still, "alpha {alpha}");
         }
     }
 

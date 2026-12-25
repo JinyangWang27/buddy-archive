@@ -1,11 +1,13 @@
 //! The "z"s that rise from a Buddy that naps, drawn in pixels like everything else.
 
+use crate::pet::VISIBLE;
+
 /// How long each step of their way up lasts, in milliseconds.
 pub const STEP: u64 = 1500;
 /// In the first two steps both stand there, which is also what a still picture shows. In the last one, a new
 /// small one is alone.
 pub const STEPS: usize = 3;
-/// How opaque a pixel of a pet is to count as filled.
+/// How opaque a pixel of a pet is to count as filled, unless most of the pet is fainter.
 const SOLID: u8 = 128;
 
 /// How many pixels of a letter all of them may move away from the head to find room. Farther than that, one
@@ -226,8 +228,17 @@ pub fn beside_head(
     room: Room,
 ) -> Option<Place> {
     let scale = scale.max(1) as i32;
+    // A translucent pet has a head as well. What the loader accepts can get still fainter when it is scaled.
+    let count = |least: u8| alpha.iter().filter(|&&a| a >= least).count();
+    let least = if count(SOLID) * 4 > count(VISIBLE) {
+        SOLID
+    } else if count(VISIBLE) > 0 {
+        VISIBLE
+    } else {
+        1
+    };
     let opaque = Counts::new((width as i32, height as i32), |x, y| {
-        alpha[y as usize * width + x as usize] >= SOLID
+        alpha[y as usize * width + x as usize] >= least
     });
     let head = head(&opaque)?;
     // Both sides of the head, each at the point that is farthest up and out. Height counts double, so that
@@ -406,6 +417,23 @@ pub mod tests {
         let [left, top, right, _] = HEAD.map(|v| v as i32);
         let corner = if place.is_left { left - 1 } else { right };
         assert_eq!((place.x, place.y), (corner, top));
+    }
+
+    #[test]
+    fn a_faint_pet_has_its_head_at_the_same_place() {
+        let alpha: Vec<u8> = dragon().iter().map(|p| p[3]).collect();
+        let solid = place(&alpha, (192, 208), 7);
+        for faint in [127, VISIBLE, 1] {
+            let mut alpha: Vec<u8> = alpha.iter().map(|&a| a.min(faint)).collect();
+            assert_eq!(place(&alpha, (192, 208), 7), solid, "alpha {faint}");
+            // A few solid pixels, such as eyes, are not the head.
+            for x in 85..89 {
+                alpha[90 * 192 + x] = 255;
+            }
+            if faint >= VISIBLE {
+                assert_eq!(place(&alpha, (192, 208), 7), solid, "eyes in {faint}");
+            }
+        }
     }
 
     #[test]

@@ -284,7 +284,9 @@ impl State {
 
     /// Whether nothing is happening: no session waits or works, and the last event is long ago. Bottles
     /// may lie there. Before the first event there is nothing to rest from. One that is just as far ahead
-    /// of the clock does not count either, or a wrong date would keep the Buddy awake until then.
+    /// of the clock does not end the quiet either, or a wrong date would keep the Buddy awake until then.
+    /// That is only about the quiet time. A session that the views count as waiting or working keeps it
+    /// awake, also one from a device whose clock is ahead, because the pet must agree with what they say.
     pub fn is_napping(&self, now: u64) -> bool {
         let recent = now.saturating_sub(NAP_AFTER - 1)..now.saturating_add(NAP_AFTER);
         !self.times.is_empty()
@@ -406,6 +408,22 @@ mod tests {
         // A clock that is far ahead does not keep it awake until then.
         let ahead = at("t", later + EXPIRY, Kind::Finished);
         assert!(naps(vec![at("s", NOW, Kind::Finished), ahead], later));
+    }
+
+    #[test]
+    fn a_session_from_a_clock_that_is_ahead_counts_in_the_views_and_keeps_it_awake() {
+        for ahead in [NAP_AFTER, 24 * 60 * MINUTE] {
+            for (kind, waiting, working) in [(Kind::Working, 0, 1), (Kind::NeedsYou, 1, 0)] {
+                let old = event("a", "s", "1", NOW - NAP_AFTER, Kind::Finished);
+                let state = fold(vec![old, event("b", "t", "2", NOW + ahead, kind.clone())]);
+                // The band, the boats and the pet.
+                assert_eq!(state.waiting(NOW).len(), waiting, "{kind:?}");
+                assert_eq!(state.working(NOW), working, "{kind:?}");
+                assert_eq!(state.at_work(NOW).count(), working, "{kind:?}");
+                assert_eq!(state.needs_you(NOW), waiting > 0, "{kind:?}");
+                assert!(!state.is_napping(NOW), "{kind:?}");
+            }
+        }
     }
 
     fn ids(state: &State, now: u64) -> Vec<&str> {

@@ -1121,6 +1121,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_translucent_pet_of_the_users_own_gets_its_letters_in_every_size() {
+        for (w, h) in [(80, 8), (40, 8), (60, 10), (80, 24), (100, 44)] {
+            for alpha in [127, 16] {
+                let mut faint = nap::tests::dragon();
+                for pixel in &mut faint {
+                    pixel[3] = pixel[3].min(alpha);
+                }
+                let size = room(Rect::new(0, 0, w, h));
+                let picture = shrunk(&faint, (192, 208), size);
+                let nap = own_frame(&picture, w, h, &napping_scene());
+                // The small one at least.
+                assert!(find(&nap, NAP_DARK).len() >= 10, "{w}x{h}, alpha {alpha}");
+            }
+        }
+    }
+
     fn drawn_area(w: u16, h: u16) -> Rect {
         drawn(Rect::new(0, 0, w, h))
     }
