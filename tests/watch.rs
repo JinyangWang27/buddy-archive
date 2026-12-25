@@ -1,13 +1,13 @@
 //! Runs the real binary to check `buddy watch` in a terminal and in pipes, and `buddy open`.
 #![cfg(unix)]
 
+mod executable;
 mod rex_home;
 mod sheet;
 mod terminal;
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Receiver;
@@ -19,6 +19,7 @@ use rustix::termios::{LocalModes, tcgetattr};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
+use executable::write_script;
 use rex_home::{REX_IN_HOME, move_rex_home};
 use sheet::{install, png, sheet_size};
 use terminal::{LIMIT, read_in_background, spawn, spawn_sized, wait, wait_for};
@@ -683,8 +684,7 @@ impl Desk {
             calls.display()
         );
         let path = self.path(&format!("bin/{name}"));
-        fs::write(&path, script).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&path, &script);
     }
 
     fn calls(&self) -> Vec<String> {

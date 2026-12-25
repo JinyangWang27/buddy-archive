@@ -3,17 +3,18 @@
 //! of `src/codex.rs` cover.
 #![cfg(target_os = "macos")]
 
+mod executable;
 mod rex_home;
 
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use executable::write_script;
 use rex_home::move_rex_home;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
@@ -102,8 +103,7 @@ esac"#,
         let path = self.path("bin").join(name);
         let dir = self.dir.path().display();
         let text = format!("#!/bin/sh\n[ -n \"$WARM\" ] && exit\ncd '{dir}'\n{text}\n");
-        fs::write(&path, text).unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        write_script(&path, &text);
         Command::new(&path).env("WARM", "1").output().unwrap();
     }
 

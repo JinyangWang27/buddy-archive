@@ -2,12 +2,12 @@
 //! scripts. What holds in both is tested in both.
 #![cfg(unix)]
 
+mod executable;
 mod rex_home;
 mod terminal;
 
 use std::fs::{self, File};
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::Receiver;
@@ -18,6 +18,7 @@ use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
+use executable::write_script;
 use rex_home::move_rex_home;
 use terminal::{LIMIT, read_in_background, spawn, wait, wait_for};
 
@@ -246,8 +247,7 @@ impl Desk {
         for (name, body) in [("rex", REX_SCRIPT), ("cmux", CMUX_SCRIPT)] {
             let file = desk.path(&format!("bin/{name}"));
             let script = format!("#!/bin/sh\nDESK='{}'\n{body}", desk.dir.path().display());
-            fs::write(&file, script).unwrap();
-            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+            write_script(&file, &script);
             // The first start of a new script takes macOS up to half a second.
             Command::new(&file)
                 .args(["", "", "", "", ""])

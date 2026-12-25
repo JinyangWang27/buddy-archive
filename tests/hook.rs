@@ -1,5 +1,8 @@
 //! Runs the real binary the way Claude Code and Codex run hooks.
 
+#[cfg(unix)]
+mod executable;
+
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -7,6 +10,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
+
+#[cfg(unix)]
+use executable::write_script;
 
 const SECRET: &str = "do not store this";
 /// The variables that decide about the pane.
@@ -568,7 +574,6 @@ fn a_pane_that_cannot_be_recorded_does_not_cost_the_event() {
 /// reports `terminal` for the process that started it.
 #[cfg(unix)]
 fn codex_stop_below(terminal: &str, vars: &[(&str, &str)], home: &TempDir) {
-    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::process::CommandExt;
 
     let bin = tempdir().unwrap();
@@ -576,8 +581,7 @@ fn codex_stop_below(terminal: &str, vars: &[(&str, &str)], home: &TempDir) {
     // The hook started `ps`, so it is the parent. Its own parent is made up.
     let script =
         format!("#!/bin/sh\necho \"1 0 ??\"\necho \"$PPID 4242 ??\"\necho \"4242 1 {terminal}\"\n");
-    fs::write(&ps, script).unwrap();
-    fs::set_permissions(&ps, fs::Permissions::from_mode(0o755)).unwrap();
+    write_script(&ps, &script);
     // macOS takes up to half a second for the first start of a new script, which is all the time the
     // hook gives `ps`. The second start takes a hundredth of a second.
     Command::new(&ps).output().unwrap();

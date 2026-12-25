@@ -687,7 +687,10 @@ fn a_binary_with_another_name_or_an_unusual_path() {
             let program = directory.join(name);
             // Only once. macOS may kill a program whose file was written again after it ran.
             if !program.exists() {
-                fs::copy(BUDDY, &program).unwrap();
+                // Linux starts no file that anyone has open for writing. A copy made in this process could
+                // be, by a child that another test starts meanwhile and that inherits it.
+                let copy = Command::new("cp").arg(BUDDY).arg(&program).status();
+                assert!(copy.unwrap().success());
             }
             let mut command = Command::new(program);
             let like = setup.command(&[]);
