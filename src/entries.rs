@@ -58,11 +58,18 @@ pub fn is_own(command: &str, host: &str) -> bool {
     let command = command.trim();
     let command = command.strip_suffix(TAIL).unwrap_or(command);
     words(command).is_some_and(|words| match words.as_slice() {
-        [program, hook, name] => {
-            program.rsplit('/').next() == Some("buddy") && hook == "hook" && name == host
-        }
+        [program, hook, name] => is_buddy(program, cfg!(windows)) && hook == "hook" && name == host,
         _ => false,
     })
+}
+
+/// Whether a path leads to a program called `buddy`. On Windows it may have backslashes, and has an ending.
+fn is_buddy(program: &str, is_windows: bool) -> bool {
+    if !is_windows {
+        return program.rsplit('/').next() == Some("buddy");
+    }
+    let name = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    ["buddy", "buddy.exe"].contains(&name.to_ascii_lowercase().as_str())
 }
 
 /// The words of a simple shell command. `None` if the shell would do more with it than run a program.
@@ -305,6 +312,23 @@ mod tests {
             "'buddy hook claude",
         ] {
             assert!(!is_own(command, "claude"), "{command}");
+        }
+    }
+
+    #[test]
+    fn the_program_has_an_ending_only_on_windows() {
+        for (program, on_windows, elsewhere) in [
+            ("buddy", true, true),
+            ("/c/tools/buddy", true, true),
+            ("buddy.exe", true, false),
+            (r"C:\My Tools\buddy.exe", true, false),
+            (r"C:\tools\Buddy.EXE", true, false),
+            (r"C:\buddy\run.exe", false, false),
+            (r"C:\tools\my-buddy.exe", false, false),
+            ("buddy.exe.sh", false, false),
+        ] {
+            assert_eq!(is_buddy(program, true), on_windows, "{program}");
+            assert_eq!(is_buddy(program, false), elsewhere, "{program}");
         }
     }
 
