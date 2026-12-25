@@ -42,4 +42,4 @@ jobs:
       - name: Clippy
         run: cargo clippy --all-targets --all-features --locked -- -D warnings
       - name: Test
-        run: cargo test --all-features --locked
+        run: cargo test --all-features --locked --no-fail-fast
