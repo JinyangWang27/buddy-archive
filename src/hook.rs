@@ -7,7 +7,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::codex::{self, Processes};
+use crate::codex::{self, Found};
 use crate::events::{Event, Kind, SCHEMA, work_is_news};
 use crate::pane::{Pane, WORKSPACE};
 use crate::store::{self, KnownPane, Store};
@@ -128,32 +128,28 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
     }
     let (name, session) = (host.name(), &payload.session_id);
     let is_over = kind == Kind::Ended;
-    // Finding the pane of a Codex session takes time, in which a later hook may decide about it. So this
-    // is on record before anything slow, and the result counts only if it still is. An ended session
-    // needs no pane.
-    let search = matches!((host, is_over), (Host::Codex, false)).then(store::new_id);
-    let mut processes = None;
-    let mut pane = None;
-    let mut workspace = env::var(WORKSPACE).ok();
+    let mut found = Pane::from_env().map(|pane| Found {
+        known: KnownPane::certain(pane),
+        workspace: env::var(WORKSPACE).ok(),
+    });
     // Before the event, so that nobody opens the bottle while the record still names an older pane.
     // Whatever goes wrong here must not cost the event, so the error waits until it is written.
-    let recorded = match &search {
-        None => {
-            pane = Pane::from_env().filter(|_| matches!(host, Host::Claude));
-            store.record_pane(name, session, pane.clone())
+    //
+    // Codex needs a look at the processes to know its pane, which takes time. The event must not wait for
+    // that: one that a later hook writes meanwhile, such as the end of the session, would come before it.
+    // So here it only forgets the older pane and puts an ID on record. What it finds after the event counts
+    // only if no later hook has decided about the session. An ended session needs no pane.
+    let mut search = None;
+    let recorded = match host {
+        Host::Claude => {
+            let pane = found.as_ref().map(|found| found.known.pane.clone());
+            store.record_pane(name, session, pane)
         }
-        Some(id) => store.begin_search(name, session, id).and_then(|()| {
-            // Its hooks may run in a server that several terminals share. The server keeps the variables
-            // of the terminal that happened to start it.
-            let own = Pane::from_env()
-                .filter(|_| processes.insert(Processes::look()).host_has_terminal());
-            if let Some(own) = own
-                && store.end_search(name, session, id, KnownPane::certain(own.clone()))?
-            {
-                pane = Some(own);
-            }
-            Ok(())
-        }),
+        Host::Codex if is_over => store.record_pane(name, session, None),
+        Host::Codex => {
+            let id = search.insert(store::new_id());
+            store.begin_search(name, session, id)
+        }
     };
     store.append(&Event {
         schema: SCHEMA,
@@ -168,27 +164,25 @@ fn record(host: Option<&str>) -> Result<(), Box<dyn Error>> {
     })?;
     sync::request(&store);
     recorded?;
-    // After the event, which must not wait for this. Until it is done, no pane is on record.
-    if let (Some(id), None) = (search, &pane) {
+    if let Some(id) = search {
         let cwd = payload.cwd.as_deref().map(Path::new);
-        let found = cwd.and_then(|cwd| codex::pane_in(cwd, processes));
+        found = codex::find(found, cwd);
         // A hook that ended the session may have cleared the record right before this one began.
         let last = store.last_state(&device, name, session);
-        match found.filter(|_| last.is_none_or(|last| last.kind != Kind::Ended)) {
-            Some(found) => {
-                let known = KnownPane::inferred(found.pane.clone());
-                if store.end_search(name, session, &id, known)? {
-                    // Not that of the server.
-                    workspace = found.workspace;
-                    pane = Some(found.pane);
-                }
-            }
-            None => store.cancel_search(name, session, &id)?,
+        if last.is_some_and(|last| last.kind == Kind::Ended) {
+            found = None;
+        }
+        let is_recorded = match &found {
+            Some(found) => store.end_search(name, session, &id, found.known.clone())?,
+            None => store.cancel_search(name, session, &id).map(|()| false)?,
+        };
+        if !is_recorded {
+            return Ok(());
         }
     }
     // A strip that does not find the session on record would close again.
-    if let Some(pane) = pane.filter(|_| !is_over) {
-        strip::request(&store, &pane, workspace.as_deref());
+    if let Some(found) = found.filter(|_| !is_over) {
+        strip::request(&store, &found.known.pane, found.workspace.as_deref());
     }
     Ok(())
 }

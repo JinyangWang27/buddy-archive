@@ -12,6 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::pane::{Pane, WORKSPACE};
+use crate::store::KnownPane;
 
 /// How long the list of processes may take.
 const GLANCE: Duration = Duration::from_millis(500);
@@ -27,39 +28,34 @@ const SERVER: &str = "app-server";
 
 /// Where a session was found.
 pub struct Found {
-    pub pane: Pane,
+    pub known: KnownPane,
     /// Of cmux, as the process has it in its environment. Not checked yet.
     pub workspace: Option<String>,
 }
 
 /// The processes of this device at one moment, as far as a hook of Codex has to know them.
-pub struct Processes {
-    /// Lines of process ID, parent ID, terminal, user ID and program. `None` if there was no answer.
-    table: Option<String>,
+struct Processes {
+    /// Lines of process ID, parent ID, terminal, user ID and program.
+    table: String,
     deadline: Instant,
 }
 
 impl Processes {
-    pub fn look() -> Self {
-        let now = Instant::now();
-        Self {
-            table: system::processes(now + GLANCE),
-            deadline: now + PATIENCE,
-        }
+    fn look(deadline: Instant) -> Option<Self> {
+        let table = system::processes(deadline.min(Instant::now() + GLANCE))?;
+        Some(Self { table, deadline })
     }
 
     /// Whether the process that started this hook is attached to a terminal. The hook itself never is,
-    /// because Codex gives it a session of its own.
-    pub fn host_has_terminal(&self) -> bool {
-        self.host_terminal().is_some_and(is_terminal)
+    /// because Codex gives it a session of its own. `None` if that process is not in the table.
+    fn host_has_terminal(&self) -> Option<bool> {
+        terminal_of_parent(&self.table, system::group()?).map(is_terminal)
     }
 
-    /// Blocks for as long as the file system does, so only `pane_in` calls it.
+    /// The pane of the one Codex process with a terminal in this directory. `None` if there are several,
+    /// or if anything about them is in doubt.
     fn search(&self, folder: &Path) -> Option<Found> {
-        if is_terminal(self.host_terminal()?) {
-            return None;
-        }
-        let candidates = candidates(self.table.as_deref()?, system::user()?);
+        let candidates = candidates(&self.table, system::user()?);
         if candidates.is_empty() || candidates.len() > MOST {
             return None;
         }
@@ -72,31 +68,30 @@ impl Processes {
             let (_, value) = variables.iter().find(|(name, _)| *name == wanted)?;
             Some(value.clone())
         };
-        let pane = Pane::from_vars(value)?;
+        let known = KnownPane::inferred(Pane::from_vars(value)?);
         let workspace = value(WORKSPACE);
-        Some(Found { pane, workspace })
-    }
-
-    fn host_terminal(&self) -> Option<&str> {
-        terminal_of_parent(self.table.as_deref()?, system::group()?)
+        Some(Found { known, workspace })
     }
 }
 
-/// The pane of the one Codex process with a terminal in this directory. `None` if there are several, if
-/// anything about them is in doubt, or if Codex has a terminal itself and needs no guess.
+/// Where the session of this hook is. `own` is what the hook's variables name. A background server that
+/// several terminals share keeps those of the terminal that happened to start it, so `own` only counts if
+/// Codex itself has a terminal. If it has none, the session is looked for by its working directory.
 ///
-/// Returns within `PATIENCE`, counted from an earlier look if there was one. Reading a directory on a
-/// dead network drive can take forever, and nothing can stop that. So the search runs on a thread of its
-/// own, which only reads. If it is stuck, it is left behind and ends with this process.
-pub fn pane_in(folder: &Path, processes: Option<Processes>) -> Option<Found> {
-    let deadline = processes
-        .as_ref()
-        .map_or_else(|| Instant::now() + PATIENCE, |known| known.deadline);
-    let folder = folder.to_path_buf();
+/// Returns within `PATIENCE`. Reading a directory on a dead network drive can take forever, and nothing
+/// can stop that. So this runs on a thread of its own, which only reads. If it is stuck, it is left behind
+/// and ends with this process.
+pub fn find(own: Option<Found>, folder: Option<&Path>) -> Option<Found> {
+    let deadline = Instant::now() + PATIENCE;
+    let folder = folder.map(Path::to_path_buf);
     // The search gives up a little earlier, to stop a program that still runs.
     within(deadline + LAST_MOMENT, move || {
-        let processes = processes.unwrap_or_else(Processes::look);
-        processes.search(&folder)
+        let processes = Processes::look(deadline)?;
+        if processes.host_has_terminal()? {
+            own
+        } else {
+            processes.search(&folder?)
+        }
     })?
 }
 

@@ -178,13 +178,18 @@ esac"#,
         panes.map_or(json!([]), |panes| serde_json::from_str(&panes).unwrap())
     }
 
+    /// What happened, in the order of the log.
+    fn kinds(&self) -> Vec<String> {
+        let mut logs = fs::read_dir(self.path("home/events")).unwrap();
+        let log = fs::read_to_string(logs.next().unwrap().unwrap().path()).unwrap();
+        assert!(logs.next().is_none());
+        let event = |line| serde_json::from_str::<Value>(line).unwrap();
+        let kind = |event: Value| event["kind"].as_str().unwrap().to_string();
+        log.lines().map(event).map(kind).collect()
+    }
+
     fn events(&self) -> usize {
-        let logs = fs::read_dir(self.path("home/events")).unwrap();
-        logs.map(|log| {
-            let log = fs::read_to_string(log.unwrap().path()).unwrap();
-            log.lines().count()
-        })
-        .sum()
+        self.kinds().len()
     }
 }
 
@@ -445,7 +450,7 @@ fn later_hook(event: &str, variables: &str) -> String {
     )
 }
 
-/// The older hook has pane variables, so it looks at the processes before it writes its event.
+/// The older hook has pane variables, and the later one runs while it looks at the processes.
 #[test]
 fn a_later_hook_wins_while_the_older_one_looks_at_the_processes() {
     let (old, new) = (block(1), block(2));
@@ -453,10 +458,10 @@ fn a_later_hook_wins_while_the_older_one_looks_at_the_processes() {
     let newer = format!("REX_BLOCK={new}");
     // The later hook ends the session, whose terminal would give the older one a pane again.
     // Or it records another pane.
-    for (event, terminal, expected) in [
-        ("SessionEnd", "ttys001", json!([])),
-        ("SessionEnd", "??", json!([])),
-        ("Stop", "ttys001", json!(new)),
+    for (event, terminal, expected, state) in [
+        ("SessionEnd", "ttys001", json!([]), "ended"),
+        ("SessionEnd", "??", json!([]), "ended"),
+        ("Stop", "ttys001", json!(new), "finished"),
     ] {
         let mut device = Device::new();
         device.codex(3, "here");
@@ -466,13 +471,21 @@ fn a_later_hook_wins_while_the_older_one_looks_at_the_processes() {
             "case \"$1\" in -A) {later}; {table}; /bin/cat table ;; -Eww) /bin/cat \"environment-$5\" ;; *) /bin/cat \"arguments-$5\" ;; esac"
         );
         device.script("ps", &script);
-        device.hook("codex", "Stop", &older);
+        device.hook("codex", "UserPromptSubmit", &older);
         let panes = device.panes();
         let found = panes
             .get(0)
             .map_or(json!([]), |place| place["block"].clone());
         assert_eq!(found, expected, "{event} {terminal}: {panes}");
-        assert_eq!(device.events(), 2);
+        // The last line decides about the session.
+        assert_eq!(device.kinds(), ["working", state]);
+        let output = device.buddy().arg("open").output().unwrap();
+        let answer: Value = serde_json::from_str(&text(&output).0).unwrap();
+        if state == "ended" {
+            assert_eq!(answer, json!({"v": 1, "type": "nothing", "working": 0}));
+        } else {
+            assert_eq!(answer["type"], "opened");
+        }
     }
 }
 
