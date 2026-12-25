@@ -496,7 +496,7 @@ The desktop app shows the same pet in the same poses as the terminal, a species 
 
 **Seen in the app** on 2026-12-25, with a species in the band: the picture, the line, the level and the button stand in one row. The picture was blurry, because the app got 20 by 16 pixels and smoothed them when it enlarged them. It was also small, at 4 rows. Since then, the mod enlarges small pictures itself and the band has 6 rows. The types of the mod API (Claude Code 2.1.357) have no property that asks for sharp scaling. An image may have 2048 pixels a side, and all images of one drawing 2 MiB together.
 
-The result still has to be looked at: whether the picture is sharp in the band and the pane, whether 6 rows suit the band, and whether it changes without flicker. The tests check only what the mod hands over.
+Looked at in the desktop app on 2026-12-25 with an own pet of 178×194 pixels: the band shows it sharp at six rows, about 90 points high, with the line and the button beside it in one row. Not looked at yet: a species after the enlarging, the pane, and whether the picture changes without flicker. The tests check only what the mod hands over.
 
 ### The level
 
