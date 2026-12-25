@@ -184,6 +184,8 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
   let notice: string | null = null
   let level: Level | null = null
   let name: string | null = null
+  /** Whether this child has set the pane's title. The one before may have left another name there. */
+  let isTitled = false
   let drawn = ''
   let isRunning = false
   let isMoved = false
@@ -240,7 +242,8 @@ async function listen($: EngineInterface, stage: Stage, binary: string, from: st
       stage.program = binary
       const before = nameOf(stage.pet)
       stage.pet = { link: 'live', name, width, height, news, notice, level }
-      if (nameOf(stage.pet) !== before) void retitle($, stage)
+      if (!isTitled || nameOf(stage.pet) !== before) void retitle($, stage)
+      isTitled = true
       const wanted = JSON.stringify(stage.pet)
       if (wanted !== drawn) $.ui.invalidate('ui.render')
       drawn = wanted

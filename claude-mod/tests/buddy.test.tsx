@@ -818,7 +818,7 @@ describe('the hatched Buddy', () => {
   })
 
   test('gives its name to the pane, also to one that is open', SLOW, async ($, on) => {
-    const { clock, latest } = engine(on)
+    const { clock, children, latest } = engine(on)
     const titles: (string | undefined)[] = []
     const pane = { isPlaced: true, title: '' }
     on('ui.panes', () => ({
@@ -850,11 +850,19 @@ describe('the hatched Buddy', () => {
     latest().write(stateLine({ waiting: 1, working: 0, bottles: [] }))
     await clock.settle()
     expect(titles).toHaveLength(2)
+    // A stream that starts again without a name takes the old one off the pane.
+    latest().exit(1)
+    await clock.settle()
+    for (let i = 0; i < 60 && children.length === 1; i++) await clock.advance(1_000)
+    expect(children).toHaveLength(2)
+    latest().write(...CALM)
+    await clock.settle()
+    expect(titles).toEqual(['Early', 'Momo', 'Buddy'])
     // One that waits for room is not asked for again.
     pane.isPlaced = false
     latest().write(buddyLine('Kiki'))
     await clock.settle()
-    expect(titles).toHaveLength(2)
+    expect(titles).toHaveLength(3)
   })
 
   test('has a name that gives way to the news', SLOW, async ($, on) => {
