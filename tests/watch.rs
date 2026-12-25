@@ -223,6 +223,7 @@ fn watch_sized(home: &Path, args: &[&str], size: (u16, u16)) -> (Child, File, Fi
         .arg("watch")
         .args(args)
         .env("BUDDY_HOME", home)
+        .env("BUDDY_TIME", "12:00")
         .env("HOME", home)
         .env("PATH", home.join("no-commands"));
     for name in ["TERM_PROGRAM", "REX_BLOCK", "TMUX_PANE", "CMUX_SURFACE_ID"] {
@@ -344,6 +345,45 @@ fn a_strip_shows_a_nap_until_something_happens() {
     assert!(wait_for(&output, &code(color(8, 0, 200), true)));
     master.write_all(b"q").unwrap();
     assert!(wait(&mut child).success());
+}
+
+#[test]
+fn the_beach_has_the_time_of_day_of_this_device_and_noon_without_a_zone() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    // Where the color of the first pixel is that of the sky at the top.
+    let (noon, night) = ("2;96;182;236", "2;20;27;66");
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    // A zone in which it is between midnight and one o'clock now.
+    let hour = now.as_secs() / 3600 % 24;
+    let midnight = format!("XXX{hour}");
+    for (time, zone, sky) in [
+        (Some("12:00"), midnight.as_str(), noon),
+        (Some("23:00"), "UTC0", night),
+        (None, midnight.as_str(), night),
+        (Some("late"), midnight.as_str(), night),
+        (None, "Nowhere/At-all", noon),
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_buddy"));
+        command
+            .arg("watch")
+            .env("BUDDY_HOME", home)
+            .env("HOME", home)
+            .env("PATH", home.join("no-commands"))
+            .env("TZ", zone)
+            .env_remove("BUDDY_TIME");
+        for name in ["TERM_PROGRAM", "REX_BLOCK", "TMUX_PANE", "CMUX_SURFACE_ID"] {
+            command.env_remove(name);
+        }
+        if let Some(time) = time {
+            command.env("BUDDY_TIME", time);
+        }
+        let (mut child, _tty, mut master) = spawn_sized(command, false, (80, 24));
+        let output = read_in_background(master.try_clone().unwrap());
+        assert!(wait_for(&output, sky.as_bytes()), "{time:?} {zone}");
+        master.write_all(b"q").unwrap();
+        assert!(wait(&mut child).success());
+    }
 }
 
 #[test]

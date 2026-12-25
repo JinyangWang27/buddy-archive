@@ -10,9 +10,11 @@ use std::path::{self, Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use jiff::{Timestamp, tz::TimeZone};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::daylight::TimeOfDay;
 use crate::events::{Event, Logs, OwnDevice};
 use crate::pane::Pane;
 
@@ -666,6 +668,24 @@ pub fn now() -> u64 {
         .map_or(0, |time| time.as_millis() as u64)
 }
 
+/// The time of day on the clock of this device, or `None` where its time zone cannot be found.
+pub fn time_of_day(now: u64) -> Option<TimeOfDay> {
+    // To look at the beach at another time.
+    let wanted = env::var("BUDDY_TIME").ok();
+    if let Some(time) = wanted.as_deref().and_then(TimeOfDay::parse) {
+        return Some(time);
+    }
+    // Unlike the C library, this reads the zone without a risk for other threads.
+    time_in(TimeZone::try_system().ok()?, now)
+}
+
+fn time_in(zone: TimeZone, now: u64) -> Option<TimeOfDay> {
+    let now = Timestamp::from_millisecond(now.try_into().ok()?).ok()?;
+    let now = now.to_zoned_datetime(zone);
+    let minutes = i32::from(now.hour()) * 60 + i32::from(now.minute());
+    Some(TimeOfDay::from_minutes(minutes.try_into().ok()?))
+}
+
 /// Follows every log in `events/`, reading only what was added.
 pub struct Reader {
     dir: PathBuf,
@@ -793,6 +813,25 @@ mod tests {
         let dir = tempdir().unwrap();
         let home = dir.path().join("home");
         (dir, Store { home })
+    }
+
+    #[test]
+    fn the_time_of_day_follows_the_zone_and_its_summer_time() {
+        // 2027-01-15 08:00 and 2027-07-15 08:00 in UTC.
+        let (winter, summer) = (1_800_000_000_000, 1_815_638_400_000);
+        let berlin = "CET-1CEST,M3.5.0,M10.5.0/3";
+        for (zone, now, time) in [
+            ("UTC0", winter, "08:00"),
+            (berlin, winter, "09:00"),
+            (berlin, summer, "10:00"),
+            ("IST-5:30", winter, "13:30"),
+            ("XXX-16", winter, "00:00"),
+            ("XXX8:01", winter, "23:59"),
+        ] {
+            let zone = TimeZone::posix(zone).unwrap();
+            assert_eq!(time_in(zone, now), TimeOfDay::parse(time), "{time}");
+        }
+        assert_eq!(time_in(TimeZone::UTC, u64::MAX), None);
     }
 
     #[test]

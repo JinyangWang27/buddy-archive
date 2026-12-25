@@ -63,7 +63,8 @@ flowchart LR
 | presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. The hosts share one handler and differ in their event names and in when a pane counts. |
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
 | presentation | `frames` | The pet and the state as a stream for the mod. Clock and process end stay here. |
-| presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look or picture, and scene state. The pet without the beach is one of time, look and pose. |
+| presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look or picture, and scene state, which includes the time of day. The pet without the beach is one of time, look and pose. |
+| presentation | `daylight` | The colors of the beach, the sun and the moon for a [time of day](#time-of-day). |
 | presentation | `nap` | The "z"s of a nap, their pace and their place at the head of a pet, for the beach and for pictures. |
 | presentation | `sprite` | Scale the pictures of a pet of your own to the room it has on the beach. |
 | presentation | `claude-mod/` | TypeScript. Keep `buddy frames` running, turn pixels into cells or an image, lay out text and run `buddy open` when asked. No art, animation or session rules. |
@@ -102,6 +103,25 @@ An append is a single write to a file opened in append mode, so lines from concu
 `buddy watch` looks for new events every 250 ms. It reads each file from where it stopped, and from the start if the file shrank or was replaced. It folds all events again only when something changed, for the sessions and for the [level](progression.md).
 
 A new bottle arrives with the next high water, or with a wave of its own if that is more than 4.5 seconds away. Bottles from before the view opened already lie on the sand. At most five are drawn, fewer in narrow panes, and those that [come first](domain-model.md#state) are chosen. A bottle keeps its place in the picture while the others come and go, unless there are more than fit. So the picture does not show the order. In the quiet strip only the Buddy, the lone wave and arriving bottles move.
+
+### Time of day
+
+The beach has the time of day of the device that shows it, also in the strip and in quiet panes.
+
+| From | To | The beach |
+| --- | --- | --- |
+| 20:30 | 5:00 | Night: dark sky, stars, the moon and its light on the water |
+| 5:00 | 8:00 | Night turns into dawn, which is complete at 6:30, and dawn into day |
+| 8:00 | 17:30 | Day |
+| 17:30 | 20:30 | Day turns into dusk, which is complete at 19:00, and dusk into night |
+
+- The hours are the same all year and everywhere. Buddy does not know where it is and does not ask, so they are not those of the real sunrise and sunset.
+- The time is looked up [in the zone of the device](decisions/012-local-time.md) once a minute. During a change, the colors move on by one small step each minute, so a quiet pane is drawn no more often than before. If the zone cannot be found, it is always noon.
+- Only the scenery changes. Buddy, a pet of your own, bottles and boats keep their colors, and the night is bright enough for a dark pet to stand out.
+- The level and the "z"s of a nap are dark or pale, whichever can be read better on what is behind them. The sky behind a letter of the level is drawn without sun, moon or star if those would hide it.
+- In quiet panes the stars do not twinkle. The moon is a crescent only where it is large enough.
+- `BUDDY_TIME=21:30 buddy watch` shows the beach at another time. Anything that is not a time is ignored.
+- `buddy frames` and the mod show the pet without the beach, so they have no time of day.
 
 ### Napping
 
@@ -162,3 +182,4 @@ An MCP process lives for its client connection. No always-on service is required
 - [009 — The strip beside sessions](decisions/009-strip-beside-sessions.md)
 - [010 — XP from the event logs](decisions/010-xp-from-the-event-logs.md)
 - [011 — Identity from the event logs](decisions/011-identity-from-the-event-logs.md)
+- [012 — Local time from the time zone files](decisions/012-local-time.md)
