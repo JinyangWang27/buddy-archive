@@ -139,7 +139,7 @@ With each event it records, the hook also notes the terminal pane it runs in. It
 
 Elsewhere, or when a value does not have the expected shape, nothing is recorded and an older entry of the session is removed. A pane that cannot be recorded never costs the event. Codex sessions have [a condition of their own](#the-pane-of-a-codex-session).
 
-The record is `panes.json` in the [data directory](architecture.md#data-directory), outside `events/`, and **never syncs**. It keeps the 200 sessions with the latest events. A pane that was [found by the folder of a Codex session](#the-pane-of-a-codex-session) has the field `inferred`. Older versions ignore it and use the pane like any other. If an older hook rewrites the file, the field is gone until the session's next event. While Buddy looks for such a pane, and after it found none, the session's entry holds only an ID named `search`. Older versions skip that entry.
+The record is `panes.json` in the [data directory](architecture.md#data-directory), outside `events/`, and **never syncs**. It keeps the 200 sessions with the latest events. A pane that was [found by the folder of a Codex session](#the-pane-of-a-codex-session) has the field `inferred`. Older versions ignore it and use the pane like any other. If an older hook rewrites the file, the field is gone until the session's next event. While a hook looks for the pane of a Codex session, the session's entry holds only an ID named `search`. Older versions skip that entry. It stays only if the hook was stopped, and never takes the place of a pane.
 
 Opening a bottle looks up its host and session ID there, but only if the bottle's device is this one. Files in `events/` may come from other devices, so nothing in them becomes a command, an argument or a path. They can only select a pane this device recorded itself. Its shape is checked again before use, and the commands run without a shell:
 
@@ -328,7 +328,7 @@ How Buddy looks:
 - With more than eight Codex processes in terminals, none is looked at.
 - **The event is written first and never waits for this.** Before it, an older pane of the session is removed. The search usually takes about 0.15 seconds. A view that opens the bottle in between shows only the text. The search is left out when the session ends.
 - **After one second, the hook goes on without a pane**, whatever the search is waiting for, for example a folder on a network drive that does not answer. The search runs on a thread that only reads, and ends with the hook.
-- **A later hook of the same session wins.** Each search has an ID on record, and its result counts only if that ID is still there. So a slow search cannot bring back the pane of a session that has ended or moved meanwhile, and opens no strip for it.
+- **A later hook of the same session wins.** Each hook puts an ID on record before it asks `ps` anything, also if Codex has a terminal of its own. The pane it finds counts only if that ID is still there and the session has not ended. So a slow hook cannot bring back the pane of a session that has ended or moved meanwhile, and opens no strip for it. A search without a result removes its own ID and nothing else.
 
 ### Known limits of Codex
 

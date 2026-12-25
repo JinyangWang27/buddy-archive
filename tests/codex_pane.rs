@@ -165,13 +165,10 @@ esac"#,
         self.hook("codex", "Stop", &[]);
     }
 
-    /// The panes on record, without the searches that found none.
+    /// The record of panes. A search that is over leaves nothing in it.
     fn panes(&self) -> Value {
         let panes = fs::read_to_string(self.path("home/panes.json"));
-        let mut panes: Vec<Value> =
-            panes.map_or(Vec::new(), |panes| serde_json::from_str(&panes).unwrap());
-        panes.retain(|place| place.get("search").is_none());
-        panes.into()
+        panes.map_or(json!([]), |panes| serde_json::from_str(&panes).unwrap())
     }
 
     fn events(&self) -> usize {
@@ -372,6 +369,62 @@ fn a_session_that_ends_during_the_search_gets_no_pane_and_no_strip() {
     // A strip would ask Rex within a moment.
     thread::sleep(Duration::from_millis(300));
     assert!(!device.path("calls").exists());
+}
+
+/// A script that runs another hook of the session, once, with these variables. That one is in the process
+/// group of the older hook, whose ID it gets as `LATER`.
+fn later_hook(event: &str, variables: &str) -> String {
+    let input = json!({"session_id": SESSION, "cwd": "/", "hook_event_name": event});
+    let buddy = env!("CARGO_BIN_EXE_buddy");
+    format!(
+        "if [ -z \"$LATER\" ]; then echo '{input}' | LATER=$PPID {variables} '{buddy}' hook codex; fi"
+    )
+}
+
+/// The older hook has pane variables, so it looks at the processes before it writes its event.
+#[test]
+fn a_later_hook_wins_while_the_older_one_looks_at_the_processes() {
+    let (old, new) = (block(1), block(2));
+    let older = [("REX_BLOCK", old.as_str()), ("REX_SERVER", SERVER)];
+    let newer = format!("REX_BLOCK={new}");
+    // The later hook ends the session, whose terminal would give the older one a pane again.
+    // Or it records another pane.
+    for (event, terminal, expected) in [
+        ("SessionEnd", "ttys001", json!([])),
+        ("SessionEnd", "??", json!([])),
+        ("Stop", "ttys001", json!(new)),
+    ] {
+        let mut device = Device::new();
+        device.codex(3, "here");
+        let later = later_hook(event, &newer);
+        let table = format!("echo \"${{LATER:-$PPID}} 4242 ??\"; echo \"4242 1 {terminal}\"");
+        let script = format!(
+            "case \"$1\" in -A) {later}; {table}; /bin/cat table ;; -Eww) /bin/cat \"environment-$5\" ;; *) /bin/cat \"arguments-$5\" ;; esac"
+        );
+        device.script("ps", &script);
+        device.hook("codex", "Stop", &older);
+        let panes = device.panes();
+        let found = panes
+            .get(0)
+            .map_or(json!([]), |place| place["block"].clone());
+        assert_eq!(found, expected, "{event} {terminal}: {panes}");
+        assert_eq!(device.events(), 2);
+    }
+}
+
+/// The record says that the search is the latest, but the log says that the session is over.
+#[test]
+fn an_ended_session_gets_no_pane_even_if_its_search_is_on_record() {
+    let mut device = Device::new();
+    device.codex(1, "here");
+    let later = later_hook("SessionEnd", "");
+    let script = format!(
+        "/bin/cp home/panes.json saved; {later}; /bin/cp saved home/panes.json; exec /bin/cat folders"
+    );
+    device.script("lsof", &script);
+    device.stop();
+    assert_eq!(device.events(), 2);
+    assert_eq!(device.panes(), json!([]));
 }
 
 #[test]

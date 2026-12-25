@@ -69,7 +69,7 @@ Introduce a trait where substitution or testing needs one. The only one is `Tran
 | `device-id` | Random ID, created when it is first needed | Never |
 | `device-name` | The name set with `buddy device-name`. If it is missing or invalid, the name is `device-` and the first four characters of the device ID. | Only the name, as the [label](sync.md#labels) of events |
 | `events/<device-id>.jsonl` | One [event](domain-model.md#events) per line. This device appends only to its own. The others are [copies that arrived](sync.md#the-contract-of-a-transport), replaced as a whole. | A copy of its own, if sync is set up |
-| `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events, and whether it was inferred. For a Codex session without a known pane, the ID of the last search for it. | Never |
+| `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events, and whether it was inferred. While a hook looks for the pane of a Codex session, the ID of that search. | Never |
 | `panes.lock` | Empty, held while a hook replaces `panes.json` | Never |
 | `strip-on` | Empty, there while [strips](agent-integration.md#the-strip) are on | Never |
 | `strips.json` | For each of the 200 windows whose strip changed last, the window ID, the block ID of the strip, and whether it is open, leaving or dismissed. Only the user may read it. | Never |

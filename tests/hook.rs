@@ -607,10 +607,7 @@ fn codex_stop_below(terminal: &str, vars: &[(&str, &str)], home: &TempDir) {
 fn a_codex_pane_counts_only_if_codex_itself_has_a_terminal() {
     let panes = |home: &TempDir| -> Value {
         let panes = fs::read_to_string(home.path().join("panes.json")).unwrap();
-        let mut panes: Vec<Value> = serde_json::from_str(&panes).unwrap();
-        // A search that found nothing stays on record, but is no pane.
-        panes.retain(|place| place.get("search").is_none());
-        panes.into()
+        serde_json::from_str(&panes).unwrap()
     };
     let rex = json!([{
         "host": "codex", "session": CODEX_SESSION,

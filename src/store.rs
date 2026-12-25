@@ -45,8 +45,9 @@ struct Place {
 #[serde(untagged)]
 enum Seat {
     Known(KnownPane),
-    /// No pane is known, and the hook that wrote this ID looks for one. Whatever a later hook decides
-    /// replaces the ID, and then the search is out of date. Older versions skip such an entry.
+    /// No pane is known yet, and the hook that wrote this ID looks for one. Whatever a later hook decides
+    /// replaces the ID, and then the search is out of date. Older versions skip such an entry. It stays
+    /// only if the hook was stopped.
     Searched {
         search: String,
     },
@@ -70,6 +71,35 @@ pub struct KnownPane {
     /// versions ignore this field.
     #[serde(default, skip_serializing_if = "Not::not")]
     pub inferred: bool,
+}
+
+impl KnownPane {
+    /// The pane that the session's own terminal names.
+    pub fn certain(pane: Pane) -> Self {
+        let inferred = false;
+        Self { pane, inferred }
+    }
+
+    /// A pane that was found by the session's working directory.
+    pub fn inferred(pane: Pane) -> Self {
+        let inferred = true;
+        Self { pane, inferred }
+    }
+}
+
+/// Keeps the latest panes, and as many searches. They are counted apart, so that a search never pushes
+/// out a pane, and a full record of panes no search.
+fn drop_oldest(places: &mut Vec<Place>) {
+    for is_known in [true, false] {
+        let is_such = |p: &Place| matches!(p.seat, Seat::Known(_)) == is_known;
+        let count = places.iter().filter(|p| is_such(p)).count();
+        let mut excess = count.saturating_sub(PANES);
+        places.retain(|p| {
+            let is_excess = excess > 0 && is_such(p);
+            excess -= usize::from(is_excess);
+            !is_excess
+        });
+    }
 }
 
 pub struct Store {
@@ -439,31 +469,33 @@ impl Store {
 
     /// Remembers where a session lives now, or forgets it when that is unknown.
     pub fn record_pane(&self, host: &str, session: &str, pane: Option<Pane>) -> io::Result<()> {
-        let inferred = false;
-        let seat = pane.map(|pane| Seat::Known(KnownPane { pane, inferred }));
+        let seat = pane.map(|pane| Seat::Known(KnownPane::certain(pane)));
         self.record(host, session, seat, None).map(|_| ())
     }
 
-    /// Forgets the pane of a session until a search for it ends. The search is named by this ID, which
-    /// has to be new.
+    /// Forgets the pane of a session until a hook has found it. The search is named by this ID, which has
+    /// to be new. It begins before anything slow, so that searches begin in the order of their hooks.
     pub fn begin_search(&self, host: &str, session: &str, search: &str) -> io::Result<()> {
         let search = search.into();
         self.record(host, session, Some(Seat::Searched { search }), None)
             .map(|_| ())
     }
 
-    /// Remembers the pane that this search found by the session's working directory. Returns whether it
-    /// did. Nothing changes if a hook that started later has decided about the session meanwhile.
+    /// Remembers the pane that this search found. Returns whether it did. Nothing changes if a hook that
+    /// started later has decided about the session meanwhile.
     pub fn end_search(
         &self,
         host: &str,
         session: &str,
         search: &str,
-        pane: Pane,
+        known: KnownPane,
     ) -> io::Result<bool> {
-        let inferred = true;
-        let seat = Seat::Known(KnownPane { pane, inferred });
-        self.record(host, session, Some(seat), Some(search))
+        self.record(host, session, Some(Seat::Known(known)), Some(search))
+    }
+
+    /// Ends a search that found nothing. A later decision about the session stays.
+    pub fn cancel_search(&self, host: &str, session: &str, search: &str) -> io::Result<()> {
+        self.record(host, session, None, Some(search)).map(|_| ())
     }
 
     /// Returns whether the record says so now. With `search`, only if that search is still on record.
@@ -501,7 +533,7 @@ impl Store {
         }
         places.retain(|p| !is_same(p));
         places.extend(place);
-        places.drain(..places.len().saturating_sub(PANES));
+        drop_oldest(&mut places);
         // Readers see the old file or the new one, never a part.
         let draft = self.home.join("panes.json.new");
         fs::write(&draft, serde_json::to_vec(&places)?)?;
@@ -859,8 +891,8 @@ mod tests {
         fs::create_dir_all(&store.home).unwrap();
         let begin = |search| store.begin_search("codex", "s", search).unwrap();
         let end = |search, number| {
-            let found = found(number);
-            store.end_search("codex", "s", search, found).unwrap()
+            let known = KnownPane::certain(found(number));
+            store.end_search("codex", "s", search, known).unwrap()
         };
         let text = || fs::read_to_string(store.panes()).unwrap();
         // The later hook ended the session.
@@ -884,11 +916,63 @@ mod tests {
         assert_eq!(pane_of(&store, "codex", "s"), tmux(3));
         // A search belongs to one session, and ends once.
         begin("old");
-        let other = store.end_search("codex", "other", "old", found(1));
+        let other = store.end_search("codex", "other", "old", KnownPane::inferred(found(1)));
         assert!(!other.unwrap());
         assert!(end("old", 1));
         assert!(!end("old", 2));
         assert_eq!(pane_of(&store, "codex", "s"), tmux(1));
+    }
+
+    #[test]
+    fn a_search_without_a_result_leaves_nothing_and_erases_no_later_decision() {
+        let (_dir, store) = store();
+        fs::create_dir_all(&store.home).unwrap();
+        let begin = |search| store.begin_search("codex", "s", search).unwrap();
+        let cancel = |search| store.cancel_search("codex", "s", search).unwrap();
+        begin("old");
+        cancel("old");
+        assert_eq!(fs::read_to_string(store.panes()).unwrap(), "[]");
+        // The later hook still searches when the older one gives up, and then finds a pane.
+        begin("old");
+        begin("new");
+        cancel("old");
+        let known = KnownPane::inferred(found(2));
+        assert!(store.end_search("codex", "s", "new", known).unwrap());
+        cancel("old");
+        cancel("new");
+        assert_eq!(pane_of(&store, "codex", "s"), tmux(2));
+    }
+
+    #[test]
+    fn searches_push_out_no_panes_and_panes_no_searches() {
+        let (_dir, store) = store();
+        fs::create_dir_all(&store.home).unwrap();
+        let begin = |session: &str| store.begin_search("codex", session, "id").unwrap();
+        // Hooks that were stopped leave these behind.
+        begin("first");
+        for n in 0..PANES {
+            let session = n.to_string();
+            store.record_pane("claude", &session, tmux(n)).unwrap();
+        }
+        for n in 0..PANES {
+            begin(&n.to_string());
+        }
+        let count = |is_known| {
+            let is_such = |p: &&Place| matches!(p.seat, Seat::Known(_)) == is_known;
+            store.places().unwrap().iter().filter(is_such).count()
+        };
+        assert_eq!((count(true), count(false)), (PANES, PANES));
+        assert_eq!(pane_of(&store, "claude", "0"), tmux(0));
+        let end = |session: &str| {
+            let known = KnownPane::inferred(found(1));
+            store.end_search("codex", session, "id", known).unwrap()
+        };
+        assert!(!end("first"));
+        // Only a pane takes the place of the oldest pane.
+        assert!(end("0"));
+        assert_eq!(pane_of(&store, "claude", "0"), None);
+        assert_eq!(pane_of(&store, "claude", "1"), tmux(1));
+        assert_eq!((count(true), count(false)), (PANES, PANES - 1));
     }
 
     #[test]
@@ -905,7 +989,11 @@ mod tests {
         assert_eq!(store.panes_of(|_, _| true).unwrap(), [found(1)]);
         // An older version drops the entry when it writes the file. Then the search is refused.
         fs::write(store.panes(), "[]").unwrap();
-        assert!(!store.end_search("codex", "s", "1", found(2)).unwrap());
+        assert!(
+            !store
+                .end_search("codex", "s", "1", KnownPane::inferred(found(2)))
+                .unwrap()
+        );
     }
 
     #[test]
@@ -914,7 +1002,11 @@ mod tests {
         fs::create_dir_all(&store.home).unwrap();
         let is_inferred = || store.pane("codex", "s").unwrap().inferred;
         store.begin_search("codex", "s", "1").unwrap();
-        assert!(store.end_search("codex", "s", "1", found(1)).unwrap());
+        assert!(
+            store
+                .end_search("codex", "s", "1", KnownPane::inferred(found(1)))
+                .unwrap()
+        );
         assert!(is_inferred());
         assert_eq!(pane_of(&store, "codex", "s"), tmux(1));
         let text = fs::read_to_string(store.panes()).unwrap();
