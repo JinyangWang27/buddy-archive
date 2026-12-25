@@ -314,7 +314,7 @@ impl Watch {
         lock(&self.helpers).jumper.cancel();
         self.shown = None;
         if let Ok(Some(opened)) = opened {
-            if let Place::Pane(pane) = opened.place {
+            if let Place::Pane { pane, .. } = opened.place {
                 lock(&self.helpers).jumper.jump(pane);
             }
             self.shown = Some(opened.event.id);

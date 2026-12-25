@@ -149,8 +149,8 @@ impl Host {
                 let mut steps = Vec::new();
                 if !changes.iter().all(|c| matches!(c, Change::Remove { .. })) {
                     steps.push(
-                        "Codex skips new and changed hooks until you trust them. Start Codex, open \
-                         /hooks, and review and trust those of Buddy. Buddy cannot do this for you.",
+                        "Codex skips new and changed hooks until you trust them. It asks at its next \
+                         start (\"Hooks need review\"), or open /hooks. Buddy cannot do this for you.",
                     );
                 }
                 steps.push(

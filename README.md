@@ -7,15 +7,15 @@ Buddy is a triage tool for people who run several coding agents at once, and it 
 ## What works today
 
 - `buddy hook claude` records when a Claude Code session works, needs you, finishes or ends. It stores no prompts, messages, tool input or full paths.
-- `buddy connect claude` and `buddy connect codex` add the hooks to the settings of Claude Code and Codex after they showed them and asked. `buddy disconnect` removes them. No live session has run entries written this way yet.
-- `buddy hook codex` does the same for Codex sessions. It has not been tried with a live session yet.
+- `buddy connect claude` and `buddy connect codex` add the hooks to the settings of Claude Code and Codex after they showed them and asked. `buddy disconnect` removes them. No live session of Claude Code has run entries written this way yet.
+- `buddy hook codex` does the same for Codex sessions. Tried live with Codex CLI 0.180.0 on macOS.
 - `buddy watch` shows your Buddy on the beach. It waves while a session needs you. Each session that needs you or has finished sends a message in a bottle.
 - `buddy level` prints the level of your Buddy. It earns [XP](docs/progression.md) when an agent finishes a turn, when you answer one that waits and when you open a bottle. `buddy watch` and the pet inside Claude Code show it too, and tell when it rises.
 - `buddy device-name` prints the name of this device in a bottle's text, and `buddy device-name <NAME>` sets it. Buddy never records the host name.
 - Buddy exchanges events with your other devices through a private git repository. Set it up once with `buddy sync git <URL>`, then it syncs by itself. It has been tried only with local repositories yet.
 - A mod shows the same pet inside Claude Code, above the prompt or in a side pane, with a line for each bottle.
 - In Rex and cmux, `buddy strip on` opens the pet by itself in a small pane below your agent sessions. Tried once in a live Rex 1.0.1 and in a live cmux 0.65.2. How it looks at its real size has not been judged yet.
-- In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. That is the session that has waited longest for you, else the one that finished last. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex, tmux or cmux on this device, it also takes you to its pane. [By default, cmux only lets its own terminals do this](docs/agent-integration.md#jump-to-the-pane). Codex sessions need [`codex --no-daemon`](docs/agent-integration.md#the-pane-of-a-codex-session) for that.
+- In `buddy watch`, press Enter to open the most urgent bottle, and `q` to leave. That is the session that has waited longest for you, else the one that finished last. Inside Claude Code, `/pet-open` or the button beside the pet does the same. If the session runs in Rex, tmux or cmux on this device, it also takes you to its pane. [By default, cmux only lets its own terminals do this](docs/agent-integration.md#jump-to-the-pane). For a Codex session, that is usually the pane of [the one Codex in its folder](docs/agent-integration.md#the-pane-of-a-codex-session). With two in one folder, only the text appears.
 
 ## Try it
 
@@ -29,7 +29,7 @@ buddy watch
 
 `buddy connect claude` shows the hook entries and asks before it writes them. All other settings stay, and the previous file is kept as a backup. Read more about [what it changes](docs/agent-integration.md#set-it-up), or [add the entries by hand](docs/agent-integration.md#by-hand). `buddy disconnect claude` removes them. Sessions that are already open may need a restart.
 
-For Codex, run `buddy connect codex`. Then start Codex, open `/hooks`, and review and trust the entries. Codex skips them until you do, and Buddy cannot do it for you. Read more about [the Codex hooks](docs/agent-integration.md#add-the-codex-hooks).
+For Codex, run `buddy connect codex`. At its next start, Codex asks you to review and trust the entries ("Hooks need review"), or open `/hooks`. Codex skips them until you do, and Buddy cannot do it for you. Read more about [the Codex hooks](docs/agent-integration.md#add-the-codex-hooks).
 
 To see a bottle without any hooks, send a payload yourself. Sent from Rex, tmux or cmux, its bottle leads back to the pane you sent it from. This uses a separate data directory:
 

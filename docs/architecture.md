@@ -38,7 +38,8 @@ flowchart LR
 | domain | `progression` | Count what earns [XP](progression.md) in the logs, turn it into a level, and tell a running view when that rose. Every number of the rule set is here. |
 | domain | `pet` | Cut a sprite sheet into pictures and choose one from the state and the time. Files come from outside. |
 | infrastructure | `store` | Data directory, device ID, log files, pane record, device name, sync setup, request and record, the switch and record of strips, files of a pet and clock. |
-| infrastructure | `pane` | Recognize the terminal pane, check that it is the host's own and run the terminal's commands to focus it. |
+| infrastructure | `pane` | Recognize the terminal pane from a set of variables and run the terminal's commands to focus it. |
+| infrastructure | `codex` | Tell whether Codex has a terminal of its own, and else [find its pane](agent-integration.md#the-pane-of-a-codex-session) among the processes of this device. |
 | infrastructure | `rex` | Every command of Rex that Buddy runs, and what its answers mean, for the jump and the strip. |
 | infrastructure | `cmux` | The same for cmux, and how high a strip should be there. |
 | infrastructure | `program` | Find the command of a terminal: on the `PATH`, else where that terminal keeps it. Shared by `rex` and `cmux`. |
@@ -69,7 +70,7 @@ Introduce a trait where substitution or testing needs one. There are two, `Trans
 | `device-id` | Random ID, created when it is first needed | Never |
 | `device-name` | The name set with `buddy device-name`. If it is missing or invalid, the name is `device-` and the first four characters of the device ID. | Only the name, as the [label](sync.md#labels) of events |
 | `events/<device-id>.jsonl` | One [event](domain-model.md#events) per line. This device appends only to its own. The others are [copies that arrived](sync.md#the-contract-of-a-transport), replaced as a whole. | A copy of its own, if sync is set up |
-| `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events | Never |
+| `panes.json` | The [terminal pane](agent-integration.md#jump-to-the-pane) of each of the 200 sessions with the latest events, and whether it was inferred. While a hook looks for the pane of a Codex session, the ID of that search. | Never |
 | `panes.lock` | Empty, held while a hook replaces `panes.json` | Never |
 | `strip-on` | Empty, there while [strips](agent-integration.md#the-strip) are on | Never |
 | `strips.json` | For each of the 200 windows of Rex and workspaces of cmux whose strip changed last, its ID, the block or surface ID of the strip, and whether it is open, leaving or dismissed. Only the user may read it. | Never |
@@ -84,7 +85,7 @@ Introduce a trait where substitution or testing needs one. There are two, `Trans
 
 An append is a single write to a file opened in append mode, so lines from concurrent hooks stay whole. If an earlier write was cut off, the next one starts on a new line. [Decision 004](decisions/004-event-logs.md) records the merge rules.
 
-`panes.json` is replaced as a whole, so readers never see a part. A hook waits at most about 0.2 seconds for the lock, after its event is written. A damaged file counts as empty. The same goes for `strips.json`, which hooks never touch themselves.
+`panes.json` is replaced as a whole, so readers never see a part. A hook waits at most about 0.2 seconds each time it takes the lock, and an error there never costs the event. A damaged file counts as empty. The same goes for `strips.json`, which hooks never touch themselves.
 
 ## The live view
 
