@@ -25,11 +25,16 @@ pub fn start(store: &Store, args: &[&str], variables: &[(&str, Option<&str>)]) {
                 None => command.env_remove(name),
             };
         }
-        // A console of its own that nobody sees, or closing the terminal would end it.
         #[cfg(windows)]
         {
+            use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+            // It gets a console of its own that nobody sees, or closing the terminal would end it. Without
+            // the last call it would hold the pipes of this process, although its own lead nowhere, and an
+            // agent would wait for the hook until the sync is over.
+            command
+                .creation_flags(CREATE_NO_WINDOW)
+                .inherit_handles(false);
         }
         command
             .args(args)

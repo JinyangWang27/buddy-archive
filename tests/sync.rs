@@ -1079,8 +1079,11 @@ fn a_hook_ends_at_once_while_a_remote_says_nothing() {
     let setup = json!({"transport": "git", "url": url});
     fs::write(a.home.join("sync.json"), setup.to_string()).unwrap();
     let start = Instant::now();
+    let file = a.home.join("sync.json");
     let _give_up = thread::spawn(move || {
         thread::sleep(Duration::from_secs(8));
+        // Without a setup, nothing tries again.
+        let _ = fs::remove_file(file);
         drop(silent);
     });
     // Returns once both pipes of the hook are closed, also by whatever it started.
