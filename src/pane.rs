@@ -362,6 +362,8 @@ mod tests {
         })
     }
 
+    // tmux and cmux are found by a Unix socket, whose path is not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn known_terminals_are_recognized_and_tmux_wins_inside_another() {
         let server = "unix:///tmp/a%20b/rex.sock";
@@ -386,6 +388,8 @@ mod tests {
         assert_eq!(pane(&[]), None);
     }
 
+    // tmux and cmux are found by a Unix socket, whose path is not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn cmux_is_recognized_unless_another_terminal_runs_inside() {
         let socket = "/tmp/a b/cmux.sock";
@@ -421,6 +425,8 @@ mod tests {
         }
     }
 
+    // tmux and cmux are found by a Unix socket, whose path is not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn a_strip_is_told_its_pane_and_nothing_of_other_terminals() {
         let rex = Pane::Rex {
@@ -451,6 +457,8 @@ mod tests {
         assert_eq!(tmux.variables(Some(SURFACE)), None);
     }
 
+    // tmux and cmux are found by a Unix socket, whose path is not absolute on Windows.
+    #[cfg(unix)]
     #[test]
     fn only_the_innermost_terminal_counts() {
         let tmux = [("TMUX_PANE", "%12"), ("TMUX", "/tmp/default,77,0")];

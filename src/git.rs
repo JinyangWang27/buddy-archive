@@ -488,7 +488,11 @@ mod tests {
             "ssh://git@[::1]:22/buddy.git",
             "git@github.com:someone/buddy-events.git",
             "file:///tmp/a.git",
+            // Windows puts a drive in front of it, and allows no colon in a name.
+            #[cfg(unix)]
             "/tmp/a::b.git",
+            #[cfg(windows)]
+            r"C:\tmp\a.git",
         ] {
             assert_eq!(parse_url(url).as_deref(), Ok(url));
         }

@@ -482,13 +482,16 @@ const REX: [(&str, &str); 2] = [
     ("REX_BLOCK", BLOCK),
     ("REX_SERVER", "unix:///tmp/rex/server.sock"),
 ];
+#[cfg(unix)]
 const TMUX: [(&str, &str); 2] = [("TMUX_PANE", "%12"), ("TMUX", "/tmp/tmux/default,77,0")];
 const SURFACE: &str = "00000000-0000-4000-8000-0000000000AB";
 const CMUX: [(&str, &str); 2] = [
     ("CMUX_SURFACE_ID", SURFACE),
     ("CMUX_SOCKET_PATH", "/tmp/cmux/cmux.sock"),
 ];
+#[cfg(unix)]
 const IN_TMUX: [(&str, &str); 1] = [("TERM_PROGRAM", "tmux")];
+#[cfg(unix)]
 const IN_CMUX: [(&str, &str); 1] = [("TERM_PROGRAM", "ghostty")];
 
 fn stop_in(terminal: &[(&str, &str)], home: &Path) -> String {
@@ -496,6 +499,8 @@ fn stop_in(terminal: &[(&str, &str)], home: &Path) -> String {
     hook_in(terminal, home, &["claude"], input.to_string().as_bytes())
 }
 
+// The sockets of tmux and cmux exist only there.
+#[cfg(unix)]
 #[test]
 fn the_pane_is_recorded_outside_the_synced_log() {
     let rex = json!([{
