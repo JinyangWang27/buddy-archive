@@ -25,6 +25,12 @@ pub fn start(store: &Store, args: &[&str], variables: &[(&str, Option<&str>)]) {
                 None => command.env_remove(name),
             };
         }
+        // A console of its own that nobody sees, or closing the terminal would end it.
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+        }
         command
             .args(args)
             // It may outlive the directory this process was started in.
@@ -49,6 +55,7 @@ pub fn leave_terminal() -> bool {
     rustix::process::setsid().is_ok()
 }
 
+/// On Windows, `start` has done this already.
 #[cfg(not(unix))]
 pub fn leave_terminal() -> bool {
     true

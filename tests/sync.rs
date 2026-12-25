@@ -8,7 +8,6 @@ use std::fs;
 use std::io::Write;
 #[cfg(unix)]
 use std::io::{BufRead, BufReader};
-#[cfg(unix)]
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -666,7 +665,12 @@ fn remotes_and_push_settings_of_the_user_send_nothing_elsewhere() {
     text += "[push]\ndefault = matching\nfollowTags = true\ngpgSign = true\npushOption = x\n";
     // Rewriting an address is the user's choice and keeps working.
     let remote = world.remote();
-    text += &format!("[url \"{}\"]\ninsteadOf = ssh://events\n", remote.display());
+    let target = remote.to_str().unwrap();
+    text += &format!("[url \"{target}\"]\ninsteadOf = ssh://events\n");
+    // Git reads a backslash as the start of an escape.
+    if cfg!(windows) {
+        text = text.replace('\\', "/");
+    }
     fs::write(&config, text).unwrap();
     let sync = |device: &Device, args: &[&str]| {
         let mut command = device.command(args);
@@ -1062,6 +1066,28 @@ fn an_event_is_sent_by_itself_and_so_is_the_next_one() {
     }
     a.settle();
     assert!(a.ok(&["sync"]).contains("log was unchanged"));
+}
+
+#[test]
+fn a_hook_ends_at_once_while_a_remote_says_nothing() {
+    let world = World::new();
+    let a = world.device("a");
+    a.hook("before");
+    // Takes connections, and git waits for the first word. It gives up once this is dropped.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("https://{}/events.git", silent.local_addr().unwrap());
+    let setup = json!({"transport": "git", "url": url});
+    fs::write(a.home.join("sync.json"), setup.to_string()).unwrap();
+    let start = Instant::now();
+    let _give_up = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(8));
+        drop(silent);
+    });
+    // Returns once both pipes of the hook are closed, also by whatever it started.
+    a.hook("web");
+    let took = start.elapsed();
+    wait_until("a sync", || is_syncing(&a.home));
+    assert!(took < Duration::from_secs(3), "{took:?}");
 }
 
 #[cfg(unix)]
