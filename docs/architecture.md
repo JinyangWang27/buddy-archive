@@ -53,6 +53,7 @@ flowchart LR
 | application | `sync` | The [exchange](sync.md#the-contract-of-a-transport) that every transport shares, its trait, the commands of `buddy sync`, and [when it runs by itself](sync.md#syncing-by-itself). Hooks and views ask for a sync here. |
 | application | `open` | Open the next bottle and find its pane, shared by `buddy watch` and `buddy open`. Also the JSON answer of `buddy open`. |
 | application | `level` | The command `buddy level`, as text or as one JSON object. |
+| application | `choice` | Decide [which pet is drawn](agent-integration.md#your-own-pet), for `watch`, `frames` and `status`, and what a pet of your own does in a state. |
 | application | `hatch` | The commands `buddy hatch` and `buddy status`, the latter as text or as one JSON object. |
 | application | `strip` | When a [strip](agent-integration.md#the-strip) opens, when it leaves and which windows go without. The commands of `buddy strip`. |
 | application | `connect` | The commands `buddy connect` and `buddy disconnect`: preview, question and result. Its `Host` holds what is particular to one agent program: the settings file, the entries, and what to tell the user before and after a change. |
@@ -60,7 +61,8 @@ flowchart LR
 | presentation | `main`, `hook` | Parse commands with clap and translate host payloads into events. The hosts share one handler and differ in their event names and in when a pane counts. |
 | presentation | `watch` | Terminal loop, keys and the plain text fallback. |
 | presentation | `frames` | The pet and the state as a stream for the mod. Clock and process end stay here. |
-| presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look and scene state. The pet without the beach is one of time, look and pose. |
+| presentation | `beach`, `species` | Draw the scene. Rendering is a pure function of area, time, look or picture, and scene state. The pet without the beach is one of time, look and pose. |
+| presentation | `sprite` | Scale the pictures of a pet of your own to the room it has on the beach. |
 | presentation | `claude-mod/` | TypeScript. Keep `buddy frames` running, turn pixels into cells or an image, lay out text and run `buddy open` when asked. No art, animation or session rules. |
 
 Introduce a trait where substitution or testing needs one. There are two, `Transport` in `sync` and `Terminal` in `strip`.

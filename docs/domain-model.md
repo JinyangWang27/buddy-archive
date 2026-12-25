@@ -39,8 +39,9 @@ An opened event carries the host, session and project of its bottle. Its device 
 | `v` | Version of the answer, currently 1 |
 | `buddy` | `null` without a Buddy. Otherwise its `id`, `name`, `species`, `hatched_at` in milliseconds since the Unix epoch, and `hatched_on`, the name of the device. |
 | `level`, `xp` | Those of [`buddy level`](progression.md#the-command) |
+| `own_pet` | Only if `pets/` in the data directory holds a folder. `drawn` is the ID of [your own pet](agent-integration.md#your-own-pet) that views draw if nothing is chosen, or `null` for a species. `why_not` then says why, else it is `null`. |
 
-`buddy watch` and `buddy frames` draw its species unless `--species` names another, and [the mod](agent-integration.md#inside-claude-code) follows them. `buddy watch` never draws a pet of the user's own.
+`buddy watch` and `buddy frames` draw its species unless `--species` names another or [a pet of the user's own](agent-integration.md#your-own-pet) takes its place. [The mod](agent-integration.md#inside-claude-code) follows them.
 
 ### State
 

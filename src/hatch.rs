@@ -4,6 +4,7 @@ use std::io::{self, ErrorKind, Write};
 
 use serde::Serialize;
 
+use crate::choice::{Choice, choose};
 use crate::events::{Event, Kind, OwnDevice, SCHEMA, ago};
 use crate::identity::Buddy;
 use crate::progression::Progress;
@@ -91,6 +92,17 @@ struct Answer<'a> {
     buddy: Option<Identity<'a>>,
     level: u64,
     xp: u64,
+    /// Left out if the data directory holds no pet of the user's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    own_pet: Option<OwnPet<'a>>,
+}
+
+/// What the views draw if they are not asked for anything else.
+#[derive(Serialize)]
+struct OwnPet<'a> {
+    /// Its ID, or `None` if they draw a species.
+    drawn: Option<&'a str>,
+    why_not: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -115,14 +127,20 @@ pub fn status(json: bool) -> io::Result<()> {
     let buddy = Buddy::find(reader.logs());
     let progress = Progress::fold(reader.logs());
     let own = store.own_device();
+    let choice = choose(Some(&store), None, None);
     if !json {
         return say(&describe(
             buddy.as_ref(),
             &progress,
+            &choice,
             own.as_ref(),
             store::now(),
         ));
     }
+    let own_pet = OwnPet {
+        drawn: choice.own.as_ref().map(|(id, _)| id.as_str()),
+        why_not: choice.why.as_deref(),
+    };
     let buddy = buddy.map(|buddy| Identity {
         id: buddy.id,
         name: buddy.name,
@@ -135,17 +153,24 @@ pub fn status(json: bool) -> io::Result<()> {
         buddy,
         level: progress.level,
         xp: progress.xp,
+        own_pet: Some(own_pet).filter(|pet| pet.drawn.or(pet.why_not).is_some()),
     })?)
 }
 
 fn describe(
     buddy: Option<&Buddy>,
     progress: &Progress,
+    choice: &Choice,
     own: Option<&OwnDevice>,
     now: u64,
 ) -> String {
     let level = format!("Level {}, {} XP", progress.level, progress.xp);
-    match buddy {
+    let drawn = match (&choice.own, &choice.why) {
+        (Some((id, _)), _) => format!("\nDrawn as your own pet {id}"),
+        (None, Some(why)) => format!("\nDrawn as a species: {why}"),
+        (None, None) => String::new(),
+    };
+    let text = match buddy {
         Some(buddy) => format!(
             "{} the {}\n{level}\nIt {}\nID {}",
             buddy.name,
@@ -154,7 +179,8 @@ fn describe(
             buddy.id
         ),
         None => format!("No Buddy yet. Hatch one with `buddy hatch [NAME]`.\n{level}"),
-    }
+    };
+    text + &drawn
 }
 
 /// When and where it hatched. Other times are hours old at most, this one can be years.

@@ -1328,6 +1328,19 @@ describe('a pet of the user\'s own', () => {
     await narrow.unmount()
   })
 
+  test('is drawn without the option too, if the program chooses it', SLOW, async ($, on) => {
+    const { clock, latest } = engine(on)
+    await $.session.start(START)
+    expect(latest().argv).toEqual(['buddy', 'frames'])
+    latest().write(...OWN_PET)
+    await clock.settle()
+    const ui = await $.ui.mount(BAND)
+    const raster = await ui.find({ type: 'Raster' })
+    expect(raster?.props).toMatchObject({ columns: 16, rows: 10 })
+    expect(raster?.props.cells).toBe(cells(shown(OWN_PET)[1] ?? null!, { columns: 16, rows: 10 }))
+    await ui.unmount()
+  })
+
   test('becomes an image once the terminal takes one, and a mosaic when it no longer does', OPTIONS, async ($, on) => {
     const { clock, latest, blits, screen } = engine(on)
     await $.session.start(START)

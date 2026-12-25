@@ -19,7 +19,16 @@ pub const LIMIT: Duration = Duration::from_secs(5);
 
 /// Starts a command in a terminal, optionally as its controlling terminal, as in a real pane. Returns
 /// it with both ends of the terminal.
-pub fn spawn(mut command: Command, controlling: bool) -> (Child, File, File) {
+pub fn spawn(command: Command, controlling: bool) -> (Child, File, File) {
+    spawn_sized(command, controlling, (40, 10))
+}
+
+/// The same with this many columns and rows.
+pub fn spawn_sized(
+    mut command: Command,
+    controlling: bool,
+    (columns, rows): (u16, u16),
+) -> (Child, File, File) {
     // A terminal only closes once no process holds a copy of its master, so none may inherit it,
     // not even one that another test starts right now.
     static SPAWNING: Mutex<()> = Mutex::new(());
@@ -35,8 +44,8 @@ pub fn spawn(mut command: Command, controlling: bool) -> (Child, File, File) {
         .open(std::ffi::OsStr::from_bytes(name.to_bytes()))
         .unwrap();
     let size = Winsize {
-        ws_row: 10,
-        ws_col: 40,
+        ws_row: rows,
+        ws_col: columns,
         ws_xpixel: 0,
         ws_ypixel: 0,
     };

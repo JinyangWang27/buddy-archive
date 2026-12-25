@@ -1,6 +1,8 @@
 //! Runs the real binary to check the stream of `buddy frames`.
 #![cfg(unix)]
 
+mod sheet;
+
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -19,6 +21,8 @@ use image_webp::{ColorType, WebPEncoder};
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use tempfile::tempdir;
+
+use sheet::{install, png, sheet_size};
 
 const LIMIT: Duration = Duration::from_secs(5);
 /// What the stream may take to end. It looks eight times a second.
@@ -483,6 +487,35 @@ fn a_pet_of_the_users_own_stays_and_takes_the_name() {
     assert_eq!(species_in(&stream.next()), "ember");
 }
 
+/// A small sheet of a pet that can be read.
+fn good_sheet() -> Vec<u8> {
+    png(&draw_sheet(&[1; 9]), sheet_size(9))
+}
+
+#[test]
+fn without_a_choice_the_only_readable_pet_is_sent() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    hatch(home, "other", 5, "Momo", "ember");
+    let first = |args: &[&str]| Stream::start(home, args).next();
+    // What is there but no pet changes nothing, and nobody asked, so there is no line about it.
+    fs::create_dir(home.join("pets")).unwrap();
+    assert_eq!(species_in(&first(&[])), "ember");
+    fs::write(home.join("pets/notes.txt"), "").unwrap();
+    install(home, "a-broken-one", "sheet.png", b"no picture");
+    install(home, "not an id", "sheet.png", &good_sheet());
+    assert_eq!(species_in(&first(&[])), "ember");
+
+    install(home, "mine", "sheet.png", &good_sheet());
+    assert_eq!(first(&[])["type"], "picture");
+    // Every mod from before this asks for a species, so it goes on getting frames.
+    assert_eq!(species_in(&first(&["--species=pebble"])), "pebble");
+
+    install(home, "other", "sheet.png", &good_sheet());
+    assert_eq!(species_in(&first(&[])), "ember");
+    assert_eq!(first(&["--pet=other"])["type"], "picture");
+}
+
 #[test]
 fn a_reader_that_skips_what_it_does_not_know_misses_nothing_else() {
     let home = tempdir().unwrap();
@@ -599,11 +632,6 @@ fn the_stream_ends_with_its_parent_although_stdout_stays_open() {
     assert!(left.elapsed() < PROMPT, "still running");
 }
 
-/// Size of a sheet with this many rows, in pixels.
-fn sheet_size(rows: usize) -> (u32, u32) {
-    (8 * 192, rows as u32 * 208)
-}
-
 /// A sheet with this many frames in each row. A frame is a block 60 pixels wide and 80 high that starts
 /// at 30, 100. Its red tells the row, its green the column, its blue runs down and the alpha of its left
 /// half is low.
@@ -623,31 +651,12 @@ fn draw_sheet(counts: &[usize]) -> Vec<u8> {
     (0..width * height).flat_map(pixel).collect()
 }
 
-fn png(pixels: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
-    let mut file = Vec::new();
-    let mut encoder = png::Encoder::new(&mut file, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(pixels).unwrap();
-    writer.finish().unwrap();
-    file
-}
-
 fn webp(pixels: &[u8], (width, height): (u32, u32)) -> Vec<u8> {
     let mut file = Vec::new();
     WebPEncoder::new(&mut file)
         .encode(pixels, width, height, ColorType::Rgba8)
         .unwrap();
     file
-}
-
-/// Puts a pet into the data directory.
-fn install(home: &Path, id: &str, sheet_name: &str, sheet: &[u8]) {
-    let folder = home.join("pets").join(id);
-    fs::create_dir_all(&folder).unwrap();
-    let manifest = json!({"id": id, "spriteVersionNumber": 2, "spritesheetPath": sheet_name});
-    fs::write(folder.join("pet.json"), manifest.to_string()).unwrap();
-    fs::write(folder.join(sheet_name), sheet).unwrap();
 }
 
 /// Row and column of a picture made by `draw_sheet`, after checking all of it.

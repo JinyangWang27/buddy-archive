@@ -12,14 +12,14 @@
     "species": {
       "type": "string",
       "title": "Species",
-      "description": "Which species to show. 'hatched' is that of the Buddy you hatched with `buddy hatch`, or sprout before that.",
+      "description": "Which species to show. 'hatched' is that of the Buddy you hatched with `buddy hatch`, or sprout before that. Any other one also takes the place of a pet that is not named below.",
       "default": "hatched",
       "options": ["hatched", "glint", "sprout", "ripple", "ember", "pebble"]
     },
     "pet": {
       "type": "string",
       "title": "Your own pet",
-      "description": "Name of a folder in pets/ in Buddy's data directory. Empty shows the species.",
+      "description": "Name of a folder in pets/ in Buddy's data directory. Empty shows the only pet in there if the species is 'hatched', else the species.",
       "default": ""
     }
   }

@@ -1,5 +1,6 @@
 mod background;
 mod beach;
+mod choice;
 mod cmux;
 mod codex;
 mod config_file;
@@ -20,6 +21,7 @@ mod program;
 mod progression;
 mod rex;
 mod species;
+mod sprite;
 mod store;
 mod strip;
 mod sync;
@@ -44,9 +46,13 @@ struct Cli {
 enum Command {
     /// Watch your Buddy on the beach. Press Enter to open a bottle and q, Esc or Ctrl-C to leave.
     Watch {
-        /// Without it, the species of the hatched Buddy, else sprout.
+        /// Without it and `--pet`, the only pet of your own, else the species of the hatched Buddy, else
+        /// sprout.
         #[arg(long, value_enum)]
         species: Option<Species>,
+        /// Show the pet in this folder of `pets/` in the data directory instead of the species.
+        #[arg(long, value_name = "ID")]
+        pet: Option<String>,
         /// Leave when no agent session is left beside it. The strip runs this.
         #[arg(long, hide = true)]
         strip: bool,
@@ -64,7 +70,8 @@ enum Command {
     },
     /// Stream the Buddy alone and the sessions' state as JSON lines, for a program that draws them.
     Frames {
-        /// Without it, the species of the hatched Buddy, else sprout.
+        /// Without it and `--pet`, the only pet of your own, else the species of the hatched Buddy, else
+        /// sprout.
         #[arg(long, value_enum)]
         species: Option<Species>,
         /// Show the pet in this folder of `pets/` in the data directory instead of the species.
@@ -216,7 +223,11 @@ fn strip(action: Option<StripAction>) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     match Cli::parse().command {
-        Command::Watch { species, strip } => watch::run(species, strip),
+        Command::Watch {
+            species,
+            pet,
+            strip,
+        } => watch::run(species, pet.as_deref(), strip),
         Command::Open { from, after } => {
             open::run(from.as_deref(), after.as_deref());
             Ok(())

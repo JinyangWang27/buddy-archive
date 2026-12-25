@@ -2,7 +2,7 @@
 
 **Status** Proposed
 
-The user can bring a pet made elsewhere, such as one from ChatGPT or Codex. It appears inside Claude Code instead of a species. Buddy reads its files and never makes, changes or shares them. It ships no artwork it does not own.
+The user can bring a pet made elsewhere, such as one from ChatGPT or Codex. It appears inside Claude Code and in `buddy watch` instead of a species. Buddy reads its files and never makes, changes or shares them. It ships no artwork it does not own.
 
 ## Reading it
 
@@ -47,4 +47,14 @@ The stream stays at version 1 and gains three types of messages: `picture`, `sho
 - Reading a sheet leaves the process at about 25 MB of memory instead of 3 MB.
 - Where images are shown, Claude Code sends every frame to the terminal again, about 0.7 MB per second for each moving picture. That can matter over SSH.
 - An image needs a pet that moves. Without a second frame the mod never asks the terminal, and the mosaic stays.
-- `buddy watch` still shows the species. Whether it should show such a pet too is open.
+- `buddy watch` draws about 13 by 16 pixels of a pet in a strip. The shape and the colors are recognizable, a face hardly is.
+
+## Later changes
+
+**`buddy watch` and the strip draw it too.** At first they showed the species, so two different pets were on one screen.
+
+- **One rule for every view.** What was asked for comes first, then the only readable pet, then the species. Hooks start the strip without options, so it needs a rule that works without a choice. Two pets have no natural order, so neither is taken.
+- **`buddy frames` follows the rule too,** without a new version of the stream. Every mod that does not know `picture` always asks for a species, and that still wins.
+- **Half blocks here, not the mosaic.** The pet stands in a scene of half blocks, whose pixels are square. The mosaic is made in the mod and has only two colors for a cell, which the beach behind the pet would need as well.
+- **Shrunk by averaging, enlarged by whole factors.** Averaging keeps thin lines from flickering between frames. Whole factors keep the pixels of small pixel art equal.
+- **`buddy status` tells the reason.** A view that nobody asked for a pet does not complain about one, and the desktop app has no room for the reason.

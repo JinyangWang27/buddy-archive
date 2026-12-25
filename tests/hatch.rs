@@ -1,11 +1,15 @@
 //! Runs the real binary to check `buddy hatch` and `buddy status` in temporary data directories.
 
+mod sheet;
+
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
+
+use sheet::{install, png, sheet_size};
 
 const A: &str = "00000000-0000-4000-8000-00000000000a";
 const B: &str = "00000000-0000-4000-8000-00000000000b";
@@ -108,6 +112,49 @@ fn a_hatched_buddy_is_the_same_in_another_process() {
         ok(home, &["status"]),
         format!("Momo the ember\nLevel 1, 0 XP\nIt hatched just now on studio\nID {id}\n")
     );
+}
+
+#[test]
+fn the_status_tells_which_pet_of_the_users_own_is_drawn_or_why_none_is() {
+    let home = tempdir().unwrap();
+    let home = home.path();
+    fs::create_dir(home.join("pets")).unwrap();
+    let text = "No Buddy yet. Hatch one with `buddy hatch [NAME]`.\nLevel 1, 0 XP\n";
+    assert_eq!(ok(home, &["status"]), text);
+    assert!(status(home).get("own_pet").is_none());
+
+    let torn = "pet a-torn-one not shown: its sprite sheet is damaged, or neither PNG nor WebP";
+    install(home, "a-torn-one", "sheet.png", b"no picture");
+    assert_eq!(
+        ok(home, &["status"]),
+        format!("{text}Drawn as a species: {torn}\n")
+    );
+    let expected = json!({"drawn": null, "why_not": torn});
+    assert_eq!(status(home)["own_pet"], expected);
+    assert_eq!(status(home)["v"], 1);
+
+    let (width, height) = sheet_size(9);
+    // One block in the first frame of the idle row.
+    let pixel = |i: u32| {
+        [if i % width < 90 && i / width < 90 {
+            255
+        } else {
+            0
+        }; 4]
+    };
+    let pixels: Vec<u8> = (0..width * height).flat_map(pixel).collect();
+    let sheet = png(&pixels, (width, height));
+    install(home, "mine", "sheet.png", &sheet);
+    assert_eq!(
+        ok(home, &["status"]),
+        format!("{text}Drawn as your own pet mine\n")
+    );
+    let expected = json!({"drawn": "mine", "why_not": null});
+    assert_eq!(status(home)["own_pet"], expected);
+
+    install(home, "other", "sheet.png", &sheet);
+    let why = &status(home)["own_pet"]["why_not"];
+    assert!(why.as_str().unwrap().contains("there are several"));
 }
 
 #[test]

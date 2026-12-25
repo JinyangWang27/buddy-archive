@@ -55,7 +55,7 @@ The pet appears above the prompt. `/pet-open` opens the most urgent bottle and g
 
 ### Species and sizes
 
-There are five species: `glint` (metal), `sprout` (wood), `ripple` (water), `ember` (fire) and `pebble` (earth). Preview one with `buddy watch --species ember`, or choose one for Claude Code in `/config`. Without a choice, both show the species of the Buddy you hatched, or `sprout` before that. Small panes show a quiet strip. Panes of at least 80×24 show the full beach. In a pipe, `buddy watch` prints one line per unopened bottle.
+There are five species: `glint` (metal), `sprout` (wood), `ripple` (water), `ember` (fire) and `pebble` (earth). Preview one with `buddy watch --species ember`, or choose one for Claude Code in `/config`. Without a choice, both show [your own pet](#your-own-pet) if there is exactly one, else the species of the Buddy you hatched, or `sprout` before that. Small panes show a quiet strip. Panes of at least 80×24 show the full beach. In a pipe, `buddy watch` prints one line per unopened bottle.
 
 ### A strip beside your sessions
 
@@ -69,12 +69,12 @@ Each window of Rex and each workspace of cmux gets at most one strip. It never t
 
 ### Your own pet
 
-The mod can show a pet you already have, such as one made in ChatGPT or Codex. Put it into a folder of its own in Buddy's data directory, on macOS `~/Library/Application Support/buddy/pets/my-pet/`, with two files:
+Buddy can show a pet you already have, such as one made in ChatGPT or Codex. Put it into a folder of its own in Buddy's data directory, on macOS `~/Library/Application Support/buddy/pets/my-pet/`, with two files:
 
 - The sprite sheet, for example `spritesheet.png`. For a ChatGPT pet, download it from the Pets screen in ChatGPT.
 - `pet.json`, which names the sheet: `{ "spritesheetPath": "spritesheet.png" }`. One that came with the pet works as it is.
 
-Then set "Your own pet" to `my-pet` in `/config`. Read more about [the layout and what each state shows](docs/agent-integration.md#your-own-pet). `buddy watch` keeps showing the species.
+If it is the only one there, `buddy watch`, the strip and the mod show it the next time they start, unless you chose a species. With several, choose one with `buddy watch --pet my-pet`, and in `/config` with "Your own pet". The strip then shows the species. `buddy status` says which pet is drawn, or why yours is not. Read more about [the layout and what each state shows](docs/agent-integration.md#your-own-pet).
 
 ### Sync between devices
 
