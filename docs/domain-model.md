@@ -32,7 +32,7 @@ An opened event carries the host, session and project of its bottle. Its device 
 
 ### The Buddy
 
-`buddy hatch [NAME] [--species S]` hatches one, by default Levey the sprout. If the logs hold a Buddy already, it writes nothing. If a log cannot be read, it fails and writes nothing, because that log may hold one. After hatching it reads the logs again, and says so if an older hatch counts instead. `buddy status` prints who it is and writes nothing either. A log it cannot read is named on stderr, only the first if there are several, and the answer comes from the others. `buddy status --json` writes one JSON object to stdout:
+`buddy hatch [NAME] [--species S]` hatches one, by default Levey the sprout. If the views draw [a pet of the user's own](agent-integration.md#your-own-pet), the answers of `buddy hatch` and `buddy status` leave the species out of the name: `Levey has hatched. It is drawn as your own pet dragon.` The species then only stands in for that pet, for example on a device without it. `buddy status` says so in its last line, `Drawn as your own pet dragon, and as the sprout where that cannot be drawn`, and `buddy hatch` if `--species` was given. If the logs hold a Buddy already, it writes nothing. If a log cannot be read, it fails and writes nothing, because that log may hold one. After hatching it reads the logs again, and says so if an older hatch counts instead. `buddy status` prints who it is and writes nothing either. A log it cannot read is named on stderr, only the first if there are several, and the answer comes from the others. `buddy status --json` writes one JSON object to stdout:
 
 | Field | Meaning |
 | --- | --- |

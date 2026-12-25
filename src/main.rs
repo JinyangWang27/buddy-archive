@@ -86,8 +86,9 @@ enum Command {
         /// 1 to 32 characters.
         #[arg(value_name = "NAME", value_parser = store::parse_name, default_value = hatch::DEFAULT_NAME)]
         name: String,
-        #[arg(long, value_enum, default_value_t)]
-        species: Species,
+        /// Sprout if left out. If you have a pet of your own, it is drawn instead where possible.
+        #[arg(long, value_enum)]
+        species: Option<Species>,
     },
     /// Print who your Buddy is, when and where it hatched, and its level.
     Status {
