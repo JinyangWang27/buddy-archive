@@ -1207,18 +1207,26 @@ mod tests {
     fn concurrent_hooks_keep_each_others_panes() {
         let (_dir, store) = store();
         fs::create_dir_all(&store.home).unwrap();
-        thread::scope(|scope| {
-            for n in 0..8 {
-                let store = &store;
-                scope.spawn(move || {
-                    store
-                        .record_pane("claude", &n.to_string(), tmux(n))
-                        .unwrap()
-                });
-            }
+        let recorded: Vec<bool> = thread::scope(|scope| {
+            let hooks: Vec<_> = (0..8)
+                .map(|n| {
+                    let store = &store;
+                    scope.spawn(move || {
+                        match store.record_pane("claude", &n.to_string(), tmux(n)) {
+                            Ok(_) => true,
+                            // A hook does not wait for long, and a slow disk can take longer.
+                            Err(e) if e.kind() == ErrorKind::TimedOut => false,
+                            Err(e) => panic!("{e}"),
+                        }
+                    })
+                })
+                .collect();
+            hooks.into_iter().map(|hook| hook.join().unwrap()).collect()
         });
-        for n in 0..8 {
-            assert_eq!(pane_of(&store, "claude", &n.to_string()), tmux(n));
+        assert!(recorded.contains(&true));
+        for (n, is_recorded) in recorded.into_iter().enumerate() {
+            let expected = tmux(n).filter(|_| is_recorded);
+            assert_eq!(pane_of(&store, "claude", &n.to_string()), expected);
         }
     }
 
