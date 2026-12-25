@@ -6,10 +6,13 @@ use crate::events::{Logs, finishes};
 
 /// Days that are remembered, without today.
 pub const PAST: usize = 7;
-/// The last stage of the sandcastle, the one with a flag.
-pub const STAGES: u64 = 6;
-/// From this many finished turns on, a past day leaves a starfish instead of a shell. The castle then has its tall towers.
-const BIG_DAY: u64 = 25;
+/// How many stages the sandcastle has. The last one has a flag.
+pub const STAGES: usize = 6;
+/// The finished turns that each stage takes. The steps get wider, so that a light day and a heavy one both
+/// have something to build.
+const THRESHOLDS: [u64; STAGES] = [1, 3, 10, 30, 60, 120];
+/// From this many finished turns on, a past day leaves a starfish instead of a shell.
+const BIG_DAY: u64 = 100;
 
 /// When each remembered day starts, oldest first, then today, then tomorrow, in milliseconds since the Unix
 /// epoch. Days can have 23 or 25 hours.
@@ -61,10 +64,9 @@ impl Journal {
         journal
     }
 
-    /// How far the sandcastle of today is, from 0 for none to `STAGES`. Stage n takes n × n finished turns,
-    /// so the first comes at once and there is still something to build after 30.
-    pub fn castle(&self) -> u64 {
-        self.0[PAST].isqrt().min(STAGES)
+    /// How far the sandcastle of today is, from 0 for none to `STAGES`.
+    pub fn castle(&self) -> usize {
+        THRESHOLDS.partition_point(|threshold| *threshold <= self.0[PAST])
     }
 
     /// The shell of each day before today, oldest first. A day without work has none.
@@ -119,7 +121,7 @@ mod tests {
 
     #[test]
     fn the_castle_grows_with_the_turns_of_today() {
-        for (stage, threshold) in [(1, 1), (2, 4), (3, 9), (4, 16), (5, 25), (6, 36)] {
+        for (stage, threshold) in [(1, 1), (2, 3), (3, 10), (4, 30), (5, 60), (6, 120)] {
             for (count, expected) in [
                 (threshold - 1, stage - 1),
                 (threshold, stage),
@@ -141,9 +143,9 @@ mod tests {
         // Too old, the oldest, a gap, a big day of two devices, and yesterday.
         let mut a = turns("a", ago(8), 30);
         a.extend(turns("a", ago(7), 1));
-        a.extend(turns("a", ago(4), 12));
-        a.extend(turns("a", ago(1), 24));
-        let mut b = turns("b", ago(4), 13);
+        a.extend(turns("a", ago(4), 60));
+        a.extend(turns("a", ago(1), 99));
+        let mut b = turns("b", ago(4), 40);
         b.extend(turns("b", NOW, 4));
         let (small, big) = (Some(Shell::Scallop), Some(Shell::Starfish));
         // Which file is read first follows from its name. Copies of a sync tool add nothing.

@@ -84,7 +84,7 @@ const LOWEST_SEA: f32 = 14.0;
 
 /// The sandcastle from its first stage to the last. L is the side in the sun, S the front, D the shade, K an
 /// opening, P the pole and F the flag. All have the same width, so that it grows in its place.
-const CASTLES: [&[&str]; STAGES as usize] = [
+const CASTLES: [&[&str]; STAGES] = [
     &[
         ".....LLS.....", //
         "...LLSSSDD...",
@@ -651,7 +651,7 @@ fn lay_out(journal: &Journal, w: f32, h: f32) -> Vec<Find> {
     let ground = h - castle - (spare / 2.0).floor();
     let mut finds = Vec::new();
     if let Some(stage) = journal.castle().checked_sub(1) {
-        let art = CASTLES[stage as usize];
+        let art = CASTLES[stage];
         finds.push(Find {
             art,
             left,
@@ -1949,7 +1949,7 @@ mod tests {
 
     /// A castle of the last stage and a big shell for each day.
     fn remembering(minute: u16) -> Scene {
-        let journal = Journal::of([99; PAST + 1]);
+        let journal = Journal::of([500; PAST + 1]);
         Scene {
             journal,
             ..at_minute(minute)
@@ -1983,7 +1983,7 @@ mod tests {
             };
             assert_eq!(drawn([0; 8]), []);
             let mut size = 0;
-            for today in [1, 4, 9, 16, 25, 36] {
+            for today in [1, 3, 10, 30, 60, 120] {
                 let castle = drawn([0, 0, 0, 0, 0, 0, 0, today]);
                 assert!(castle.len() > size, "{today} in {w}x{h}");
                 assert!(castle.iter().all(|(x, _)| *x >= w - 14 * scale));
@@ -1997,24 +1997,24 @@ mod tests {
             };
             let left = |shell: &[(u16, u16)]| shell.iter().map(|p| p.0).min().unwrap();
             for of_day in 0..PAST {
-                let (small, big) = (day(of_day, 1), day(of_day, 25));
+                let (small, big) = (day(of_day, 1), day(of_day, 100));
                 assert_ne!(big, small);
                 assert_eq!(left(&big), left(&small));
                 // They do not touch, and stand on the same row.
                 let end = big.iter().map(|p| p.0).max().unwrap();
                 let next = if of_day + 1 < PAST {
-                    day(of_day + 1, 25)
+                    day(of_day + 1, 100)
                 } else {
-                    drawn([0, 0, 0, 0, 0, 0, 0, 99])
+                    drawn([0, 0, 0, 0, 0, 0, 0, 120])
                 };
                 assert!(left(&next) > end + 1, "{of_day} in {w}x{h}");
                 let ground = |shell: &[(u16, u16)]| shell.iter().map(|p| p.1).max();
                 assert_eq!(ground(&big), ground(&small));
                 assert_eq!(ground(&big), ground(&day(0, 1)));
             }
-            let mut week: Vec<_> = [day(0, 5), day(3, 30), day(6, 14)].concat();
+            let mut week: Vec<_> = [day(0, 5), day(3, 130), day(6, 14)].concat();
             week.sort_by_key(|(x, y)| (y / 2, *x, *y));
-            assert_eq!(drawn([5, 0, 0, 30, 0, 0, 14, 0]), week);
+            assert_eq!(drawn([5, 0, 0, 130, 0, 0, 14, 0]), week);
         }
     }
 
@@ -2068,7 +2068,7 @@ mod tests {
         for minute in minutes() {
             let sand = Light::at(TimeOfDay::from_minutes(minute)).sand;
             let empty = frame_with(Species::Sprout, 80, 24, 0.0, &at_minute(minute));
-            for count in [1, 25] {
+            for count in [1, 100] {
                 let mut scene = at_minute(minute);
                 scene.journal = Journal::of([0, 0, 0, 0, 0, 0, count, 0]);
                 let buf = frame_with(Species::Sprout, 80, 24, 0.0, &scene);
