@@ -547,7 +547,7 @@ Of `pet.json`, Buddy uses only `spritesheetPath`, a path inside the folder. The 
 - A row without frames is replaced by the idle row. The other rows are not used. Buddy records no failures, so nothing selects the failed row.
 - In `buddy watch`, the pet stands where a species does, drawn with the same half blocks. It gets up to 24 columns and 26 pixel rows, two to a row of text, and twice or more that where a species is also drawn larger. In a quiet pane it gets the full height, 16 pixel rows in a strip of 8 rows. It keeps its shape and the beach shows through its transparent parts. It is made smaller by averaging the pixels, so small details fade. It is made larger only by whole factors.
 - If the pet named in the option of the mod cannot be read, the species appears, and a line beside it says why. Where the whole line does not fit, only the reason is shown. The one-line form of the band leaves it out. The pet is read when the stream starts. To try again, change an option or start a new session.
-- Where Claude Code can draw images, the pet is a picture, elsewhere a mosaic of block characters of the same size. The types name kitty, Ghostty and, in fullscreen, iTerm2 3.5. In Rex, Claude Code 2.1.357 draws no images. cmux has not been tried. tmux needs `allow-passthrough` and `focus-events`.
+- Where Claude Code can draw images, the pet is a picture, elsewhere a mosaic of block characters of the same size. The types name kitty, Ghostty and, in fullscreen, iTerm2 3.5. In Rex, Claude Code 2.1.357 draws no images. In cmux the owner saw an own pet as a picture on 2026-12-25, far finer than the mosaic of the same size. tmux needs `allow-passthrough` and `focus-events`.
 
 ### The stream
 
